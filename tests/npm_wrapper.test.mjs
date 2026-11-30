@@ -82,19 +82,19 @@ test('缺少二进制时是可读的 Error，而不是 ReferenceError', () => {
   assert.ok(!/ReferenceError/.test(stderr), `不应出现 ReferenceError：\n${stderr}`);
   assert.match(stderr, /atb 原生二进制缺失/);
   // 报错必须告诉用户缺的是哪个可选依赖，否则「--force 重装」无从下手。
-  assert.match(stderr, /@sleepinsummer\/atb-linux-x64/);
-  assert.match(stderr, /npm install @sleepinsummer\/atb/);
+  assert.match(stderr, /@g1728578755\/atb-linux-x64/);
+  assert.match(stderr, /npm install @g1728578755\/atb/);
 });
 
 // TST-16：平台矩阵表驱动，覆盖 ×os ×arch ×libc 三轴；每条同时校验退出码与
 // stderr 里的平台包名/自救提示。旧用例只 match 包名，即使 wrapper 以 0 退出
 // （把错误吞掉）也会绿。
 const PLATFORM_MATRIX = [
-  { label: 'linux-x64 (glibc)', platform: 'linux', arch: 'x64', glibc: true, expect: /@sleepinsummer\/atb-linux-x64/ },
-  { label: 'linux-arm64 (glibc)', platform: 'linux', arch: 'arm64', glibc: true, expect: /@sleepinsummer\/atb-linux-arm64/ },
-  { label: 'darwin-x64', platform: 'darwin', arch: 'x64', glibc: false, expect: /@sleepinsummer\/atb-darwin-x64/ },
-  { label: 'darwin-arm64', platform: 'darwin', arch: 'arm64', glibc: false, expect: /@sleepinsummer\/atb-darwin-arm64/ },
-  { label: 'win32-x64', platform: 'win32', arch: 'x64', glibc: false, expect: /@sleepinsummer\/atb-win32-x64/ },
+  { label: 'linux-x64 (glibc)', platform: 'linux', arch: 'x64', glibc: true, expect: /@g1728578755\/atb-linux-x64/ },
+  { label: 'linux-arm64 (glibc)', platform: 'linux', arch: 'arm64', glibc: true, expect: /@g1728578755\/atb-linux-arm64/ },
+  { label: 'darwin-x64', platform: 'darwin', arch: 'x64', glibc: false, expect: /@g1728578755\/atb-darwin-x64/ },
+  { label: 'darwin-arm64', platform: 'darwin', arch: 'arm64', glibc: false, expect: /@g1728578755\/atb-darwin-arm64/ },
+  { label: 'win32-x64', platform: 'win32', arch: 'x64', glibc: false, expect: /@g1728578755\/atb-win32-x64/ },
   {
     label: 'win32-arm64（无预编译包）',
     platform: 'win32',
@@ -102,7 +102,7 @@ const PLATFORM_MATRIX = [
     glibc: false,
     expect: /未提供 win32-arm64 的预编译包/,
     also: /cargo build --release/,
-    not: /可选依赖 @sleepinsummer\/atb-win32/,
+    not: /可选依赖 @g1728578755\/atb-win32/,
   },
   {
     label: 'linux-x64 (musl/Alpine，无预编译包)',
@@ -111,7 +111,7 @@ const PLATFORM_MATRIX = [
     glibc: false,
     expect: /未提供 linux-x64 的预编译包/,
     also: /cargo build --release/,
-    not: /@sleepinsummer\/atb-linux-x64/,
+    not: /@g1728578755\/atb-linux-x64/,
   },
 ];
 

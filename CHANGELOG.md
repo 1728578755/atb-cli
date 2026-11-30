@@ -325,7 +325,7 @@ v10 审阅残余（11 项「部分」）与 v11 / v12 复审未闭环项的收�
 
 ### Changed
 
-- **全面更名 `agent-browser-cli` → `atb`**：CLI/daemon、Cargo 包名、npm 包名（`@sleepinsummer/atb`）、帮助文本与文档统一。`AGENT_BROWSER_CLI_*` 环境变量作为兼容别名保留。
+- **全面更名 `agent-browser-cli` → `atb`**：CLI/daemon、Cargo 包名、npm 包名（`@g1728578755/atb`）、帮助文本与文档统一。`AGENT_BROWSER_CLI_*` 环境变量作为兼容别名保留。
 - **挑战页判定后切前台**：不再只在非 `--background` 时切；判定为拦截后统一让标签页可见，避免后台标签被浏览器节流。
 - **不再自动 reload 挑战页**：reload 会把走到一半的验证打回原点；0.6.0 引入的「到达超时 60% 自动 reload」在 0.7.0 被移除，需要时用 `challenge wait --reload-after` 显式触发。
 - **纯 interstitial 不再走 CDP 求解器**：CF managed challenge 没有可点控件，旧实现每轮空跑 CDP。

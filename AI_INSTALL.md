@@ -7,13 +7,13 @@
 ## 复制给 AI 的一段话
 
 ```text
-请在这台机器上安装或升级 atb（仓库 https://github.com/sleepinginsummer/atb，npm 包 @sleepinsummer/atb）。
+请在这台机器上安装或升级 atb（仓库 https://github.com/sleepinginsummer/atb，npm 包 @g1728578755/atb）。
 
 目标：安装最新版 atb（本文写作时为 CLI 0.8.1、扩展 5.5.0），最低 Chrome/Edge 120，Node >= 18。若实际版本更新，以命令输出为准。
 
 执行要求：
 1. 先做前置检查并告诉我结果：操作系统与 CPU 架构、node -v、npm -v、Chrome/Edge 版本、PATH 上是否已有 atb 及其版本、~/.atb 是否已存在。
-2. 安装 CLI 优先用 npm install -g @sleepinsummer/atb@latest；只有预编译包缺失或安装失败时才回退到源码构建 cargo build --release，并用 ATB_BIN 指向产物。
+2. 安装 CLI 优先用 npm install -g @g1728578755/atb@latest；只有预编译包缺失或安装失败时才回退到源码构建 cargo build --release，并用 ATB_BIN 指向产物。
 3. 安装扩展前先问我：解压目录放在哪里。从 GitHub 最新 Release 下载 chrome-extensions.zip，解压后扩展文件直接位于该目录（manifest.json、background.js、content.js 在同一层，没有再套一层 atb_bridge）。指导我在 chrome://extensions 开启开发者模式、加载已解压的扩展程序，选择这个直接包含 manifest.json 的目录。如果之前装过，必须在扩展卡片上点“重新加载”。
 4. 安装 skill 前先问我是否需要安装、装给哪些 Agent。先运行 atb install-skill --dry-run，把输出原样贴给我，我确认后再执行 atb install-skill；不要用 --yes 跳过确认。
 5. 验证依次运行：atb tabs --pretty、atb status --pretty、atb doctor、atb env --pretty、atb open https://example.com --pretty、atb read --tab <tabId> --pretty。先跑 tabs 是为了自动拉起 daemon；直接先跑 status 会得到 daemon_not_running，这不是安装失败。把完整 JSON 贴给我。成功判据：tabs 的 count 大于 0；status 的 healthy 为 true 且 summary 为 ready；env 的 browser_label 非空且 tabs.total 大于 0；open 返回 targets[0].tab_id；read 返回非空 title 或 text。
@@ -40,7 +40,7 @@ WSL 额外确认：WSL `2.0.0+`、Windows 11 22H2+、`.wslconfig` 中 `networkin
 ### 1. 安装 CLI
 
 ```bash
-npm install -g @sleepinsummer/atb@latest
+npm install -g @g1728578755/atb@latest
 atb --version
 ```
 
@@ -48,7 +48,7 @@ atb --version
 
 | 平台 | 预编译 | 说明 |
 | --- | --- | --- |
-| macOS arm64 / x64、Linux glibc x64 / arm64、Windows x64 | 有 | 分别拉取对应的 `@sleepinsummer/atb-<platform>-<arch>` |
+| macOS arm64 / x64、Linux glibc x64 / arm64、Windows x64 | 有 | 分别拉取对应的 `@g1728578755/atb-<platform>-<arch>` |
 | WSL 2 | 有 | 用 Linux 包（linux-x64 / arm64），需要 mirrored 网络连宿主机 Chrome |
 | Windows ARM64 | 无 | 需自编译，或改用 x64 Node 走系统仿真 |
 | Alpine / musl | 无 | 需自编译，或换 glibc 基础镜像 |
@@ -119,12 +119,12 @@ atb install-skill
 WorkBuddy 的 `~/.workbuddy/skills/atb` 不在写入范围内，需要手动同步。npm 全局安装时：
 
 ```bash
-SKILL_SRC="$(npm root -g)/@sleepinsummer/atb/skills/atb"
+SKILL_SRC="$(npm root -g)/@g1728578755/atb/skills/atb"
 mkdir -p ~/.workbuddy/skills/atb
 cp -r "$SKILL_SRC/." ~/.workbuddy/skills/atb/
 ```
 
-Windows PowerShell 用 `$SkillSrc = Join-Path (npm root -g) "@sleepinsummer\atb\skills\atb"`，再用 `Copy-Item "$SkillSrc\*" "$env:USERPROFILE\.workbuddy\skills\atb" -Recurse -Force`。
+Windows PowerShell 用 `$SkillSrc = Join-Path (npm root -g) "@g1728578755\atb\skills\atb"`，再用 `Copy-Item "$SkillSrc\*" "$env:USERPROFILE\.workbuddy\skills\atb" -Recurse -Force`。
 
 ### 4. 验证
 
@@ -156,7 +156,7 @@ CLI：
 
 ```bash
 atb stop
-npm install -g @sleepinsummer/atb@latest
+npm install -g @g1728578755/atb@latest
 atb --version
 atb restart
 ```
@@ -178,7 +178,7 @@ atb install-skill
 
 | 症状 | 原因 | 处理 |
 | --- | --- | --- |
-| 运行 `atb` 报“原生二进制缺失（可选依赖 …）” | 平台子包未装或被 `--ignore-optional` 跳过 | `npm install -g @sleepinsummer/atb@latest --force`；仍失败则源码构建并设 `ATB_BIN` |
+| 运行 `atb` 报“原生二进制缺失（可选依赖 …）” | 平台子包未装或被 `--ignore-optional` 跳过 | `npm install -g @g1728578755/atb@latest --force`；仍失败则源码构建并设 `ATB_BIN` |
 | 报“未提供 linux-x64 / darwin-arm64 的预编译包” | 平台不在预编译矩阵内 | 按提示执行 `cargo build --release`，用 `ATB_BIN` 指向 `target/release/atb` |
 | Alpine 上安装后无法启动或提示缺少预编译包 | musl libc 与 glibc 预编译包不兼容 | 源码编译，或改用 `node:20-bookworm-slim` 一类 glibc 镜像 |
 | Windows ARM64 安装后无二进制 | 未发布 `win32-arm64` 包 | 改装 x64 版 Node 走系统仿真，或源码编译后设 `ATB_BIN` |
@@ -195,7 +195,7 @@ atb install-skill
 不经过 AI 的最短路径：
 
 1. 安装 Node 18+ 和 Chrome 120+。
-2. 执行 `npm install -g @sleepinsummer/atb@latest`，确认 `atb --version` 为 `0.8.1` 或更新版本。
+2. 执行 `npm install -g @g1728578755/atb@latest`，确认 `atb --version` 为 `0.8.1` 或更新版本。
 3. 到 https://github.com/sleepinginsummer/atb/releases/latest 下载 `chrome-extensions.zip`，解压到固定目录。
 4. 打开 `chrome://extensions`，开开发者模式，加载解压后的目录（该目录直接含 `manifest.json`），再打开任意一个网页。
 5. 执行 `atb install-skill --dry-run` 确认计划后执行 `atb install-skill`，最后用 `atb tabs`、`atb status`、`atb doctor` 验证（先 `tabs` 拉起 daemon）。
@@ -221,7 +221,7 @@ atb install-skill
 
 ```bash
 atb stop
-npm uninstall -g @sleepinsummer/atb
+npm uninstall -g @g1728578755/atb
 ```
 
 `~/.atb` 下的 `config.json`（扩展端口）、`api-token`（本地 token）、`ws-trust.json`（扩展信任）、`net-hooks.json`（网络规则）、`agent-tabs.json`（标签页归属）、`logs/daemon.log`（日志）都可删；整目录删除等于重置配置。
@@ -240,6 +240,6 @@ rm -f ~/.codex/skills/atb ~/.claude/skills/atb ~/.config/agents/skills/atb ~/.cu
 rm -rf ~/.workbuddy/skills/atb
 ```
 
-回滚：在 `0.7.x` 内回退只需 `npm install -g @sleepinsummer/atb@<version>` 后 `atb restart`，同一 `5.5.0` 扩展通常可继续使用；若 `atb status` 报协议或扩展不配套，再换回该版本配套的扩展目录与 skill。跨到 `0.6.0` 之前的大版本回滚，必须同时换回该版本配套的扩展目录与 skill。
+回滚：在 `0.7.x` 内回退只需 `npm install -g @g1728578755/atb@<version>` 后 `atb restart`，同一 `5.5.0` 扩展通常可继续使用；若 `atb status` 报协议或扩展不配套，再换回该版本配套的扩展目录与 skill。跨到 `0.6.0` 之前的大版本回滚，必须同时换回该版本配套的扩展目录与 skill。
 
 相关文档：[README.md](README.md)、[CHANGELOG.md](CHANGELOG.md)、[skills/atb/SKILL.md](skills/atb/SKILL.md)、[SECURITY.md](SECURITY.md)、[docs/EDGE_TROUBLESHOOTING.md](docs/EDGE_TROUBLESHOOTING.md)、[docs/BEST_PRACTICES.md](docs/BEST_PRACTICES.md)。

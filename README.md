@@ -34,7 +34,7 @@ daemon 在后台常驻；默认空闲 300 秒退出，但只要还有扩展连�
 
 ```bash
 # 1. 安装 CLI，需要 Node >= 18
-npm i -g @sleepinsummer/atb
+npm i -g @g1728578755/atb
 
 # 2. 加载扩展：chrome://extensions → 开发者模式 → 加载已解压的扩展程序
 #    选 Release 里 chrome-extensions.zip 解压后的目录（该目录直接含 manifest.json）；
@@ -85,7 +85,7 @@ atb status
 ### npm
 
 ```bash
-npm i -g @sleepinsummer/atb
+npm i -g @g1728578755/atb
 atb status
 ```
 
@@ -471,7 +471,7 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 
 `18767` 是 CLI 的 HTTP API 端口，固定不可改，也不能拿来当扩展端口。`ATB_EXIT0=1` 可让 `status` 恢复旧版恒返回 0 的行为，仅在有脚本依赖旧行为时使用。
 
-升级 CLI：`npm i -g @sleepinsummer/atb@latest`，然后按「加载扩展」一节更新扩展文件。完整版本记录见 [CHANGELOG.md](./CHANGELOG.md)，交给 AI 执行的升级流程见 [AI_INSTALL.md](./AI_INSTALL.md)。
+升级 CLI：`npm i -g @g1728578755/atb@latest`，然后按「加载扩展」一节更新扩展文件。完整版本记录见 [CHANGELOG.md](./CHANGELOG.md)，交给 AI 执行的升级流程见 [AI_INSTALL.md](./AI_INSTALL.md)。
 
 ## 环境变量
 

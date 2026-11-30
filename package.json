@@ -1,5 +1,5 @@
 {
-  "name": "@sleepinsummer/atb",
+  "name": "@g1728578755/atb",
   "version": "0.8.1",
   "description": "Agent-oriented browser CLI (multi-tab, multi-agent) backed by a native Rust daemon.",
   "license": "MIT",
@@ -31,11 +31,11 @@
     "postinstall": "node npm/postinstall.js"
   },
   "optionalDependencies": {
-    "@sleepinsummer/atb-darwin-arm64": "0.8.1",
-    "@sleepinsummer/atb-darwin-x64": "0.8.1",
-    "@sleepinsummer/atb-linux-x64": "0.8.1",
-    "@sleepinsummer/atb-linux-arm64": "0.8.1",
-    "@sleepinsummer/atb-win32-x64": "0.8.1"
+    "@g1728578755/atb-darwin-arm64": "0.8.1",
+    "@g1728578755/atb-darwin-x64": "0.8.1",
+    "@g1728578755/atb-linux-x64": "0.8.1",
+    "@g1728578755/atb-linux-arm64": "0.8.1",
+    "@g1728578755/atb-win32-x64": "0.8.1"
   },
   "engines": {
     "node": ">=18"

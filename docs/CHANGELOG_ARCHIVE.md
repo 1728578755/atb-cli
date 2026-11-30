@@ -349,8 +349,8 @@
 
 ### Changed（破坏性）
 
-- **全面更名：`agent-browser-cli` → `atb`**。CLI/daemon、Cargo 包名、npm 包名（`@sleepinsummer/atb`）、
-  平台子包（`@sleepinsummer/atb-<platform>`）、仓库内目录（`assets/atb_bridge`、`skills/atb`）、
+- **全面更名：`agent-browser-cli` → `atb`**。CLI/daemon、Cargo 包名、npm 包名（`@g1728578755/atb`）、
+  平台子包（`@g1728578755/atb-<platform>`）、仓库内目录（`assets/atb_bridge`、`skills/atb`）、
   扩展显示名（`ATB`）、配置目录（`~/.atb`）全部同步。旧目录 `~/.agent-browser-cli` 不再读取，
   首次运行会在新目录重建配置（扩展端口写回 18765）。
 - **环境变量**：主前缀仍是 `ATB_*`；`AGENT_BROWSER_CLI_*` 作为兼容别名保留一轮，文档不再宣传。

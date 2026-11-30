@@ -1,6 +1,6 @@
 # 隐私说明
 
-适用于 `atb` 命令行工具（npm 包 `@sleepinsummer/atb`）与配套 Chrome 扩展 **ATB**（扩展文件版本 5.5.0）。
+适用于 `atb` 命令行工具（npm 包 `@g1728578755/atb`）与配套 Chrome 扩展 **ATB**（扩展文件版本 5.5.0）。
 
 安全边界与威胁模型见 [SECURITY.md](./SECURITY.md)；外部来源与依赖许可见 [SOURCES.md](./SOURCES.md)。
 

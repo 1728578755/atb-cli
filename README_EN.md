@@ -34,7 +34,7 @@ The daemon stays resident; it exits after 300 idle seconds by default, but never
 
 ```bash
 # 1. Install the CLI — Node >= 18
-npm i -g @sleepinsummer/atb
+npm i -g @g1728578755/atb
 
 # 2. Load the extension: chrome://extensions → Developer mode → Load unpacked
 #    pick the directory where chrome-extensions.zip was extracted (manifest.json sits directly inside);
@@ -85,7 +85,7 @@ It does not replace a test framework: for isolated environments and hundreds of 
 ### npm
 
 ```bash
-npm i -g @sleepinsummer/atb
+npm i -g @g1728578755/atb
 atb status
 ```
 
@@ -468,7 +468,7 @@ atb install-skill                # real dir ~/.agents/skills/atb; symlinks into 
 
 `18767` is the CLI HTTP API port: fixed, not configurable, and never usable as the extension port. `ATB_EXIT0=1` restores the old always-zero `status` exit code — set it only if a script depends on that.
 
-Upgrading the CLI: `npm i -g @sleepinsummer/atb@latest`, then update the extension files as described in "Load the extension". Full history in [CHANGELOG.md](./CHANGELOG.md); an AI-driven upgrade flow in [AI_INSTALL.md](./AI_INSTALL.md).
+Upgrading the CLI: `npm i -g @g1728578755/atb@latest`, then update the extension files as described in "Load the extension". Full history in [CHANGELOG.md](./CHANGELOG.md); an AI-driven upgrade flow in [AI_INSTALL.md](./AI_INSTALL.md).
 
 ## Environment variables
 

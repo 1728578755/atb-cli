@@ -1,7 +1,7 @@
 // npm postinstall：只做两件事——给 launcher 加执行位、确认原生二进制真的在。
 //
 // 旧实现（PKG-12）只 chmod，且 `try { chmod } catch {}` 吞掉所有错误：
-//   `npm i -g @sleepinsummer/atb --omit=optional`、离线缓存缺子包、平台包没发布……
+//   `npm i -g @g1728578755/atb --omit=optional`、离线缓存缺子包、平台包没发布……
 //   都会「安装成功」，用户直到第一次运行才看到 native binary not found，
 //   而那时既不知道原因也不知道怎么修。这里改成安装期就给出可执行的结论。
 //
@@ -127,7 +127,7 @@ function main() {
   for (const hint of hints) console.error(`  - ${hint}`);
   console.error("");
   console.error("可选做法：");
-  console.error("  1. 重装（不要用 --omit=optional / --no-optional / --ignore-scripts）：npm install -g @sleepinsummer/atb@latest --force");
+  console.error("  1. 重装（不要用 --omit=optional / --no-optional / --ignore-scripts）：npm install -g @g1728578755/atb@latest --force");
   console.error("  2. 指定已有二进制：设置 ATB_BIN 或 AGENT_BROWSER_CLI_BIN 指向它（建议写进 shell 配置）");
   console.error("  3. 自行编译：仓库根目录 cargo build --release，产物在 target/release/atb");
   console.error("  4. 只是离线打包、不需要运行时：设置 ATB_SKIP_POSTINSTALL_CHECK=1");

@@ -60,7 +60,7 @@ function main(argv) {
     return 0;
   }
   const pkgPath = join(ROOT, 'package.json');
-  const baseName = existsSync(pkgPath) ? JSON.parse(readFileSync(pkgPath, 'utf8')).name : '@sleepinsummer/atb';
+  const baseName = existsSync(pkgPath) ? JSON.parse(readFileSync(pkgPath, 'utf8')).name : '@g1728578755/atb';
   if (argv.includes('--npm-packages')) {
     for (const name of [baseName, ...platformPackageNames(baseName, platforms)]) console.log(name);
     return 0;

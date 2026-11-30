@@ -84,7 +84,7 @@ function platformPackageName(platform = process.platform, arch = process.arch) {
     try {
       return JSON.parse(fs.readFileSync(path.join(PACKAGE_DIR, "package.json"), "utf8")).name;
     } catch {
-      return "@sleepinsummer/atb";
+      return "@g1728578755/atb";
     }
   })();
   const platforms = loadPlatforms();
@@ -123,7 +123,7 @@ function assertPlatformVersion(pkgName, binaryPath) {
   const message =
     `atb 原生二进制版本不匹配：主包 ${expected}，平台包 ${pkgName} 是 ${actual}。` +
     `\n这通常是多个版本混装或全局/局部 node_modules 串了。` +
-    `\n修复：npm install -g @sleepinsummer/atb@${expected} --force（不要用 --omit=optional）。` +
+    `\n修复：npm install -g @g1728578755/atb@${expected} --force（不要用 --omit=optional）。` +
     `\n确认无误要坚持运行：设置 ATB_ALLOW_VERSION_MISMATCH=1。`;
   if (process.env.ATB_ALLOW_VERSION_MISMATCH === "1") {
     console.error(`[atb] 警告：${message}`);
@@ -173,7 +173,7 @@ function resolveBinary() {
     if (!fs.existsSync(value)) {
       throw new Error(
         `${envName}=${value} 指向的文件不存在。` +
-          `\n修正该环境变量，或删掉它让 atb 自动查找原生二进制（npm install -g @sleepinsummer/atb --force）。`,
+          `\n修正该环境变量，或删掉它让 atb 自动查找原生二进制（npm install -g @g1728578755/atb --force）。`,
       );
     }
     return value;
@@ -202,7 +202,7 @@ function resolveBinary() {
   }
 
   // 3) 本地开发布局：<repo>/npm/bin → ../../target/release（cargo build --release 的产物）
-  //    npm 安装布局：  <prefix>/node_modules/@sleepinsummer/atb/npm/bin
+  //    npm 安装布局：  <prefix>/node_modules/@g1728578755/atb/npm/bin
   //                    → <pkg>/target/release —— 发布包的 files 里没有 target，
   //                    所以全局安装时这里必然不存在，只是为了本地开发不依赖 resolve。
   for (const name of BINARY_NAMES) {
@@ -242,7 +242,7 @@ function resolveBinary() {
   throw new Error(
     `atb 原生二进制缺失（可选依赖 ${pkgName}）。已尝试：${tried.join("、") || "(无)"}。` +
       `请勿使用 --ignore-optional / --no-optional 安装，可执行 ` +
-      `"npm install @sleepinsummer/atb@latest --force" 重装；` +
+      `"npm install @g1728578755/atb@latest --force" 重装；` +
       `本地开发请先跑 "cargo build --release"。`,
   );
 }
