@@ -7,11 +7,11 @@
 标签页扫描 · 页面读取 · JS 执行 · 点击填表 · 用户脚本 · 截图 / PDF · Cookie · 网络拦截 · CDP · 多智能体隔离
 
 <p>
-  <a href="https://github.com/sleepinginsummer/atb"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
+  <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
-  <a href="https://github.com/sleepinginsummer/atb"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/sleepinginsummer/atb/releases"><img src="https://img.shields.io/badge/release-v0.8.1-orange" alt="release v0.8.1"></a>
-  <a href="https://github.com/sleepinginsummer/atb/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
+  <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
+  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.1-orange" alt="release v0.8.1"></a>
+  <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
 [30 秒上手](#30-秒上手) · [安装](#安装) · [能力地图](#能力地图) · [版本与配套](#版本与配套) · [安全与隐私](#安全与隐私) · [文档地图](#文档地图)
@@ -102,7 +102,7 @@ cargo build --release
 
 ### 加载扩展
 
-1. 从 [最新 Release](https://github.com/sleepinginsummer/atb/releases/latest) 下载 `chrome-extensions.zip`，解压到一个固定目录（zip 根目录就是扩展文件，`manifest.json` 直接在该目录里），或直接用仓库里的 `assets/atb_bridge`。
+1. 从 [最新 Release](https://github.com/1728578755/atb-cli/releases/latest) 下载 `chrome-extensions.zip`，解压到一个固定目录（zip 根目录就是扩展文件，`manifest.json` 直接在该目录里），或直接用仓库里的 `assets/atb_bridge`。
 2. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启开发者模式，点「加载已解压的扩展程序」，选中直接含 `manifest.json` 的那一层目录。
 3. 浏览器里至少留一个正常网页标签页，不要只停在 `about:blank` 或 `chrome://`。
 4. **本版本需要扩展 5.5.0**。覆盖扩展目录后，daemon 在下次握手时会让扩展自动重载；daemon 未运行就到扩展管理页手动点「重新加载」——只覆盖文件不重载，页面里跑的还是旧代码。
@@ -678,4 +678,4 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 
 ## 许可证
 
-MIT License，Copyright (c) 2026 sleepinginsummer。见 [LICENSE](./LICENSE)。
+MIT License，Copyright (c) 2026 1728578755。见 [LICENSE](./LICENSE)。

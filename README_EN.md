@@ -7,11 +7,11 @@ A browser CLI for agents: a Rust daemon plus a Chrome MV3 extension bridge that 
 Tab scanning · Page reading · JS execution · Click and fill · User scripts · Screenshots / PDF · Cookies · Network capture · CDP · Multi-agent isolation
 
 <p>
-  <a href="https://github.com/sleepinginsummer/atb"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
+  <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
-  <a href="https://github.com/sleepinginsummer/atb"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/sleepinginsummer/atb/releases"><img src="https://img.shields.io/badge/release-v0.8.1-orange" alt="release v0.8.1"></a>
-  <a href="https://github.com/sleepinginsummer/atb/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
+  <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
+  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.1-orange" alt="release v0.8.1"></a>
+  <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
 [Quick start](#quick-start) · [Install](#install) · [Capability map](#capability-map) · [Versions](#versions-and-compatibility) · [Security](#security-and-privacy) · [Docs](#documentation-map)
@@ -102,7 +102,7 @@ Point `ATB_BIN` at the built binary to avoid mixing it with a global install.
 
 ### Load the extension
 
-1. Download `chrome-extensions.zip` from the [latest Release](https://github.com/sleepinginsummer/atb/releases/latest) and extract it into a fixed directory (the zip root is the extension itself, with `manifest.json` directly inside), or use `assets/atb_bridge` from the repo.
+1. Download `chrome-extensions.zip` from the [latest Release](https://github.com/1728578755/atb-cli/releases/latest) and extract it into a fixed directory (the zip root is the extension itself, with `manifest.json` directly inside), or use `assets/atb_bridge` from the repo.
 2. Open `chrome://extensions` (Edge: `edge://extensions`), enable developer mode, click "Load unpacked", and select the directory that directly contains `manifest.json`.
 3. Keep at least one normal web page tab open — not only `about:blank` or `chrome://` pages.
 4. **This release requires extension 5.5.0.** After you replace the extension directory the daemon asks the extension to reload on the next handshake; if the daemon is not running, click "Reload" on the extension page yourself — copying files without reloading keeps the old code running in pages.
@@ -676,4 +676,4 @@ The browser control capability was extracted and adapted from the Web toolchain 
 
 ## License
 
-MIT License, Copyright (c) 2026 sleepinginsummer. See [LICENSE](./LICENSE).
+MIT License, Copyright (c) 2026 1728578755. See [LICENSE](./LICENSE).

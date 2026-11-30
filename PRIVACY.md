@@ -108,9 +108,9 @@ daemon 日志以排查为目的，可能记录：URL、错误码、错误上下�
 
 ## 变更与联系方式
 
-本文件随功能变化更新，版本变更记录见 [CHANGELOG.md](./CHANGELOG.md)。仓库地址：<https://github.com/sleepinginsummer/atb>。
+本文件随功能变化更新，版本变更记录见 [CHANGELOG.md](./CHANGELOG.md)。仓库地址：<https://github.com/1728578755/atb-cli>。
 
-隐私相关问题请开 issue：<https://github.com/sleepinginsummer/atb/issues>。安全问题请按 [SECURITY.md](./SECURITY.md) 的私密渠道报告，不要公开贴细节。
+隐私相关问题请开 issue：<https://github.com/1728578755/atb-cli/issues>。安全问题请按 [SECURITY.md](./SECURITY.md) 的私密渠道报告，不要公开贴细节。
 
 ## English summary
 

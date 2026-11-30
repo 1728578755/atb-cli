@@ -7,7 +7,7 @@
 ## 复制给 AI 的一段话
 
 ```text
-请在这台机器上安装或升级 atb（仓库 https://github.com/sleepinginsummer/atb，npm 包 @g1728578755/atb）。
+请在这台机器上安装或升级 atb（仓库 https://github.com/1728578755/atb-cli，npm 包 @g1728578755/atb）。
 
 目标：安装最新版 atb（本文写作时为 CLI 0.8.1、扩展 5.5.0），最低 Chrome/Edge 120，Node >= 18。若实际版本更新，以命令输出为准。
 
@@ -58,7 +58,7 @@ atb --version
 预编译包缺失时改用源码：
 
 ```bash
-git clone https://github.com/sleepinginsummer/atb.git
+git clone https://github.com/1728578755/atb-cli.git
 cd atb
 cargo build --release
 export ATB_BIN="$PWD/target/release/atb"
@@ -75,7 +75,7 @@ macOS / Linux：
 ```bash
 EXT_PARENT="$HOME/atb-extension"
 mkdir -p "$EXT_PARENT"
-ZIP_URL="$(curl -fsSL https://api.github.com/repos/sleepinginsummer/atb/releases/latest | grep -o '"browser_download_url": "[^"]*chrome-extensions.zip"' | head -n 1 | cut -d '"' -f 4)"
+ZIP_URL="$(curl -fsSL https://api.github.com/repos/1728578755/atb-cli/releases/latest | grep -o '"browser_download_url": "[^"]*chrome-extensions.zip"' | head -n 1 | cut -d '"' -f 4)"
 curl -fL "$ZIP_URL" -o "$EXT_PARENT/chrome-extensions.zip"
 unzip -o "$EXT_PARENT/chrome-extensions.zip" -d "$EXT_PARENT"
 ```
@@ -86,7 +86,7 @@ Windows PowerShell：
 
 ```powershell
 $ExtParent = "$env:USERPROFILE\atb-extension"; New-Item -ItemType Directory -Force $ExtParent | Out-Null
-$release = Invoke-RestMethod https://api.github.com/repos/sleepinginsummer/atb/releases/latest
+$release = Invoke-RestMethod https://api.github.com/repos/1728578755/atb-cli/releases/latest
 $zip = ($release.assets | Where-Object name -eq 'chrome-extensions.zip').browser_download_url
 Invoke-WebRequest $zip -OutFile "$ExtParent\chrome-extensions.zip"
 Expand-Archive "$ExtParent\chrome-extensions.zip" -DestinationPath $ExtParent -Force
@@ -196,7 +196,7 @@ atb install-skill
 
 1. 安装 Node 18+ 和 Chrome 120+。
 2. 执行 `npm install -g @g1728578755/atb@latest`，确认 `atb --version` 为 `0.8.1` 或更新版本。
-3. 到 https://github.com/sleepinginsummer/atb/releases/latest 下载 `chrome-extensions.zip`，解压到固定目录。
+3. 到 https://github.com/1728578755/atb-cli/releases/latest 下载 `chrome-extensions.zip`，解压到固定目录。
 4. 打开 `chrome://extensions`，开开发者模式，加载解压后的目录（该目录直接含 `manifest.json`），再打开任意一个网页。
 5. 执行 `atb install-skill --dry-run` 确认计划后执行 `atb install-skill`，最后用 `atb tabs`、`atb status`、`atb doctor` 验证（先 `tabs` 拉起 daemon）。
 

@@ -95,7 +95,7 @@ npm 发布开启 provenance（`publishConfig.provenance = true`），主包通�
 
 ## 许可证边界
 
-- 本项目以 MIT 许可发布，Copyright (c) 2026 sleepinginsummer，全文见 [LICENSE](./LICENSE)。
+- 本项目以 MIT 许可发布，Copyright (c) 2026 1728578755，全文见 [LICENSE](./LICENSE)。
 - 上游项目与第三方 crate 各自保留其许可，不因本项目采用 MIT 而改变。
 - 再分发二进制或源码时，保留 `LICENSE`、上游版权声明与依赖许可文本；如需对外分发，建议同时生成第三方许可清单。
 - 修改派生自上游的文件时，不要移除已有的版权或来源注释；如果上游许可要求署名，在该文件顶部补上。
