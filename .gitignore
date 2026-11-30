@@ -34,3 +34,4 @@ npm/platform/
 
 # Local visual-regression screenshots (not shipped)
 .ui-shots/
+node_modules/
