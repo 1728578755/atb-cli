@@ -1,7 +1,7 @@
 {
-  "//": "版本串落点清单。sync-version.mjs 用它同时做校验与改写：patterns 里必须恰好有一个捕获组，捕获到的就是版本号；exclude 命中的行整行跳过（用于「扩展低于 5.0.0」这类阈值描述，不能当版本改写）。",
-  "//rules": "每条 file 的每条 pattern 都必须至少命中 1 次，否则 --check 直接失败——只写固定句式、文档一改措辞就会静默失守。历史记录（CHANGELOG_ARCHIVE.md）不在此清单内。",
-  "//sweep": "兜底扫描：files 里出现的任何 x.y.z 都必须等于当前 CLI 或扩展版本，或在 allow 里显式登记。这是「规则漏写」的最后一道网。CHANGELOG 是历史记录，不参与扫描。",
+  "//": "版本串落点清单（PKG-04 / PKG-05 / DOC-01）。sync-version.mjs 用它同时做校验与改写：patterns 里必须恰好有一个捕获组，捕获到的就是版本号；exclude 命中的行整行跳过（用于「扩展低于 5.0.0」这类阈值描述，不能当版本改写）。",
+  "//rules": "每条 file 的每条 pattern 都必须至少命中 1 次，否则 --check 直接失败（D19 / P2-19）——只写固定句式、文档一改措辞就静默失守是 v10 的原缺陷。历史快照（CODE_REVIEW_* / WORKLOG_* / REMEDIATION_* / CHANGELOG_ARCHIVE.md）不在此清单内。",
+  "//sweep": "兜底扫描（D19 / P2-19）：files 里出现的任何 x.y.z 都必须等于当前 CLI 或扩展版本，或在 allow 里显式登记。这是「规则漏写」的最后一道网——README/README_EN 标题里的 `0.7.2` 曾经不被任何 pattern 覆盖，升版本后静默变旧。CHANGELOG 是历史记录，不参与扫描。",
   "cli": [
     {
       "file": "README.md",
@@ -37,6 +37,7 @@
       "file": "CHANGELOG.md",
       "patterns": [
         "CLI / daemon\\s*\\|\\s*`(\\d+\\.\\d+\\.\\d+)`",
+        "CLI 仍为\\s*`(\\d+\\.\\d+\\.\\d+)`",
         "compare/v(\\d+\\.\\d+\\.\\d+)\\.\\.\\.HEAD"
       ]
     },
@@ -112,6 +113,7 @@
     "allowByFile": {
       "README.md": ["0.3.7", "0.4.0"],
       "README_EN.md": ["0.3.7", "0.4.0"],
+      "AGENTS.md": ["0.4.0"],
       "AI_INSTALL.md": ["0.6.0"],
       "docs/FEATURE_STATUS.md": ["0.4.0", "0.5.0", "0.6.0", "0.7.0"]
     }

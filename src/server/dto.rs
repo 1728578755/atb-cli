@@ -1,6 +1,6 @@
 use super::*;
 
-/// `/scan` 请求体。`tabs_only`/`text_only` 这类布尔字段以前传成
+/// NET-01：`/scan` 请求体。`tabs_only`/`text_only` 这类布尔字段以前传成
 /// `tabsOnly` 会被 serde 静默丢掉，命令照样成功却扫了整页——请求 DTO 一律
 /// 拒绝未知字段，历史 camelCase 写法则用 `alias` 兜住。
 #[derive(Debug, Deserialize)]
@@ -27,7 +27,7 @@ pub(crate) struct ScanRequest {
 
 /// `/exec` 请求体。
 ///
-/// `deny_unknown_fields`：字段名写错（`waitTimeout` vs `wait_timeout`）
+/// `deny_unknown_fields`（NET-01）：字段名写错（`waitTimeout` vs `wait_timeout`）
 /// 以前会被静默忽略，命令照常成功、参数却没生效。旧调用方用过 camelCase 的
 /// 历史字段用 `alias` 兜住，只有真正不存在的字段才报错。
 /// 响应侧 DTO（扩展回包）不加 `deny_unknown_fields`：daemon 必须容忍新扩展
@@ -53,7 +53,7 @@ pub(crate) struct ExecRequest {
     #[serde(default)]
     pub(crate) timeout: Option<f64>,
     /// 返回值上限（字节）。超出时返回截断预览，避免一条命令占满上下文。
-    /// 不传时用 `ATB_EXEC_MAX_BYTES`。
+    /// 不传时用 `ATB_EXEC_MAX_BYTES`（P2-8）。
     #[serde(default, alias = "maxBytes")]
     pub(crate) max_bytes: Option<usize>,
     /// 执行环境：MAIN（默认，可访问页面变量）或 ISOLATED（不受页面 CSP 影响）。
@@ -75,7 +75,7 @@ pub(crate) struct ExecRequest {
 /// `wait_for` / `warm` / `wait_for_timeout` 以前挂在 `open.rs` 的 `OpenRequestExt`
 /// 上（`#[serde(flatten)]` 包一层）。`flatten` 与 `deny_unknown_fields` 天然冲突
 /// （flatten 会把所有键先缓冲再分派，内层 deny 会把外层的字段全部当成未知），
-/// 直接把这三个字段并进共享结构，调用方 JSON 形状完全不变。
+/// NET-01 直接把这三个字段并进共享结构，调用方 JSON 形状完全不变。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OpenRequest {
@@ -109,15 +109,15 @@ pub(crate) struct OpenRequest {
     /// 自动等待挑战的总超时（秒）。
     #[serde(default, alias = "challengeTimeout")]
     pub(crate) challenge_timeout: Option<f64>,
-    // 打开后继续等待的页面条件：dom-quiet | selector:<CSS> | text:<文本>。
+    /// 打开后继续等待的页面条件：dom-quiet | selector:<CSS> | text:<文本>（P2-2）。
     /// `networkidle` 仍接受，但实现是**近似**的「resource 计数 + DOM 稳定」采样，
-    // 不是 CDP 在途请求计数。
+    /// 不是 CDP 在途请求计数（P1-18）。
     #[serde(default, alias = "waitFor")]
     pub(crate) wait_for: Option<String>,
-    // 打开前先 ping 一次扩展，唤醒 service worker。
+    /// 打开前先 ping 一次扩展，唤醒 service worker（P2-6）。
     #[serde(default)]
     pub(crate) warm: bool,
-    // `--wait-for` 的等待预算（秒）。CLI 已按它扩了 HTTP 预算，
+    /// CMD-14：`--wait-for` 的等待预算（秒）。CLI 已按它扩了 HTTP 预算，
     /// 服务端必须用**同一个**字段，否则「服务端还在等、CLI 先断开」的旧问题依旧。
     /// 缺省时回落到 `readiness_timeout`（旧口径）。
     #[serde(default, alias = "waitForTimeout")]
@@ -145,7 +145,7 @@ pub(crate) struct CloseRequest {
     pub(crate) tab_id: String,
     pub(crate) browser: Option<String>,
     pub(crate) profile: Option<String>,
-    /// 解析 `--tab @N` 时的 URL / 标题快照。
+    /// 解析 `--tab @N` 时的 URL / 标题快照（L1-11）。
     ///
     /// CLI 先换算 id 再逐个关闭，两次请求之间标签可能被切换/重排。带上下发时
     /// daemon 在真正关闭前复核一次，不一致就拒绝，避免关错标签。旧 CLI 不传，
@@ -175,7 +175,7 @@ pub(crate) struct SnapshotRequest {
     /// 只保留可操作元素（按钮/链接/输入框等），显著缩小大树。
     #[serde(default, alias = "interactiveOnly")]
     pub(crate) interactive_only: bool,
-    /// 页面侧 `page_snapshot.js` 的 `skipGeneric` 开关（JS 侧默认 true，
+    /// X-15：页面侧 `page_snapshot.js` 的 `skipGeneric` 开关（JS 侧默认 true，
     /// 跳过 generic 角色节点）。入站字段是 snake_case `skip_generic`
     /// （兼容 camelCase `skipGeneric`）；下发给页面脚本时才叫 `skipGeneric`。
     /// 以前 daemon 从不下发、CLI 也无对应 flag，属于「不可达配置」；
@@ -751,17 +751,13 @@ pub(crate) struct BatchRequest {
     /// 并发度：同时在多个标签页上执行的上限。
     #[serde(default = "default_batch_concurrency")]
     pub(crate) concurrency: usize,
-    /// CLI 与 `/run` 共用同一份步骤文件合并逻辑，会带上这个键；
-    /// `/batch` 是并发执行，不按步中断，但必须接受该字段而不是报 422。
-    #[serde(default = "default_true", alias = "stopOnError")]
-    pub(crate) stop_on_error: bool,
 }
 
 #[cfg(test)]
 mod contract_tests {
     use super::*;
 
-    /// 拼错/多余的字段必须报错，而不是静默丢掉（命令成功但参数没生效）。
+    /// NET-01：拼错/多余的字段必须报错，而不是静默丢掉（命令成功但参数没生效）。
     #[test]
     fn exec_request_rejects_unknown_field() {
         let err = serde_json::from_str::<ExecRequest>(r#"{"script":"1+1","waitTimout":5}"#)
@@ -769,7 +765,7 @@ mod contract_tests {
         assert!(err.to_string().contains("unknown field"), "{err}");
     }
 
-    /// 历史 camelCase 写法仍要能解析（alias），否则老调用方会被直接打断。
+    /// NET-01：历史 camelCase 写法仍要能解析（alias），否则老调用方会被直接打断。
     #[test]
     fn exec_request_accepts_legacy_camel_case() {
         let req: ExecRequest = serde_json::from_str(
@@ -779,17 +775,6 @@ mod contract_tests {
         assert_eq!(req.wait_js.as_deref(), Some("window.ok"));
         assert_eq!(req.wait_timeout, 2.5);
         assert_eq!(req.max_bytes, Some(100));
-    }
-
-    /// CLI 的 `batch` 实际 payload 带 `stop_on_error`（与 `run` 共用步骤文件）：
-    /// `/batch` 并发执行，但 DTO 必须接受该字段，否则整条命令会 422。
-    #[test]
-    fn batch_request_accepts_cli_payload() {
-        let req: BatchRequest =
-            serde_json::from_str(r#"{"steps":[],"concurrency":4,"stop_on_error":true}"#)
-                .expect("batch payload");
-        assert_eq!(req.concurrency, 4);
-        assert!(req.stop_on_error);
     }
 
     /// CLI 的 `read` / `snapshot` 实际 payload（cmd_page.rs）必须原样被接受：

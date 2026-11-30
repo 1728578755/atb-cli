@@ -1,6 +1,6 @@
 # 隐私说明
 
-适用于 `atb` 命令行工具（npm 包 `@g1728578755/atb`）与配套 Chrome 扩展 **ATB**（扩展文件版本 5.5.0）。
+适用于 `atb` 命令行工具（npm 包 `@sleepinsummer/atb`）与配套 Chrome 扩展 **ATB**（扩展文件版本 5.5.0）。
 
 安全边界与威胁模型见 [SECURITY.md](./SECURITY.md)；外部来源与依赖许可见 [SOURCES.md](./SOURCES.md)。
 
@@ -108,9 +108,9 @@ daemon 日志以排查为目的，可能记录：URL、错误码、错误上下�
 
 ## 变更与联系方式
 
-本文件随功能变化更新，版本变更记录见 [CHANGELOG.md](./CHANGELOG.md)。仓库地址：<https://github.com/1728578755/atb-cli>。
+本文件随功能变化更新，版本变更记录见 [CHANGELOG.md](./CHANGELOG.md)。仓库地址：<https://github.com/sleepinginsummer/atb>。
 
-隐私相关问题请开 issue：<https://github.com/1728578755/atb-cli/issues>。安全问题请按 [SECURITY.md](./SECURITY.md) 的私密渠道报告，不要公开贴细节。
+隐私相关问题请开 issue：<https://github.com/sleepinginsummer/atb/issues>。安全问题请按 [SECURITY.md](./SECURITY.md) 的私密渠道报告，不要公开贴细节。
 
 ## English summary
 

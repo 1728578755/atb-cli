@@ -11,12 +11,12 @@ pub(crate) fn secs(value: f64) -> Duration {
 ///
 /// daemon 由 CLI 以 `current_dir(home)` 拉起，所以把相对路径原样下发会被解析成
 /// `%USERPROFILE%\shots\a.png`（`--out` 不报错地写错位置）或「文件不存在」（`upload`）。
-/// 唯一可靠的做法是 CLI 侧先绝对化。
+/// 唯一可靠的做法是 CLI 侧先绝对化（P1-23）。
 pub(crate) fn absolutize_path(raw: &str) -> String {
     absolutize_path_inner(raw).0
 }
 
-// 同 [`absolutize_path`]，额外返回「是否发生了非 UTF-8 有损转换」。
+/// 同 [`absolutize_path`]，额外返回「是否发生了非 UTF-8 有损转换」（CLIC-14）。
 ///
 /// `Path::to_string_lossy` 会把无法解码的字节替换成 U+FFFD：路径本身仍然「看起来
 /// 正常」，但 daemon 打开的是另一个不存在的文件。调用方应把 `lossy=true` 写进回包
@@ -40,7 +40,7 @@ fn absolutize_path_inner(raw: &str) -> (String, bool) {
     };
     // Windows 盘符相对路径（`C:foo.png`）：`is_absolute()` 为 false，而 `cwd.join()`
     // 碰到盘符前缀会**直接返回参数本身**（盘符截断了基准路径），于是下发前仍是
-    // `C:foo.png`，daemon 按 home 解析到别处。`std::path::absolute` 走
+    // `C:foo.png`，daemon 按 home 解析到别处（P2-11）。`std::path::absolute` 走
     // GetFullPathNameW，按 Windows 自己的「C: 盘当前目录」语义展开。
     #[cfg(windows)]
     let expanded = if is_drive_relative(&expanded) {
@@ -62,7 +62,7 @@ fn absolutize_path_inner(raw: &str) -> (String, bool) {
     let lossy = cleaned_path.to_str().is_none();
     let cleaned = cleaned_path.to_string_lossy().to_string();
     // Windows 上 Chrome 的 `DOM.setFileInputFiles` 只认反斜杠路径：传 `E:/a/b.pdf`
-    // 会「命令成功但文件没挂上」（一个真实触发面）。
+    // 会「命令成功但文件没挂上」（P0-01 的一个真实触发面）。
     #[cfg(windows)]
     let cleaned = cleaned.replace('/', "\\");
     (cleaned, lossy)
@@ -85,7 +85,7 @@ fn is_drive_relative(path: &Path) -> bool {
 
 /// 只对「确实是本地路径字段」的键做绝对化，避免误改选择器/URL。
 ///
-// 任一字段发生非 UTF-8 有损转换时，在 payload 顶层写 `path_lossy: true`。
+/// 任一字段发生非 UTF-8 有损转换时，在 payload 顶层写 `path_lossy: true`（CLIC-14）。
 pub(crate) fn absolutize_payload_paths(payload: &mut Value, keys: &[&str]) {
     let Some(object) = payload.as_object_mut() else {
         return;
@@ -138,7 +138,7 @@ pub(crate) fn http_client() -> Result<&'static Client> {
     // 有代理的机器上（企业网络、调试代理），reqwest 默认会把 localhost 请求也发给代理，
     // 代理连不上就返回 502 文本，CLI 便误报「daemon 未运行 / token 不匹配」。
     //
-    // 改为可配置 `ATB_HTTP_NO_PROXY`（默认 `true` 保持现状）。需要把本地
+    // CLIC-15：改为可配置 `ATB_HTTP_NO_PROXY`（默认 `true` 保持现状）。需要把本地
     // 请求交给抓包代理（Charles/mitmproxy）排查时设 `ATB_HTTP_NO_PROXY=0`。
     let mut builder = Client::builder();
     if crate::settings::http_no_proxy() {
@@ -257,7 +257,7 @@ pub(crate) fn degraded_daemon_error(reason: &str) -> anyhow::Error {
     )
 }
 
-// CLI 侧 HTTP 失败的**结构化**载体。
+/// CLI 侧 HTTP 失败的**结构化**载体（CLIC-12 / CLIC-17）。
 ///
 /// `request()` 以前只把 401 翻译成一句中文，调用方（`status`/`doctor`）只能靠字符串
 /// 子串猜「是超时还是 token 不匹配」。现在失败带着稳定的 `code` 与 `status` 往上抛，
@@ -308,11 +308,11 @@ pub(crate) fn request(
 ) -> Result<Value> {
     let url = format!("http://{HOST}:{PORT}{path}");
     // 统一超时护栏：`Duration::from_secs_f64` 遇到 NaN / 负数 / 超大值（>5.8e8 秒）
-    // 会直接 panic。命令级的参数校验难免有漏，这里兜最后一道。
+    // 会直接 panic。命令级的参数校验难免有漏，这里兜最后一道（P2-06）。
     //
     // 上限 24h 而不是 1h：单步动作的上限由 `preflight::TIMEOUT_MAX_SECONDS`（3600s）
     // 保证，而 `run`/`batch` 的 HTTP 超时是「所有步骤之和 + 余量」。旧上限 3600s
-    // 会让「两步各 3000s」这类合法管道在 CLI 侧先断、daemon 继续跑成孤儿。
+    // 会让「两步各 3000s」这类合法管道在 CLI 侧先断、daemon 继续跑成孤儿（L1-05）。
     let timeout_secs = if timeout_secs.is_finite() {
         timeout_secs.clamp(0.1, 86_400.0)
     } else {
@@ -328,7 +328,7 @@ pub(crate) fn request(
     // 所以这里对 401 + invalid_api_token 做一次「丢缓存重读 + 重发」，仍 401 才认定
     // 真的不匹配。POST 重发是安全的：401 表示请求被鉴权层拒绝，从未进入业务逻辑。
     for attempt in 0..2 {
-        // ：必须同时看 HTTP status 与响应体。只看 body 会在两种情况下
+        // CLIC-12 / DQ-02：必须同时看 HTTP status 与响应体。只看 body 会在两种情况下
         // 漏判：daemon 的鉴权中间件直接回 401 但 body 不是我们的 JSON（或没有
         // error_code）；以及旧 daemon 回 403 表达同样的「token 不对」。
         let (status, value) = send_once(method, &url, &payload, timeout)?;
@@ -361,7 +361,7 @@ pub(crate) fn request(
     unreachable!("request 的两轮重试必定有返回值")
 }
 
-/// 为单条子请求派生稳定的幂等子键。
+/// 为单条子请求派生稳定的幂等子键（v11 P1-13）。
 ///
 /// 只依赖「方法 + URL + 请求体」：同一条命令重跑时子请求内容一致 → 子键一致，
 /// 仍能命中 60s 回放；多请求命令的不同子请求（不同 tab/body）自然分开。
@@ -402,10 +402,10 @@ fn send_once(
     // 身份走 header 而不是每个 payload 各写一遍：所有端点自动生效，
     // 也不影响既有的请求结构体（旧版 daemon 会忽略未知 header）。
     let builder = builder.header(AGENT_HEADER, agent_id());
-    // 幂等键：CLI 全局 flag 透传给 daemon，daemon 对 60s 内同 key 的
+    // 幂等键（V8-03）：CLI 全局 flag 透传给 daemon，daemon 对 60s 内同 key 的
     // POST 回放首次响应。旧版 daemon 忽略未知 header，向后兼容。
     //
-    // v11：一个 `--idempotency-key` 不能原样挂到多请求命令的每一条 POST 上
+    // v11 P1-13：一个 `--idempotency-key` 不能原样挂到多请求命令的每一条 POST 上
     // （`close --tab a,b` 循环 /close、scrape 的 /open + 每个标签 /exec）。daemon 的
     // 幂等 scope 是 method+path+body，同 key 不同 scope 会直接 409，命令只执行第一条。
     // 这里按请求内容派生稳定子键：同一条子请求重发仍能回放，不同子请求互不冲突。
@@ -417,12 +417,12 @@ fn send_once(
         Some(key) => builder.header("x-atb-idempotency-key", key),
         None => builder,
     };
-    // 结果未知语义：POST 的失败要分两种处理——
+    // V8-03 结果未知语义：POST 的失败要分两种处理——
     // a) 请求根本没发出去（连接建立失败 / 请求构造失败）：返回 unexpected_error，可安全重试；
     // b) 请求已发出但响应没回来（超时 / body / decode / 响应截断）：动作可能已经执行，
     //    盲目重试有双击 / 双下单风险，返回结构化 outcome_unknown（退出码 4）。
     //
-    // 判据**不能**用「端口还在不在监听」推断：18767 被别的程序占着、daemon
+    // 判据**不能**用「端口还在不在监听」推断（P1-20）：18767 被别的程序占着、daemon
     // 恰好在超时后才崩、或端口只是处于 TIME_WAIT，都会让 TCP 探测给出与「请求是否送达」
     // 无关的答案。reqwest 自己的错误分类才是可靠证据：`is_connect()`/`is_request()`
     // 表示连接没建立或请求没发出，其余发送后错误一律按结果未知处理。
@@ -490,7 +490,7 @@ pub(crate) fn ensure_server() -> Result<()> {
         DaemonPing::Down => {}
     }
     // 锁文件必须放在用户可写目录：装在只读位置（Program Files / Nix store / 只读容器）时，
-    // 往 exe 目录写会让所有命令以一个裸 IO 错误失败。
+    // 往 exe 目录写会让所有命令以一个裸 IO 错误失败（BUG-17）。
     let lock_dir = config::user_config_dir()?;
     fs::create_dir_all(&lock_dir)
         .with_context(|| format!("创建配置目录失败: {}", lock_dir.display()))?;
@@ -577,8 +577,8 @@ pub(crate) fn start_server() -> Result<()> {
     command
         .arg("daemon")
         // 别拿 exe 目录当工作目录：相对路径参数（如 screenshot --out）会以安装目录为基准，
-        // 既不可预期，装在只读位置时也可能直接失败。
-        // 与 `~` 展开同源：统一走 `config::home_dir()`。
+        // 既不可预期，装在只读位置时也可能直接失败（BUG-17）。
+        // 与 `~` 展开同源：统一走 `config::home_dir()`（ROOT-09 / CLIC-13，内部即 dirs）。
         .current_dir(config::home_dir().unwrap_or_else(env::temp_dir))
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
@@ -595,6 +595,10 @@ pub(crate) fn start_server() -> Result<()> {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB);
+        // P1-3：把「daemon 将以哪种方式拉起」写进子进程环境，daemon 在 /health 里
+        // 如实报告。这里的 `ok` 是**预期值**：若下面 spawn 失败并回退，会改成
+        // `fallback` 再 spawn 一次。
+        command.env("ATB_DAEMON_BREAKAWAY", "ok");
     }
     #[cfg(unix)]
     {
@@ -625,7 +629,17 @@ pub(crate) fn start_server() -> Result<()> {
             const ERROR_ACCESS_DENIED: i32 = 5;
             if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) {
                 use std::os::windows::process::CommandExt;
+                // P1-3：回退不能静默。不带 breakaway 拉起的 daemon 仍挂在调用方的
+                // Job Object 里（「关闭即杀」），CLI 一退出就可能被一起回收，表现是
+                // 每条命令都冷启动、日志里反复出现「daemon 已退出」。用户看不到任何
+                // 提示就只能猜。只在真正回退时打一次，正常路径保持安静。
+                eprintln!(
+                    "warning: daemon 未能脱离调用方的 Job Object（CREATE_BREAKAWAY_FROM_JOB 被拒绝）；\
+                     CLI 退出后 daemon 可能被一起回收，导致每条命令冷启动。\
+                     需要常驻请单独在终端运行 atb daemon（或从不受 Job 限制的会话启动 atb）"
+                );
                 command.creation_flags(0x0800_0000 | 0x0000_0008);
+                command.env("ATB_DAEMON_BREAKAWAY", "fallback");
                 let inherit_guard = WindowsStdHandleInheritGuard::clear();
                 let retry = command.spawn();
                 drop(inherit_guard);
@@ -743,7 +757,7 @@ pub(crate) fn make_handle_non_inheritable(_file: &std::fs::File) {}
 ///
 /// scheme 只剥**一次**，且大小写不敏感：`trim_start_matches` 会反复剥离，
 /// `http://http://x` 曾被剥成 `x`；而大写 `HTTP://Example.com` 完全剥不掉，
-/// 于是同一个站点在重定向前后判成两个不同目标。
+/// 于是同一个站点在重定向前后判成两个不同目标（L1-19）。
 pub(crate) fn url_matches(actual: &str, expected: &str) -> bool {
     let norm = |raw: &str| -> String {
         let trimmed = raw.trim();
@@ -786,19 +800,19 @@ pub(crate) fn browser_targets_snapshot() -> Result<Vec<(String, String)>> {
 mod tests {
     use super::*;
 
-    /// 相对路径必须以**当前 shell 的 cwd** 为基准绝对化。
+    /// 相对路径必须以**当前 shell 的 cwd** 为基准绝对化（P1-23）。
     #[test]
     fn absolutize_relative_path_uses_cwd() {
         let out = absolutize_path("shots/a.png");
         assert!(Path::new(&out).is_absolute(), "应绝对化，实际 {out}");
     }
 
-    /// ：`C:foo.png` 既不是绝对路径，也不能靠 `cwd.join()`（盘符会截断
+    /// D11 / P2-11：`C:foo.png` 既不是绝对路径，也不能靠 `cwd.join()`（盘符会截断
     /// 基准路径）。下发前必须是绝对路径。
     #[cfg(windows)]
     #[test]
     fn absolutize_drive_relative_path() {
-        let out = absolutize_path("C:atb-closeout-dryrun-probe.png");
+        let out = absolutize_path("C:atb-v10close-dryrun-probe.png");
         assert!(Path::new(&out).is_absolute(), "应绝对化，实际 {out}");
         assert!(out.starts_with("C:\\"), "应落在 C 盘，实际 {out}");
     }
@@ -807,8 +821,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn absolutize_drive_absolute_path_kept() {
-        let out = absolutize_path(r"C:\Windows\Temp\atb-closeout.png");
-        assert_eq!(out, r"C:\Windows\Temp\atb-closeout.png");
+        let out = absolutize_path(r"C:\Windows\Temp\atb-v10close.png");
+        assert_eq!(out, r"C:\Windows\Temp\atb-v10close.png");
         assert!(!is_drive_relative(Path::new(&out)));
     }
 
@@ -818,7 +832,7 @@ mod tests {
         assert_eq!(absolutize_path("   "), "   ");
     }
 
-    // v11：多请求命令（close 多标签 / scrape）不能共用一个裸幂等键，
+    /// v11 P1-13：多请求命令（close 多标签 / scrape）不能共用一个裸幂等键，
     /// 否则 daemon 的 scope 判定会让第 2 个请求 409。子键只依赖请求内容，
     /// 同一条命令重跑仍然命中回放。
     #[test]

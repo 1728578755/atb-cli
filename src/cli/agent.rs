@@ -44,14 +44,14 @@ pub(crate) fn sanitize_agent(value: &str) -> String {
         .collect();
     if cleaned.is_empty() {
         // 全是非 ASCII（`ATB_AGENT=客服` / `运维`）：以前直接塌缩成 `default`，两个智能体
-        // 共用默认标签页并互相 cleanup 掉对方的页面。用稳定短哈希保留区分度。
+        // 共用默认标签页并互相 cleanup 掉对方的页面（P2-31）。用稳定短哈希保留区分度。
         return format!("agent-{}", short_hash(value));
     }
     if cleaned == value {
         return cleaned;
     }
     // 清洗丢掉了区分度：`客服A`/`运维A` 都会变成 `A`，`a/b` 与 `ab` 都会变成 `ab`——
-    // 两个智能体于是共用同一个标签页命名空间，互相 cleanup 掉对方的页面。
+    // 两个智能体于是共用同一个标签页命名空间，互相 cleanup 掉对方的页面（P1-02）。
     // 在保留 ASCII 安全字符集不变的前提下，追加原值的 8 位短哈希：`A-1a2b3c4d`。
     format!("{cleaned}-{}", short_hash(value))
 }

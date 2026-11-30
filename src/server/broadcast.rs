@@ -19,7 +19,7 @@ pub(crate) async fn broadcast(
 ) -> Json<Value> {
     touch(&state).await;
     // 广播的结论在 `failed == 0`（内层 ok）上，外层恒 true 会让「全部目标都失败」
-    // 也退出 0（v5 复发点）。
+    // 也退出 0（v5 C-14 复发点 P0-04）。
     Json(json_result_with_inner_ok(
         broadcast_value(&state, req).await,
     ))
@@ -95,7 +95,7 @@ pub(crate) async fn broadcast_value(state: &AppState, req: BroadcastRequest) -> 
     let concurrency = req.concurrency.unwrap_or(targets.len()).clamp(1, 32);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
     let mut tasks = tokio::task::JoinSet::new();
-    // 调用方身份必须在 spawn 之前取出来带进任务。
+    // 调用方身份必须在 spawn 之前取出来带进任务（P1-02）。
     //
     // task-local **不会**随 `tokio::spawn` 继承：裸 spawn 的任务里 `current_agent()`
     // 退回 "default"，广播出去的每条子命令都会落到全局默认标签上，并把别人的默认
@@ -135,7 +135,7 @@ pub(crate) async fn broadcast_value(state: &AppState, req: BroadcastRequest) -> 
             Ok((target, result, elapsed_ms)) => {
                 let (ok, payload) = match result {
                     // 请求成功 ≠ 业务成功：`wait` 超时这类会以 Ok(ok:false) 回来，
-                    // 以前一律计成功，于是「广播了但没人等到」也报 ok。
+                    // 以前一律计成功，于是「广播了但没人等到」也报 ok（P0-04）。
                     Ok(value) => {
                         let inner_ok = value.get("ok").and_then(Value::as_bool).unwrap_or(true);
                         if !inner_ok {

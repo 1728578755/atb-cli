@@ -1,4 +1,4 @@
-// Fetch 拦截「必须续传」不变式。
+// Fetch 拦截「必须续传」不变式（N-03）。
 //
 // Fetch.requestPaused 之后如果不调用 continueRequest / failRequest，页面请求会
 // 一直挂着（表现为页面永久白屏、fetch 永不返回）。历史上 continueFetchResponse
@@ -142,7 +142,7 @@ async function main() {
   }
 
   // 2) 首选方法报其他错误（拦截已失效、请求已被处理等）—— 仍必须续传，
-  //    否则该请求永久挂起。这条是 的核心断言。
+  //    否则该请求永久挂起。这条是 N-03 的核心断言。
   {
     const { calls, error } = await runCase((method) => {
       if (method === 'Fetch.continueResponse') {
@@ -176,7 +176,7 @@ async function main() {
   // 5) 最外层入口：handleFetchPausedResponse 成功路径只能续传一次。
   //
   // 旧用例只调用 continueFetchResponse（最内层），既看不到「外层是否把 return
-  // 之后的第二个分支也跑了一遍」，也看不到 guard.settled 是否真的落定。
+  // 之后的第二个分支也跑了一遍」，也看不到 guard.settled 是否真的落定（TST-03）。
   {
     const { calls, context } = buildContext(() => ({}));
     const fn = context.handleFetchPausedResponse;

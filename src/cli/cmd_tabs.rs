@@ -78,6 +78,8 @@ const TABS_FIELD_WHITELIST: &[&str] = &[
     "connected_at",
     "group",
     "active",
+    // P2-4：daemon 只给默认目标那一条写 is_default；其余条目按 --fields 取到 null。
+    "is_default",
 ];
 
 fn parse_tabs_fields(spec: Option<&str>) -> Result<Option<Vec<String>>> {
@@ -143,7 +145,7 @@ fn apply_fields_limit(value: &mut Value, fields: Option<&[String]>, limit: Optio
         })
         .collect();
     // `--limit 0` 表示「不截断」：schema 里该参数没有默认值，照表显式传 0 时
-    // 不能返回空列表。
+    // 不能返回空列表（CLIC-08 / CMD-13）。
     if let Some(limit) = limit.filter(|value| *value > 0) {
         items.truncate(limit);
     }
@@ -151,7 +153,7 @@ fn apply_fields_limit(value: &mut Value, fields: Option<&[String]>, limit: Optio
         .pointer_mut("/result/metadata")
         .and_then(Value::as_object_mut)
     {
-        // tabs_count 保持**原始总数**，本次实际返回量另用 returned_count。
+        // CMD-13：tabs_count 保持**原始总数**，本次实际返回量另用 returned_count。
         // 旧实现把 tabs_count 改写成本次截断后的数量，调用方会误以为浏览器里只有这么多标签。
         metadata.insert("tabs_count".to_string(), json!(total));
         metadata.insert("returned_count".to_string(), json!(items.len()));
@@ -189,7 +191,7 @@ pub(crate) fn cmd_tabs(args: TabsArgs, is_async: bool) -> Result<()> {
     if let Some(profile) = args.profile.as_deref() {
         query.push(format!("profile={}", query_escape(profile)));
     }
-    // 过滤在 daemon 侧执行（GET Query），CLI 只负责参数转义与输出格式。
+    // A4 / B7：过滤在 daemon 侧执行（GET Query），CLI 只负责参数转义与输出格式。
     if let Some(url) = args.url_contains.as_deref() {
         query.push(format!("url_contains={}", query_escape(url)));
     }
@@ -301,8 +303,8 @@ fn write_tabs_tsv(item: &Value) {
 
 /// `tabs --ids` 的精简视图（与 full 视图共用 `--limit` 语义）。
 ///
-// `--limit 0` = 不截断：full 视图早已按 / 这么定义，ids 路径以前
-// 直接 `truncate(0)` 返回空列表，同一条命令只是换了输出形态就得到相反的结果。
+/// `--limit 0` = 不截断：full 视图早已按 CLIC-08 / CMD-13 这么定义，ids 路径以前
+/// 直接 `truncate(0)` 返回空列表，同一条命令只是换了输出形态就得到相反的结果（P2-10）。
 fn tabs_ids_view(value: &Value, fields: Option<&[String]>, limit: Option<usize>) -> Value {
     let tabs = value
         .pointer("/result/metadata/tabs")
@@ -310,9 +312,18 @@ fn tabs_ids_view(value: &Value, fields: Option<&[String]>, limit: Option<usize>)
         .cloned()
         .unwrap_or_default();
     // 精简视图的字段集合：`--fields` 直接作用于**原始 tab 对象**，`--ids` 只是
-    // 默认字段集的别名。旧实现先在精简视图里裁到 6 个字段，再应用 --fields，
+    // 默认字段集的别名（P2-13）。旧实现先在精简视图里裁到 6 个字段，再应用 --fields，
     // 于是 `tabs --ids --fields session_key` 恒为 null——字段根本没被带出来。
-    const IDS_DEFAULT_FIELDS: &[&str] = &["tab_id", "window", "title", "url", "active", "group"];
+    const IDS_DEFAULT_FIELDS: &[&str] = &[
+        "tab_id",
+        "window",
+        "title",
+        "url",
+        "active",
+        "group",
+        // P2-4：`tabs --ids` 是选目标的快捷路径，默认目标那一条要能直接看出来。
+        "is_default",
+    ];
     let selected: Vec<String> = match fields {
         Some(fields) => fields.to_vec(),
         None => IDS_DEFAULT_FIELDS
@@ -320,7 +331,7 @@ fn tabs_ids_view(value: &Value, fields: Option<&[String]>, limit: Option<usize>)
             .map(|field| field.to_string())
             .collect(),
     };
-    // --ids 视图也要能回答「总共多少、limit 前多少」，与 full 视图对齐。
+    // CMD-13：--ids 视图也要能回答「总共多少、limit 前多少」，与 full 视图对齐。
     let total_before_limit = tabs.len();
     let mut items: Vec<Value> = tabs
         .iter()
@@ -389,7 +400,7 @@ mod tests {
         })
     }
 
-    /// ：`--ids --limit 0` 与 full 视图同语义（0 = 不截断）。
+    /// D10 / P2-10：`--ids --limit 0` 与 full 视图同语义（0 = 不截断）。
     #[test]
     fn ids_view_limit_zero_means_no_truncation() {
         let view = tabs_ids_view(&sample_tabs(), None, Some(0));
@@ -416,7 +427,7 @@ mod tests {
         assert!(view["tabs"][0].get("title").is_none());
     }
 
-    // TSV 固定三列；标题里的 tab / 换行替换成空格，URL 保持完整。
+    /// A4 / B7：TSV 固定三列；标题里的 tab / 换行替换成空格，URL 保持完整。
     #[test]
     fn tsv_line_sanitizes_title_and_keeps_full_url() {
         let tab = json!({

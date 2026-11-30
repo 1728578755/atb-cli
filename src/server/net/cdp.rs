@@ -1,6 +1,6 @@
 use super::*;
 
-/// CDP 规则的体积上限。
+/// CDP 规则的体积上限（NET-11）。
 ///
 /// `body` / `response.body` 会被整份落进 `net-hooks.json`，再随每条规则广播给**每个**
 /// 标签；一条 20MB 的 mock body 会让 daemon 落盘 + N 次 WS 消息同时爆掉。
@@ -12,7 +12,7 @@ fn net_rule_limits() -> (usize, usize) {
     )
 }
 
-/// 页面引擎（hook / route / mock）的规则条数校验。
+/// 页面引擎（hook / route / mock）的规则条数校验（P1-7）。
 ///
 /// 旧实现只有 CDP 引擎有条数上限，页面引擎可以无限堆规则（每条 body 还允许 2MiB），
 /// 全部落进 `net-hooks.json`、并在每次导航时随持久注入重放；而页面侧的 hook 重放
@@ -79,7 +79,7 @@ fn json_kind(value: &Value) -> &'static str {
     }
 }
 
-/// 校验一条拦截规则的可下发性：body 类型、字节数。
+/// 校验一条拦截规则的可下发性：body 类型、字节数（NET-11）。
 ///
 /// 页面引擎与 CDP 引擎共用同一份规则形状，校验放在 `net_value` 解析完 rule 之后
 /// 统一做一次，避免只有 `--engine cdp` 受保护。
@@ -167,7 +167,7 @@ pub(crate) async fn net_cdp_action(
         .cloned()
         .unwrap_or_default();
     let enabled = config.get("cdpEnabled").and_then(Value::as_bool) == Some(true);
-    // 扩展重启过：Fetch 域已经没了，只发 `rules` 不会重新 enable，
+    // 扩展重启过（P1-11）：Fetch 域已经没了，只发 `rules` 不会重新 enable，
     // 必须用 `start` 整体重建。`start` 会清掉扩展侧日志/统计，所以只在真重启后用。
     let rebuild = config.get("cdpRebuildRequired").and_then(Value::as_bool) == Some(true);
     let apply_verb = if enabled && !rebuild {
@@ -196,7 +196,7 @@ pub(crate) async fn net_cdp_action(
                 .and_then(Value::as_str)
                 .unwrap_or("*")
                 .to_uppercase();
-            // 原位替换：旧写法 `retain` + `push` 会把更新过的规则挪到队尾，
+            // 原位替换（P2-25）：旧写法 `retain` + `push` 会把更新过的规则挪到队尾，
             // 改变 first-match 优先级；页面侧 `page_net.js` 已改成原位替换，这里必须一致。
             let existing = rules.iter().position(|item| {
                 let same_match =
@@ -261,7 +261,7 @@ pub(crate) async fn net_cdp_action(
             let before = rules.len();
             rules.retain(|item| item.get("match").and_then(Value::as_str) != Some(needle.as_str()));
             let removed = before - rules.len();
-            // 删光规则后必须 `stop` 关掉 Fetch 域：只发一个空 `rules` 会让
+            // 删光规则后必须 `stop` 关掉 Fetch 域（NET-03）：只发一个空 `rules` 会让
             // Fetch 仍处于 enabled 状态，浏览器侧继续暂停/转发每个请求，
             // 而 daemon 侧 `cdpEnabled` 还是 true —— 用户再没有任何命令能把它关掉。
             let cleared = rules.is_empty();
@@ -334,7 +334,7 @@ pub(crate) async fn profile_sessions(state: &AppState, profile_key: &str) -> Vec
 /// 把 `debugPass` 开关同步到扩展侧的 per-tab 状态，让 CDP 的 pass 日志真正开始记录。
 ///
 /// 走 `rules` 而不是 `start`：`start` 会清空已有日志与统计。`enabled` 是**每次都要
-/// 下发**的最终值：旧实现只在打开时下发 `debugPass: true`，于是
+/// 下发**的最终值（NET-04）：旧实现只在打开时下发 `debugPass: true`，于是
 /// `net log`（不带 `--debug-pass`）永远关不掉上一次打开的开关，pass 日志只增不减，
 /// 也无从判断当前到底是开还是关。
 pub(crate) async fn net_cdp_set_debug_pass(
@@ -385,7 +385,7 @@ pub(crate) async fn net_cdp_set_debug_pass(
 
 /// 把规则下发到该 profile 下的每个标签（Fetch 域是 per-tab 的）。
 ///
-/// 并发 + 统一 deadline：旧实现串行等待每个标签，N 个标签各带一个
+/// 并发 + 统一 deadline（NET-15）：旧实现串行等待每个标签，N 个标签各带一个
 /// `timeout`，总耗时可达 N×timeout；调用方此时正持有该 profile 的落盘锁，
 /// 同 profile 的后续 net 命令都会被一起堵住（首请求慢 → 之后 150s 全线超时）。
 pub(crate) async fn net_cdp_broadcast(
@@ -481,7 +481,7 @@ pub(crate) async fn net_cdp_broadcast(
 mod rule_validation_tests {
     use super::*;
 
-    /// 单条 body 超字节要给结构化码（不再只有自由文本前缀），且不可重试。
+    /// NET-11：单条 body 超字节要给结构化码（不再只有自由文本前缀），且不可重试。
     #[test]
     fn oversized_body_is_structured() {
         let rule = json!({ "body": "x".repeat(2 * 1024 * 1024 + 1) });
@@ -524,7 +524,7 @@ mod page_rule_capacity_tests {
         json!({ "routes": routes })
     }
 
-    /// 页面引擎与 CDP 引擎共用同一个条数上限（默认 64），超限返回结构化
+    /// P1-7：页面引擎与 CDP 引擎共用同一个条数上限（默认 64），超限返回结构化
     /// `too_many_rules`；同 match+method 是原位替换，不占新名额。
     #[test]
     fn page_engine_caps_new_rules_per_profile() {

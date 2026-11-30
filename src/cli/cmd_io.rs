@@ -11,7 +11,7 @@ pub(crate) struct SkillPlanItem {
 }
 
 pub(crate) fn install_skill(args: InstallSkillArgs) -> Result<()> {
-    // 全局 `--dry-run` 与命令自带的 `--dry-run` 等价：以前全局 flag 被
+    // 全局 `--dry-run` 与命令自带的 `--dry-run` 等价（L1-08）：以前全局 flag 被
     // 静默忽略，`atb --dry-run install-skill` 会真的拷贝目录、重建软链接。
     let dry = args.dry_run || DRY_RUN.load(Ordering::Relaxed);
     let source = resolve_skill_source()?;
@@ -74,9 +74,9 @@ pub(crate) fn install_skill(args: InstallSkillArgs) -> Result<()> {
         }
     }
 
-    // `install-skill` 以前把「安装计划 / 安装完成」当裸文本写 stdout，
-    // 破坏「所有命令输出统一结构化 JSON」的契约。现在计划与结果都进 JSON，
-    // 人读提示不再污染 stdout（交互确认提示仍走 stderr 之外的提示行）。
+    // CLIC-07 / P2-1：`install-skill` 以前把「安装计划 / 安装完成」当裸文本写
+    // stdout，破坏「所有命令输出统一结构化 JSON」的契约。现在计划与结果都进
+    // JSON，交互确认提示也走 stderr（`confirm_install`），stdout 只有纯 JSON。
     let plan_items: Vec<Value> = plan
         .iter()
         .map(|item| {
@@ -142,10 +142,12 @@ pub(crate) fn install_skill(args: InstallSkillArgs) -> Result<()> {
 }
 
 pub(crate) fn confirm_install() -> Result<bool> {
-    // 裸 `print!` 在 `| head -0` 这类管道里会 EPIPE panic（同类）。
+    // P2-1（stdout 纯 JSON）：交互确认提示也必须走 stderr。旧实现把提示写到
+    // stdout，随后 `print_json` 再写 JSON —— 调用方拿到的首行不是 `{`，
+    // `JSON.parse` 直接失败（`| head -0` 这类管道里还会 EPIPE panic）。
     {
-        let stdout = io::stdout();
-        let mut lock = stdout.lock();
+        let stderr = io::stderr();
+        let mut lock = stderr.lock();
         let _ = write!(lock, "确认执行以上安装计划？输入 yes 继续: ");
         let _ = lock.flush();
     }
@@ -183,7 +185,7 @@ pub(crate) fn copy_dir_clean(source: &Path, target: &Path) -> Result<()> {
         return Err(usage_err!("主安装目录不能是软链接: {}", target.display()));
     }
     // 先拷到同级临时目录，成功后再 rename 换上去：中途失败时旧目录仍然完整，
-    // 不会留下「目录已被清空、新文件还没拷完」的半成品。
+    // 不会留下「目录已被清空、新文件还没拷完」的半成品（BUG-21）。
     let tmp = target.with_file_name(format!(
         ".{}.tmp-{}",
         target
@@ -203,7 +205,7 @@ pub(crate) fn copy_dir_clean(source: &Path, target: &Path) -> Result<()> {
         let _ = fs::remove_dir_all(&tmp);
         return Err(err);
     }
-    // 旧目录先改名成 `.bak-<ts>`，新目录就位后再删备份。
+    // 旧目录先改名成 `.bak-<ts>`，新目录就位后再删备份（P2-18）。
     // 旧实现是「先 remove 再 rename」：一旦 rename 失败（杀毒软件占着文件、跨设备、
     // 权限不足），安装目录就彻底不存在了——技能文件全丢，且没有回滚路径。
     let name = target
@@ -296,7 +298,7 @@ pub(crate) fn create_symlink_dir(source: &Path, target: &Path) -> Result<()> {
 /// `ATB_ALLOW_RELATIVE_OUT=1`：广播时保留相对输出路径（旧行为）。
 ///
 /// 默认 false：与 open/screenshot 的同步/异步路径一致，先把 `out`/`files`/`dir`
-// 等路径绝对化再下发。对应 CLI flag `--allow-relative-out` 由 args 侧补。
+/// 等路径绝对化再下发（CMD-01）。对应 CLI flag `--allow-relative-out` 由 args 侧补。
 fn allow_relative_out() -> bool {
     crate::settings::allow_relative_out()
 }
@@ -306,7 +308,7 @@ pub(crate) fn run_broadcast(args: BroadcastArgs) -> Result<()> {
         Some(text) => match serde_json::from_str::<Value>(text) {
             Ok(value) => value,
             // 与 net --body 同一口径：非法 JSON 是用法错（退出码 2），
-            // 以前是 anyhow → 退出码 1，调用方会当成可重试。
+            // 以前是 anyhow → 退出码 1，调用方会当成可重试（L1-15 / X-04）。
             Err(err) => {
                 return Err(usage_failure(
                     "invalid_json",
@@ -342,7 +344,7 @@ pub(crate) fn run_broadcast(args: BroadcastArgs) -> Result<()> {
     if args.op == "exec" && payload_args.get("script").is_none() {
         return Err(usage_err!("broadcast exec: 需要脚本（--script 或 --file）"));
     }
-    // broadcast 是唯一绕过 `finalize_page_payload` 的页面端点——
+    // CMD-01：broadcast 是唯一绕过 `finalize_page_payload` 的页面端点——
     // `--op screenshot --args '{"out":"shots/a.png"}'` 会被 daemon 按 home 解析，
     // `switch_tab_id:"@1"` 这类非法目标语法也不会在本地被拦。默认走同一份收尾
     // （路径绝对化 + 参数预检 + 目标语法解析）；`ATB_ALLOW_RELATIVE_OUT=1` 可关掉
@@ -367,7 +369,7 @@ pub(crate) fn run_broadcast(args: BroadcastArgs) -> Result<()> {
         "concurrency": args.concurrency,
     });
     // dry-run 必须在本地短路：广播是跨浏览器副作用最大的命令，不能先拉 daemon
-    // 再指望它「什么都不做」。分发层已不拒绝 `broadcast --dry-run`，
+    // 再指望它「什么都不做」（CMD-01）。分发层已不拒绝 `broadcast --dry-run`，
     // 这里就是真正的计划出口。
     if DRY_RUN.load(Ordering::Relaxed) {
         print_json(json!({
@@ -444,7 +446,7 @@ fn download_suggestion(target: &str) -> Option<&'static str> {
     }
 }
 
-// 下载文件名净化。
+/// 下载文件名净化（CMD-05，与 NET-10 同因）。
 ///
 /// 文件名会被扩展拼进 `${dir}/${fileName}`，不净化等于把路径穿越能力交给调用方。
 /// strict（默认）：只接受 basename，拒绝分隔符 / 绝对路径 / `..` / Windows 保留名；
@@ -530,7 +532,7 @@ pub(crate) fn run_download(args: DownloadArgs) -> Result<()> {
         payload["filename"] = json!(sanitize_download_filename(&filename)?);
     }
     if let Some(dir) = args.dir {
-        // 相对目录以当前 shell 的 cwd 为基准（daemon 的 cwd 是 home，会把文件下到别处）。
+        // 相对目录以当前 shell 的 cwd 为基准（daemon 的 cwd 是 home，会把文件下到别处，P1-23）。
         payload["dir"] = json!(absolutize_path(&dir));
     }
     print_json(request(
@@ -545,7 +547,7 @@ pub(crate) fn run_download(args: DownloadArgs) -> Result<()> {
 pub(crate) fn run_download_wait(args: DownloadWaitArgs) -> Result<()> {
     // 区间与服务端 `downloads.rs` 的 clamp 保持一致（1~3600s / 0.05~5s）：服务端越界是
     // **静默截断**且不回包，等于悄悄改掉用户给的参数（0.5s 变 1s、0.001s 变 0.05s）。
-    // 提前拒绝并写清合法区间，比让它默默变成另一个值更符合契约。
+    // 提前拒绝并写清合法区间，比让它默默变成另一个值更符合契约（L1-16）。
     if !args.wait_timeout.is_finite() || !(1.0..=3600.0).contains(&args.wait_timeout) {
         return Err(usage_failure(
             "invalid_argument",
@@ -582,7 +584,7 @@ pub(crate) fn run_download_wait(args: DownloadWaitArgs) -> Result<()> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     // 只有真正的「等到超时」才是退出码 3。`interrupted`（用户取消/页面关闭）与
-    // 扩展未连接之类的硬失败都是 1——以前一律改写 3，调用方会误判成「再等等就好」。
+    // 扩展未连接之类的硬失败都是 1——以前一律改写 3，调用方会误判成「再等等就好」（P1-02）。
     let state = value
         .get("result")
         .and_then(|result| result.get("state"))
@@ -591,7 +593,7 @@ pub(crate) fn run_download_wait(args: DownloadWaitArgs) -> Result<()> {
         .to_string();
     print_json(value);
     if !ok {
-        // 不要 std::process::exit：那会绕过 run 末尾的 AGENT_BROWSER_CLI_EXIT0 兼容开关。
+        // 不要 std::process::exit：那会绕过 run() 末尾的 AGENT_BROWSER_CLI_EXIT0 兼容开关（BUG-05）。
         let code = if state == "timeout" {
             EXIT_JOB_TIMEOUT
         } else {
@@ -620,7 +622,7 @@ pub(crate) fn run_target_command(
         "timeout": args.timeout,
         "frame_id": args.frame,
     });
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan(op, &payload, is_async)? {
         return Ok(());
     }
@@ -660,7 +662,7 @@ pub(crate) fn run_fill_command(args: FillCommandArgs, is_async: bool) -> Result<
         "timeout": args.timeout,
         "frame_id": args.frame,
     });
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan("fill", &payload, is_async)? {
         return Ok(());
     }
@@ -695,7 +697,7 @@ pub(crate) fn run_send_keys_command(args: SendKeysCommandArgs, is_async: bool) -
         "wait_interval": args.wait_interval,
         "timeout": args.timeout,
     });
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan("send-keys", &payload, is_async)? {
         return Ok(());
     }
@@ -728,21 +730,21 @@ pub(crate) fn run_screenshot_command(args: ScreenshotArgs, is_async: bool) -> Re
         "quality": args.quality,
         "full_page": args.full_page,
         "max_height_px": args.max_height,
-        // 截图前等待。字段缺省（null）时 daemon 保持旧行为（不等待）。
+        // A6：截图前等待。字段缺省（null）时 daemon 保持旧行为（不等待）。
         // `--network-idle` 不带值时 clap 给 0，必须原样传 0（daemon 用配置默认静默窗口）。
         "settle_ms": args.settle_ms,
         "wait_selector": args.wait_selector,
         "network_idle": args.network_idle,
-        // CDP 不可用时直接失败，禁止回落到 captureVisibleTab / 整页拼接。
+        // B5：CDP 不可用时直接失败，禁止回落到 captureVisibleTab / 整页拼接。
         "require_cdp": args.require_cdp,
         "timeout": args.timeout,
     });
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan("screenshot", &payload, is_async)? {
         return Ok(());
     }
     ensure_server()?;
-    // 截图前的等待不会计入 daemon 的 `timeout`（selector 等待与 settle 是
+    // A6：截图前的等待不会计入 daemon 的 `timeout`（selector 等待与 settle 是
     // 串行追加的），CLI 的 HTTP 预算必须把它们算进来，否则 daemon 还在等、
     // CLI 先把连接断掉，调用方看到的是没有 error_code 的网络错误。
     let settle_secs = args
@@ -783,7 +785,7 @@ pub(crate) fn run_save_pdf_command(args: SavePdfArgs, is_async: bool) -> Result<
         "max_height_px": args.max_height,
         "timeout": args.timeout,
     });
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan("save-pdf", &payload, is_async)? {
         return Ok(());
     }

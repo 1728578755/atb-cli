@@ -1,4 +1,4 @@
-//! 用户可调参数。
+//! 用户可调参数（v10 修复轮统一入口）。
 //!
 //! 设计原则：
 //! - **默认值保持向后兼容**：不设置任何环境变量时，行为与本轮修复前一致或更安全；
@@ -21,7 +21,7 @@ fn parse_bool(raw: &str) -> Option<bool> {
 
 /// 读取环境变量：`ATB_*` 优先，旧前缀 `AGENT_BROWSER_CLI_*` 继续生效。
 ///
-/// 把参数集中到 `settings.rs` 时只认新前缀，旧前缀会静默失效（尤其
+/// v10 把参数集中到 `settings.rs` 时只认新前缀，旧前缀会静默失效（尤其
 /// `NO_DEBUGGER` 这种安全开关）。这里统一走 `config::env_compat`，一个入口同时
 /// 兼容两套前缀；非 UTF-8 值按 `to_string_lossy` 处理（配置值本就是 ASCII）。
 fn read_env(name: &str) -> Option<String> {
@@ -167,7 +167,7 @@ pub(crate) fn io_max_output_bytes() -> usize {
     env_usize_clamped("ATB_IO_MAX_OUTPUT_MB", 50, 1, 512) * 1024 * 1024
 }
 
-// `ATB_EXEC_MAX_BYTES`：`exec` 回包在 daemon 侧的默认大小预算。
+/// `ATB_EXEC_MAX_BYTES`：`exec` 回包在 daemon 侧的默认大小预算（P2-8）。
 ///
 /// 只在不传 `--max-bytes` 时生效：直连 API 的调用方从来不带这个字段，旧实现
 /// 等于完全不截断，一条 `exec` 就能把整页 innerHTML 之类的几百 MB 回包打给客户端。
@@ -328,6 +328,19 @@ pub(crate) fn require_tab() -> bool {
 /// `ATB_ALLOW_RELATIVE_OUT`：`broadcast` 保留相对输出路径（旧行为），默认关。
 pub(crate) fn allow_relative_out() -> bool {
     env_bool("ATB_ALLOW_RELATIVE_OUT", false)
+}
+
+/// `ATB_DAEMON_BREAKAWAY`：**内部变量，不是用户配置项**。
+///
+/// CLI 拉起 daemon 时写入 `ok` / `fallback`：Windows 上 `CREATE_BREAKAWAY_FROM_JOB`
+/// 被调用方 Job Object 拒绝时会回退成不带该标志的 spawn，daemon 从此挂在调用方的
+/// Job Object 里，CLI 退出后可能被一起回收（每条命令冷启动）。daemon 读这个值在
+/// `/health` 里如实报告 `daemon.persistent`，`atb status` 再把它透给用户。
+///
+/// 缺失时返回 `None`，由调用方按「persistent = true」处理：Unix 没有 Job Object
+/// 概念，老版本 CLI 拉起的新 daemon 也确实带了 breakaway。
+pub(crate) fn daemon_breakaway() -> Option<String> {
+    env_opt_string("ATB_DAEMON_BREAKAWAY")
 }
 
 /// `ATB_IDLE_TTL`：无扩展连接时的空闲退出秒数，默认 300；0 = 禁用空闲退出。

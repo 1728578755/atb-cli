@@ -4,7 +4,7 @@
 
 ## 支持版本
 
-只有最新 minor 接受安全修复。当前线是 `0.8.x`，最新版 `0.8.0`。
+只有最新 minor 接受安全修复。当前线是 `0.8.x`，最新版 `0.8.1`。
 
 - 报告前先升级到最新 `0.8.x`，旧补丁版的问题可能在当前版已修复。
 - `0.6.x` 及更早不再接受安全修复。
@@ -14,7 +14,7 @@
 
 优先用 GitHub Security Advisories 私密报告：在仓库 Security 页面选择「Report a vulnerability」。
 
-- 仓库：<https://github.com/1728578755/atb-cli>
+- 仓库：<https://github.com/sleepinginsummer/atb>
 - 若私密报告不可用，开一个 issue，只写「需要私下联系」，不要贴利用细节、PoC 或受影响地址。
 - 请附：版本（`atb --version`）、扩展版本、平台、复现步骤、期望与实际结果。
 - 首次回复尽力在 3 个工作日内。修复时间取决于影响面与复杂度，本文件不承诺修复 SLA。

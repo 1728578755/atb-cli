@@ -16,7 +16,7 @@ pub(crate) fn cmd_focus(args: FocusArgs, is_async: bool) -> Result<()> {
         "no_window": args.no_window,
         "timeout": args.timeout,
     });
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     // （分发层已拒绝 `focus --async`，这里保留同一套入口以防未来放开。）
     if async_dry_run_plan("focus", &payload, is_async)? {
         return Ok(());

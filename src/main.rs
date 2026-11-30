@@ -15,9 +15,9 @@ use std::process::ExitCode;
 /// 统一出口：任何失败都输出结构化 JSON，并给出契约内的退出码。
 ///
 /// 以前是 `fn main() -> Result<()>`：漏网的 `Err` 会变成 stderr 上的纯文本
-/// `Error: ...` + 退出码 1，调用方 Agent 的 JSON 解析器直接崩。
+/// `Error: ...` + 退出码 1，调用方 Agent 的 JSON 解析器直接崩（P1-01）。
 fn main() -> ExitCode {
-    // daemon 是常驻多任务进程，任意 task 的 panic 都只应记日志，
+    // CORE-04：daemon 是常驻多任务进程，任意 task 的 panic 都只应记日志，
     // 绝不能触发 `process::exit(1)` 把整个 daemon 连同所有连接一起杀掉。
     if is_daemon_invocation() {
         install_daemon_panic_hook();
@@ -42,7 +42,7 @@ fn is_daemon_invocation() -> bool {
         .any(|arg| arg.to_string_lossy().as_ref() == "daemon")
 }
 
-/// daemon 专用 hook：只记日志，不退出进程。
+/// daemon 专用 hook：只记日志，不退出进程（CORE-04）。
 ///
 /// tokio 的 task 默认会在 panic 后中止该 task，但进程继续——这正是 daemon
 /// 需要的语义：一条坏消息/一个坏标签页不该把其他连接和后台 job 一起带走。

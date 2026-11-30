@@ -50,12 +50,27 @@ pub(crate) fn daemon_singleton_lock() -> Result<Option<std::fs::File>> {
         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
         // 其余 IO 错误（网络盘 / 权限不足 / 文件系统不支持锁）不能当成"已有实例"
         // 然后 exit 0：那种情况下 daemon 根本没 bind 端口，CLI 只能等 /ping 超时。
-        // 如实报错并让进程以非 0 退出，用户才看得到真实原因。
+        // 如实报错并让进程以非 0 退出，用户才看得到真实原因（P2-28）。
         Err(err) => Err(anyhow!(
             "daemon 单例锁加锁失败（{}）：{err}；常见原因是配置目录在网络盘、权限不足或文件系统不支持文件锁",
             path.display()
         )),
     }
+}
+
+/// daemon 是否独立于拉起它的 CLI 存活（P1-3）。
+///
+/// 只认 CLI 写入的 `ATB_DAEMON_BREAKAWAY`：`fallback` 表示 Windows 上
+/// `CREATE_BREAKAWAY_FROM_JOB` 被调用方 Job Object 拒绝过，daemon 仍挂在那个
+/// Job 里，CLI 退出后可能被一起回收。缺失 / `ok` / 其它值都按 `true` 处理
+/// （Unix 没有 Job Object；手工 `atb daemon` 也视为常驻）。
+pub(crate) fn daemon_breakaway_is_ok(raw: Option<&str>) -> bool {
+    !matches!(raw.map(str::trim), Some("fallback"))
+}
+
+fn daemon_persistent() -> bool {
+    let raw = crate::settings::daemon_breakaway();
+    daemon_breakaway_is_ok(raw.as_deref())
 }
 
 pub async fn run_daemon() -> Result<()> {
@@ -100,9 +115,10 @@ pub async fn run_daemon() -> Result<()> {
         ext_restart_seq: Arc::new(Mutex::new(HashMap::new())),
         cleanup_done: Arc::new(AtomicBool::new(false)),
         ext_warnings: Arc::new(Mutex::new(Vec::new())),
-        // 幂等回放缓存与 迟到结果暂存：新字段所有构造点都必须补齐。
+        // V8-03 幂等回放缓存与 A1-09 迟到结果暂存：新字段所有构造点都必须补齐。
         idempotency: Arc::new(Mutex::new(HashMap::new())),
         late_results: Arc::new(Mutex::new(HashMap::new())),
+        daemon_persistent: daemon_persistent(),
     };
 
     // 读回上次落盘的 net 规则：daemon 重启后 persist 注入仍在页面/扩展侧，
@@ -118,7 +134,7 @@ pub async fn run_daemon() -> Result<()> {
         }
     }
 
-    // 幂等缓存跨进程恢复。daemon 重启（空闲退出 / 升级 / 崩溃）后，60s 内
+    // A1：幂等缓存跨进程恢复。daemon 重启（空闲退出 / 升级 / 崩溃）后，60s 内
     // 同 key 同指纹的请求仍能回放首次响应，否则「响应丢失后重发」会二次执行——
     // 正是幂等键要防的场景。只恢复 Done 条目；文件缺失/损坏/无权限都不阻断启动。
     load_idempotency_cache(&state).await;
@@ -139,7 +155,7 @@ pub async fn run_daemon() -> Result<()> {
         monitor_idle_shutdown(idle_state).await;
     });
 
-    // 会话锁表的周期 GC。`forget_session` 只在断开清理能走到时删锁，
+    // P2-09：会话锁表的周期 GC。`forget_session` 只在断开清理能走到时删锁，
     // 被 prune / refresh 重建的会话会留下孤儿锁；5 分钟扫一次足够（daemon 本身
     // 空闲 5 分钟就会退出，所以这个任务只在真的有持续流量时才有机会跑）。
     let gc_state = state.clone();
@@ -192,7 +208,7 @@ pub(crate) fn build_api_router(state: AppState) -> Router {
         .route("/profile-label", post(set_profile_label))
         .route("/scan", post(scan))
         .route("/exec", post(exec))
-        // 迟到结果查询端点，5 分钟内可凭 exec_id 取回超时命令的真实结果。
+        // A1-09：迟到结果查询端点，5 分钟内可凭 exec_id 取回超时命令的真实结果。
         .route("/exec-result/:exec_id", get(exec_result))
         .route("/read", post(read_page))
         .route("/inject", post(inject))
@@ -236,13 +252,13 @@ pub(crate) fn build_api_router(state: AppState) -> Router {
         .route("/batch", post(batch_steps))
         .route("/multi", post(multi))
         .route("/shutdown", post(shutdown))
-        // POST 幂等回放：**先加 = 内层**。
+        // POST 幂等回放（V8-03 / CORE-01）：**先加 = 内层**。
         // axum 的 `Router::layer` 是「后加的在外层」，所以请求链是
         // agent_context → track_inflight → require_api_access → idempotency_replay → 路由。
         // 旧实现先加 `require_api_access`、后加本中间件，实际链变成
         // track_inflight → idempotency_replay → require_api_access：未授权请求先占位/写缓存，
         // 401 被当成可回放结果以 200 返回，CLI 的「token 失效重发一次」因此永远失败，
-        // 本地进程也能用任意 key 污染缓存并落盘。
+        // 本地进程也能用任意 key 污染缓存并落盘（CORE-01 / DIF-02）。
         .layer(middleware::from_fn_with_state(
             state.clone(),
             idempotency_replay,
@@ -253,7 +269,7 @@ pub(crate) fn build_api_router(state: AppState) -> Router {
             require_api_access,
         ))
         // 最外层：401/403 也算「在途」（请求离开时计数一定归零），
-        // 但只有非鉴权失败才续期 `last_activity`。
+        // 但只有非鉴权失败才续期 `last_activity`（CQ-07，见 `track_inflight`）。
         .layer(middleware::from_fn_with_state(
             state.clone(),
             track_inflight,
@@ -275,7 +291,7 @@ pub(crate) fn build_api_router(state: AppState) -> Router {
 
 /// `x-agent-browser-agent` 的合法形态：1..=80 个 `[A-Za-z0-9._:-]`。
 ///
-// 与 CLI 侧清洗规则一致。**不合法不是"清洗"而是忽略**：
+/// 与 CLI 侧清洗规则一致（P2-31 的另一半在 CLI）。**不合法不是"清洗"而是忽略**：
 /// 清洗会把 `客服`、`运维` 都塌缩成空串再落到 `default`，两个不同智能体共享
 /// 同一个默认标签页，`cleanup` 互相关对方页面，且看起来一切正常。
 pub(crate) fn is_valid_agent_id(value: &str) -> bool {
@@ -353,7 +369,7 @@ pub(crate) struct InflightGuard {
 
 impl InflightGuard {
     /// 计数 +1 与守卫创建必须是同一步：若先递增、再 `.await` 取锁，请求在取锁期间
-    // 被取消，就只留下「计数 +1、守卫从未创建」的泄漏，daemon 再也不会空闲退出。
+    /// 被取消，就只留下「计数 +1、守卫从未创建」的泄漏，daemon 再也不会空闲退出（A1-01）。
     ///
     /// A-02 / S1-03：旧实现只在「0→1」那一刻记录起点，于是 (a) 这条请求离场后
     /// 时间戳仍滞留，下一条长请求会在 `since` 已经很旧时被提前判死；(b) 0→1 之后、
@@ -401,7 +417,7 @@ pub(crate) async fn track_inflight(
     // 被取消时只是白刷新一次时间戳（这条请求没计入 inflight，monitor 不会看它），
     // 窗口彻底消失。
     *state.inflight_since.lock().await = Some(Instant::now());
-    // 计数 +1 与守卫创建必须是同一步：即使后续 await 期间请求被取消，
+    // 计数 +1 与守卫创建必须是同一步（A1-01）：即使后续 await 期间请求被取消，
     // 守卫也已在栈上，Drop 会把计数减回去。
     let _guard = InflightGuard::acquire(&state);
     // 必须先把响应接住再收尾，不能 early return。
@@ -409,7 +425,7 @@ pub(crate) async fn track_inflight(
     // 续期：请求「结束」时刷新活跃时间。请求进行中由 `inflight` 挡住空闲自杀，
     // 这里保证结束后空闲计时从头算，不会刚跑完长命令就立刻自退。
     //
-    // 401/403 不是业务活动，而是「鉴权失败」。旧实现无条件续期，于是
+    // CQ-07：401/403 不是业务活动，而是「鉴权失败」。旧实现无条件续期，于是
     // 一个还拿着旧 token 的进程（daemon 重启轮换 token 后的 CLI、或本地扫描脚本）
     // 每次轮询都能把空闲计时清零，daemon 永不空闲退出，扩展长期挂着「已连接」。
     // 5xx 仍然续期：那是真的跑了业务逻辑并失败了，属于活动。
@@ -472,7 +488,7 @@ pub(crate) fn constant_time_eq(left: &str, right: &str) -> bool {
 /// 顺序有讲究：前两项是「这条请求是不是发给本机 daemon 的」，最后一项才是身份。
 /// 任意一项失败都返回结构化 `(status, error_code, message)`，由调用方拼 JSON。
 ///
-// 只校验 `Origin` 挡不住 **DNS rebinding**——攻击者把 `evil.example` 解析到
+/// SEC-07：只校验 `Origin` 挡不住 **DNS rebinding**——攻击者把 `evil.example` 解析到
 /// 127.0.0.1 后，浏览器发出的 `Host` 就是攻击者域名（`Origin` 也会带，但 Host 是
 /// 更底层的判据，且 `Origin` 可能缺失）。现在 `Host` 的**主机名**必须是
 /// `127.0.0.1` / `localhost` / `[::1]` / `::1`（大小写不敏感）；带端口时只校验
@@ -525,7 +541,7 @@ pub(crate) fn validate_api_access(
     Ok(())
 }
 
-// `Host` 主机名是否属于回环。
+/// `Host` 主机名是否属于回环（SEC-07）。
 ///
 /// 只比主机名：`127.0.0.1:18767`、`localhost`、`[::1]:18767`、`::1` 都通过；
 /// `evil.example`（DNS rebinding 的典型形态）、`127.0.0.1:abc` 一律拒绝。
@@ -568,7 +584,7 @@ fn split_host_port(value: &str) -> (&str, Option<&str>) {
     }
 }
 
-// 缺少 `Host` 时只提示一次。
+/// 缺少 `Host` 时只提示一次（SEC-07 的放行分支）。
 fn warn_missing_host() {
     static WARNED: AtomicBool = AtomicBool::new(false);
     if !WARNED.swap(true, Ordering::Relaxed) {
@@ -626,14 +642,14 @@ pub(crate) fn max_inflight_stall(state: &AppState) -> Duration {
         .max(MAX_INFLIGHT_STALL)
 }
 
-// 扩展断开后的宽限期。
+/// 扩展断开后的宽限期（P2-27）。
 ///
 /// 扩展重连靠 chrome.alarms，其硬下限 30s（Chrome 120+ 会抬到 ≥30s），
 /// 所以"扩展一断就按空闲计时"等于"一断就自退"。给它一个明显大于 alarms
 /// 周期的窗口，短暂断线仍能自愈。
 pub(crate) const EXTENSION_RECONNECT_GRACE: Duration = Duration::from_secs(60);
 
-// 空闲监控的「单轮结论」。
+/// 空闲监控的「单轮结论」（CORE-09）。
 ///
 /// 判定从循环体里抽出来，单测才能直接驱动**生产代码**跑一轮（构造 `AppState`
 /// 就够了），不必等 5s 定时器、也不必等到 300s TTL。
@@ -643,12 +659,12 @@ pub(crate) enum IdleAction {
     Exit,
 }
 
-// 跑一轮空闲判定。`disconnected_since` 由调用方持有，跨轮保存。
+/// 跑一轮空闲判定（CORE-09）。`disconnected_since` 由调用方持有，跨轮保存。
 ///
 /// 顺序即优先级：
 /// 1. 在途请求（`inflight > 0`）默认阻止退出——否则长命令被腰斩；但卡死超阈值要放行，
 ///    否则 `download-wait --timeout 3600` 遇上扩展失联会让 daemon 永不退出；
-// 2. running job 同理；
+/// 2. running job 同理（对称的保护，A1-07）；
 /// 3. 真正空闲（`idle_for >= ttl`）时，只要还有扩展连着就不退（重连代价更大）；
 /// 4. 扩展刚断开时先等一个宽限窗口，别把短暂断线当成「没有浏览器」。
 pub(crate) async fn idle_tick(
@@ -675,7 +691,7 @@ pub(crate) async fn idle_tick(
             state.inflight.load(Ordering::Relaxed)
         );
         // 不能落入下面的 idle 判定：其它请求会不断刷新 `last_activity`，
-        // 那样只会每 5s 重打一条「允许退出」却永远不退出。
+        // 那样只会每 5s 重打一条「允许退出」却永远不退出（A1-05）。
         return IdleAction::Exit;
     }
     // 后台异步任务运行期间不允许退出，否则用户提交的长时间任务会被腰斩。
@@ -711,7 +727,7 @@ pub(crate) async fn idle_tick(
         driver.sessions.values().any(|session| session.is_active())
     };
     if connected {
-        // 连接期间持续续期：旧实现只是 `continue`，`last_activity`
+        // 连接期间持续续期（P2-27）：旧实现只是 `continue`，`last_activity`
         // 停在最后一次业务请求上，于是扩展一断，下一个 5s tick 立刻自退，
         // 没有任何重连宽限；`/health.ttl_remaining` 也会长期显示 0（谎报"马上退出"）。
         *state.last_activity.lock().await = Instant::now();
@@ -751,7 +767,7 @@ pub(crate) async fn monitor_idle_shutdown(state: AppState) {
 /// 用 `started_at.unwrap_or(created_at)`：job 从提交到真正开跑之间 status 已经是
 /// Running，但 started_at 还没写，此时按 created_at 计不会把它误判成刚启动。
 ///
-// **不能用 `secs()`**。`secs()` 走的是 `preflight::clamp_timeout_seconds`，
+/// CORE-03：**不能用 `secs()`**。`secs()` 走的是 `preflight::clamp_timeout_seconds`，
 /// 那是给「命令超时参数」用的护栏，上限 3600s；在这里它会把已运行时长**钳到 3600s**，
 /// 而卡死阈值 `max_inflight_stall` 是 ≥3900s，于是 `stalled_for >= stall_limit`
 /// 永远不成立——job 卡死分支形同虚设，daemon 永不退出。
@@ -776,7 +792,7 @@ pub(crate) async fn running_jobs_snapshot(state: &AppState) -> (usize, Option<Du
 mod tests {
     use super::*;
 
-    // 主机名必须是回环；端口只校验语法；缺 Host 放行。
+    /// SEC-07：主机名必须是回环；端口只校验语法；缺 Host 放行。
     #[test]
     fn host_header_must_resolve_to_loopback() {
         for ok in [

@@ -7,14 +7,14 @@ use super::*;
 /// 而验证码组件恰恰全是跨源的。`DOM.querySelectorAll('iframe')` 拿的是元素本身，
 /// 跨不跨源都一样；盒模型还自带 CSS transform 后的四角坐标。
 ///
-// `deadline` 是整条探测链的硬截止。每次 CDP 调用前都按剩余量重算超时，
+/// CHL-02：`deadline` 是整条探测链的硬截止。每次 CDP 调用前都按剩余量重算超时，
 /// 归零立刻收手 —— 旧实现把同一个 `timeout` 复用到每个 iframe 的所有调用上，
 /// 30 个 iframe 就能把 `--timeout 30` 顶成好几分钟。
 ///
 /// 第二个返回值是排障诊断：定位要过 文档 → iframe 元素 → 盒模型 三关，
 /// 任何一关失败都表现为「没找到组件」，没有诊断就只能瞎猜。
 ///
-// 第三个返回值 `query_failed` 是 的判据：**查询本身失败**（CDP 附不上 /
+/// 第三个返回值 `query_failed` 是 P1-12 的判据：**查询本身失败**（CDP 附不上 /
 /// DOM 域不可用 / 回包缺失）与「页面上真的没有 iframe」必须分开。旧实现把两种
 /// 情况都压成空集合，求解决策里「组件消失」被当成「点击被接收」（widget-removed），
 /// 于是一次 attach 失败就让整轮求解提前停手等结论。
@@ -46,10 +46,10 @@ pub(crate) async fn challenge_frames(
         Ok(_) => None,
     };
     if let Some(message) = attach_error {
-        // attach 失败本身就是根因，先原样收进 diag，再判断是不是跨扩展 iframe。
+        // CHL-14：attach 失败本身就是根因，先原样收进 diag，再判断是不是跨扩展 iframe。
         push_diag_error(&mut diag, "dom-enable", "attach_failed", &message, None);
         if is_foreign_extension_frame_error(&message) {
-            // ：摘除失败、以及「拿不到自身扩展 id 所以没摘」都要单独记录。
+            // C1-07 / CHL-08：摘除失败、以及「拿不到自身扩展 id 所以没摘」都要单独记录。
             match strip_foreign_extension_frames(state, session_key).await {
                 Ok(StripFramesOutcome::Stripped(stripped)) => {
                     diag.push(json!({
@@ -91,10 +91,10 @@ pub(crate) async fn challenge_frames(
 
     let mut out = Vec::new();
     let mut seen: Vec<Value> = Vec::new();
-    // 探测中途把 deadline 耗光时，空集合不能被读成「组件已消失」：
+    // 探测中途把 deadline 耗光时，空集合不能被读成「组件已消失」（P1-12）：
     // 用这个标记把「没探完」与「真的没有」区分开。
     let mut deadline_exhausted = false;
-    // srcdoc / about:blank 的包裹 iframe 的 URL 里没有挑战特征，光靠
+    // CHL-06：srcdoc / about:blank 的包裹 iframe 的 URL 里没有挑战特征，光靠
     // URL 子串匹配会漏掉。对这类 iframe 追加「面积 > 阈值 + hit-test 命中自身」
     // 两个判据，阈值可配（默认 2000 px²）。
     let srcdoc_min_area = crate::settings::challenge_srcdoc_min_area();
@@ -232,13 +232,13 @@ pub(crate) async fn challenge_frames(
     }
     // 面积大的排前面：页面里常有一个「小尺寸 / 隐形」的挑战 iframe（站点自己的检测框、
     // CF 的 hidden 探针），DOM 顺序上它可能排第一。调用方取 `frames.first()` 时就会
-    // 永远点到那个点不动的组件。`width/height` 已经在上面按 >=4.0 校验过。
+    // 永远点到那个点不动的组件（B-07）。`width/height` 已经在上面按 >=4.0 校验过。
     out.sort_by(|left, right| {
         (right.width * right.height)
             .partial_cmp(&(left.width * left.height))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    // 多 iframe 页最终只返回面积最大的前 K 个
+    // CHL-02：多 iframe 页最终只返回面积最大的前 K 个
     // （ATB_CHALLENGE_MAX_IFRAMES，默认 8），并把这件「做过截断」写进
     // `diag.iframe_limit`，避免调用方把「没探第 K+1 个」当成「页面上没有」。
     let max_iframes = crate::settings::challenge_max_iframes();
@@ -259,7 +259,7 @@ pub(crate) async fn challenge_frames(
 /// 中心点是否真的命中了这个 iframe（而不是被别的元素盖住）。
 ///
 /// `about:blank` / `srcdoc` 的包裹 iframe 没有 URL 特征，只能靠几何 + hit-test
-// 判断它是不是「用户能看见、能点到」的组件。CDP 的
+/// 判断它是不是「用户能看见、能点到」的组件（CHL-06）。CDP 的
 /// `DOM.getNodeForLocation` 返回最顶层节点；命中点属于别的元素就说明它被遮挡。
 async fn iframe_hit_test_visible(
     state: &AppState,
@@ -379,12 +379,12 @@ const MIN_EVENT_BUDGET: Duration = Duration::from_millis(25);
 /// 间距由 CDP 往返自然产生；从左侧 24px 滑入只是为了让 Turnstile 看到
 /// mouseenter → mousemove → mousedown 的完整序列。
 ///
-// `deadline` 是**整条链**的硬截止。6 次 `Input.dispatchMouseEvent`
+/// CHL-03：`deadline` 是**整条链**的硬截止。6 次 `Input.dispatchMouseEvent`
 /// 每次都在发送前按剩余量截断；不足一次事件就提前返回
 /// `challenge_click_timeout`。旧实现让每次调用各用 `per_call`，扩展挂死时最坏
 /// 能到 6×15s，`--timeout` 完全失效。
 ///
-/// 每一次 `Input.*` 都走 `into_ok` 检查扩展的 `ok` 字段。旧实现只看
+/// P1-12：每一次 `Input.*` 都走 `into_ok` 检查扩展的 `ok` 字段。旧实现只看
 /// 传输层 `?`，`{ok:false}`（未 attach / 参数非法 / 目标已销毁）被当成「已发出」。
 pub(crate) async fn challenge_click_at(
     state: &AppState,
@@ -425,7 +425,7 @@ pub(crate) async fn challenge_click_at(
             ))
         }
     }
-    // press 失败也 best-effort 抬一次（状态未知），与
+    // CHL-04：press 失败也 best-effort 抬一次（状态未知），与
     // `challenge_click_widget` 的 finally 口径一致；原始错误优先，抬起失败不覆盖它。
     let pressed = click_event(
         state,
@@ -506,16 +506,16 @@ pub(crate) async fn challenge_wait_result(
     let deadline = (Instant::now() + max_wait).min(budget_end);
     let mut last = Value::Null;
     let mut verifying = false;
-    // 失败诊断：只有发生失败时才会往里放，返回结构在成功路径上不变。
+    // 失败诊断（C1-08）：只有发生失败时才会往里放，返回结构在成功路径上不变。
     let mut diag: Vec<Value> = Vec::new();
     // 只在第一次发现「窗口不可见」时恢复一次：反复切标签会把正在跑的验证打断，
     // 而已经跑废的挑战也不会因为窗口恢复就复活（那需要调用方 reload）。
     let mut env_restored = false;
-    // 「已经拦了多久」由 daemon 记并下发（页面脚本刻意不写 window.*，见）。
+    // 「已经拦了多久」由 daemon 记并下发（页面脚本刻意不写 window.*，见 B-05）。
     let mut first_blocking_at: Option<Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_millis(350)).await;
-        // （同一预算约束链）：单次 status 查询只能用**本函数剩余**里的量。
+        // C1-01（同一预算约束链）：单次 status 查询只能用**本函数剩余**里的量。
         // 固定 8s 时，扩展挂死会让「被动等待」在 deadline 之后再多耗 8s，
         // `--challenge-timeout 15` 就会被顶成 23s。
         let left = deadline.saturating_duration_since(Instant::now());
@@ -524,7 +524,7 @@ pub(crate) async fn challenge_wait_result(
         }
         // 只有「真的探测过」的 status 才能参与判定：空载荷（Value::Null）上
         // detected / blocking 全是 false，下面的 `!detected` 会立刻判 cleared:true，
-        // 这正是 的假通过路径。拿不到结论就按「还没结论」继续等/超时。
+        // 这正是 P0-05 的假通过路径。拿不到结论就按「还没结论」继续等/超时。
         let Some(status) = challenge_page_call(
             state,
             session_key,
@@ -576,7 +576,7 @@ pub(crate) async fn challenge_wait_result(
                 .unwrap_or(false);
             if env_bad {
                 env_restored = true;
-                // ：切不过去就别静默失败；激活统一走
+                // C1-08 / CHL-05：切不过去就别静默失败；激活统一走
                 // `challenge_activate_tab`（仅在非 active 时切换、同窗口带冷却）。
                 challenge_activate_tab(state, session_key, false, &mut diag).await;
             }
@@ -597,7 +597,7 @@ pub(crate) async fn challenge_wait_result(
     }
 }
 
-/// 把失败诊断并入返回给调用方的 status 载荷。
+/// 把失败诊断并入返回给调用方的 status 载荷（C1-08）。
 ///
 /// 没有诊断时不加任何字段：成功路径的输出结构与旧版完全一致，只在真的
 /// 发生过「切标签失败」时才多一个 `diag` 数组。

@@ -1,4 +1,4 @@
-// mock 扩展与真实扩展的 WS 回包形状对齐。
+// mock 扩展与真实扩展的 WS 回包形状对齐（TST-10）。
 //
 // daemon 侧只认一种形状：
 //   /open  → `targets[]` 由 daemon 组装，扩展回包是 `{id,url,title,active,windowId,window,group}`
@@ -165,7 +165,7 @@ function pickKeys(object) {
   return Object.keys(object || {}).sort();
 }
 
-test('mock 扩展的 WS 回包形状与真实扩展一致', async (t) => {
+test('mock 扩展的 WS 回包形状与真实扩展一致（TST-10）', async (t) => {
   const daemon = await startFakeDaemon();
   t.after(() => daemon.close());
 

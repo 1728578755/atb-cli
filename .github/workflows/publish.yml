@@ -7,14 +7,14 @@ on:
       - "v*"
 
 # 连发两个 tag 时不要并发发布：两条流水线会争同一批 npm 版本号与同一个 Release，
-# 后到的那个 `--clobber` 会把先发的附件覆盖掉。
+# 后到的那个 `--clobber` 会把先发的附件覆盖掉（P1-8）。
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
   contents: write
-  # npm publish --provenance 用 OIDC 签署来源证明，缺这个权限会直接 403。
+  # npm publish --provenance 用 OIDC 签署来源证明，缺这个权限会直接 403（PKG-15 / A10）。
   id-token: write
 
 jobs:
@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           # Cargo.toml 落后于 package.json 时，二进制自报版本会和发布版本不一致，
           # 这类漂移必须在发布前拦住，而不是等用户发现。
-          # CLI 与扩展是两条版本线，--check 默认两条都校验：
+          # CLI 与扩展是两条版本线，--check 默认两条都校验（PKG-05）：
           # 文档里的扩展版本串对不上 manifest 一样会让用户按文档装错版本。
           if [[ "${{ github.ref }}" != refs/tags/* ]]; then
             node scripts/sync-version.mjs --check
@@ -43,14 +43,14 @@ jobs:
           tag="${tag#v}"
           if [[ "${tag}" == *-extension ]]; then
             # 扩展 tag 不发 npm 包，但扩展文档必须与 manifest 一致，否则 Release 里的
-            # 压缩包和 AI_INSTALL/SECURITY 说的版本对不上。
+            # 压缩包和 AI_INSTALL/SECURITY 说的版本对不上（PKG-05）。
             node scripts/sync-version.mjs --check --ext
             echo "extension tag：已校验扩展版本串"
             exit 0
           fi
           node scripts/sync-version.mjs --check --expect "${tag}"
 
-      # / ：以下门禁以前只在 ci.yml 跑，而 ci.yml 与 publish 是并行触发的，
+      # C8 / D23：以下门禁以前只在 ci.yml 跑，而 ci.yml 与 publish 是并行触发的，
       # tag 又不受分支保护约束 —— 锁文件漂移、扩展资产不同步、单测红都能照样发版。
       # 全部前移到 npm publish 之前，失败即停。
       - name: 扩展 JS 语法（assets/atb_bridge 全量，含 options 与 ui/）
@@ -67,17 +67,17 @@ jobs:
           done
           echo "已校验 ${#files[@]} 个扩展脚本"
 
-      # 的同一份检查：tag 里的主副本与 ops/ 不一致时，npm 包（prepack 会重写 ops）
+      # PKG-07 的同一份检查：tag 里的主副本与 ops/ 不一致时，npm 包（prepack 会重写 ops/）
       # 与 Release 里的扩展 zip 就是两个东西，必须发版前拦住。
       - name: 扩展资产一致性（主副本 vs ops）
         run: node scripts/sync-extension-assets.mjs --check
 
-      # 锁文件门禁。默认模式允许「刚 bump、平台包还没上架」的临时缺 integrity；
+      # 锁文件门禁（PKG-09）。默认模式允许「刚 bump、平台包还没上架」的临时缺 integrity；
       # 严格模式在平台包发布之后单独跑（verify-platform-integrity）。
       - name: 锁文件一致性（check-lock）
         run: node scripts/check-lock.mjs
 
-      # 与 ci.yml 的 node-tests 同一条命令：发布前必须全绿。
+      # 与 ci.yml 的 node-tests 同一条命令（PKG-16）：发布前必须全绿。
       - name: Node 回归测试（tests/*.test.mjs）
         run: node --test tests/*.test.mjs
 
@@ -85,7 +85,7 @@ jobs:
     name: Platform matrix
     runs-on: ubuntu-latest
     outputs:
-      # 平台清单唯一真相源在 scripts/platforms.json：matrix 由脚本生成，
+      # 平台清单唯一真相源在 scripts/platforms.json（PKG-17）：matrix 由脚本生成，
       # 不再在 YAML 里手抄一份，避免「package.json 有该平台包、matrix 不构建它」。
       matrix: ${{ steps.emit.outputs.matrix }}
     steps:
@@ -99,8 +99,6 @@ jobs:
     needs: [version-check, platforms]
     runs-on: ${{ matrix.os }}
     environment: npm
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.platforms.outputs.matrix) }}
@@ -125,7 +123,7 @@ jobs:
         run: npm install -g npm@11.5.1
 
       # --locked：不带它时 cargo 会在 runner 上就地更新 Cargo.lock，用新解析的依赖版本
-      # 出二进制，npm 上发布的产物与仓库锁定的依赖集不一致。
+      # 出二进制，npm 上发布的产物与仓库锁定的依赖集不一致（P1-8）。
       - name: Build binary
         run: cargo build --release --locked --target ${{ matrix.target }}
 
@@ -150,8 +148,6 @@ jobs:
       - name: Publish platform package
         shell: bash
         working-directory: npm/platform/${{ matrix.name }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           PACKAGE_NAME=$(node -p "require('./package.json').name")
@@ -161,10 +157,10 @@ jobs:
           else
             NPM_TAG="${NPM_TAG:-latest}"
           fi
-          # 只有「确实已经发布过」才允许跳过。以前用 `npm view` 兜底：
+          # 只有「确实已经发布过」才允许跳过（PKG-15）。以前用 `npm view` 兜底：
           # 网络抖动 / 权限不足时 view 也失败，脚本却按 exit 0 收场，把真实发布失败
           # 吞成「已发布」。现在只认 npm 自己的错误码与原文。
-          # --provenance：让 npm 用 OIDC 签署来源证明，用户可追溯 tarball 出自哪次 workflow。
+          # --provenance：让 npm 用 OIDC 签署来源证明，用户可追溯 tarball 出自哪次 workflow（A10）。
           set +e
           output="$(npm publish --access public --provenance --tag "${NPM_TAG}" 2>&1)"
           status=$?
@@ -173,7 +169,7 @@ jobs:
           if [[ ${status} -eq 0 ]]; then
             exit 0
           fi
-          if printf '%s\n' "${output}" | grep -Eq 'E403|already exists|cannot publish over the previously published versions?'; then
+          if printf '%s\n' "${output}" | grep -Eq 'E403|already exists|cannot publish over previously published version'; then
             echo "::notice::${PACKAGE_NAME}@${PACKAGE_VERSION} 已发布过（npm 返回「已存在」），跳过"
             exit 0
           fi
@@ -194,7 +190,7 @@ jobs:
           name: npm-${{ matrix.name }}
           path: dist/npm/*.tgz
 
-  # / / ：平台包发布完成之后、主包发布之前，用 registry 上的真实哈希核对 lock。
+  # A9 / D20 / P2-20：平台包发布完成之后、主包发布之前，用 registry 上的真实哈希核对 lock。
   # 平台包是原生二进制，npm ci 对 optionalDependency 不做内容校验 —— 这是供应链里最该
   # 锁哈希的工件，缺 integrity 就必须在这里停住，而不是发到用户机器上。
   verify-platform-integrity:
@@ -214,7 +210,7 @@ jobs:
       # 严格门禁：lock 里缺 integrity 直接失败；--registry 再与 registry 的 dist.integrity
       # 逐条比对（脚本内部对 404/网络抖动有重试，容忍刚 publish 的元数据延迟）。
       # 失败时的修法：本地跑 `node scripts/fill-lock-integrity.mjs` 提交 lock 后重跑发布
-      # （平台包已存在会自动跳过）。
+      # （平台包已存在会自动跳过），详见 AGENTS.md §10。
       - name: 严格 integrity + registry 比对
         run: node scripts/check-lock.mjs --strict-integrity --registry
 
@@ -223,8 +219,6 @@ jobs:
     if: ${{ !contains(github.ref_name, '-extension') }}
     runs-on: ubuntu-latest
     environment: npm
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     needs: [publish-binaries, verify-platform-integrity]
     steps:
       - name: Checkout
@@ -241,8 +235,6 @@ jobs:
 
       - name: Publish main package
         shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           PACKAGE_NAME=$(node -p "require('./package.json').name")
@@ -260,7 +252,7 @@ jobs:
           if [[ ${status} -eq 0 ]]; then
             exit 0
           fi
-          if printf '%s\n' "${output}" | grep -Eq 'E403|already exists|cannot publish over the previously published versions?'; then
+          if printf '%s\n' "${output}" | grep -Eq 'E403|already exists|cannot publish over previously published version'; then
             echo "::notice::${PACKAGE_NAME}@${PACKAGE_VERSION} 已发布过（npm 返回「已存在」），跳过"
             exit 0
           fi
@@ -269,7 +261,7 @@ jobs:
 
   github-release:
     name: GitHub Release
-    # 以前只依赖 publish-binaries，且把 `skipped` 当成功 —— 版本门禁失败
+    # PKG-01 / PKG-02：以前只依赖 publish-binaries，且把 `skipped` 当成功 —— 版本门禁失败
     # 或 npm 主包发布失败时照样产出 Release，用户下到与 tag 不符 / npm 上不存在的版本。
     # 现在三条依赖都必须成功；扩展专用 tag（*-extension）没有 npm 包，单独走一条分支。
     needs: [version-check, publish-binaries, publish-main]
@@ -278,13 +270,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          # 附注 tag 的说明就是 Release notes 的来源；浅克隆只有 commit，
-          # `git tag --format='%(contents)'` 会退化成 commit 标题。
-          # fetch-depth: 0 只保证历史完整；tag 对象仍需显式抓取，否则
-          # `%(contents)` 仍可能退化成 commit 标题（0.8.0 实测）。
-          fetch-depth: 0
-          fetch-tags: true
 
       - uses: actions/setup-node@v4
         with:
@@ -313,7 +298,7 @@ jobs:
           path: dist/npm
           merge-multiple: true
 
-      # ：扩展资产一致性检查已前移到 `version-check`——放在这里时
+      # PKG-07：扩展资产一致性检查已前移到 `version-check`（D23）——放在这里时
       # npm 主包已经发出去了，tag 里 ops/ 不一致只会变成「npm 有、Release 缺 zip」。
       - name: Package Chrome extension
         shell: bash
@@ -324,7 +309,7 @@ jobs:
           # 压缩包根目录直接放扩展文件，拖入浏览器扩展页即可安装。
           (cd assets/atb_bridge && zip -r ../../dist/chrome-extensions.zip .)
 
-      # ：Release 产物给校验和，用户下载后能确认拿到的是本次构建的东西。
+      # PKG-15：Release 产物给校验和，用户下载后能确认拿到的是本次构建的东西。
       - name: Checksums
         shell: bash
         run: |
@@ -338,7 +323,7 @@ jobs:
           [[ -f chrome-extensions.zip ]] && sha256sum chrome-extensions.zip >> SHA256SUMS
           cat SHA256SUMS
 
-      # / 0：可选 GPG 分离签名。仓库拿不到私钥是常态（fork、本地 workflow_dispatch），
+      # PKG-15 / A10：可选 GPG 分离签名。仓库拿不到私钥是常态（fork、本地 workflow_dispatch），
       # 所以不能硬性要求 —— 但「没签」和「签了」必须在 Release notes 里区分开，
       # 否则用户会把「没有 .asc」当成「签名丢了」。
       - name: Sign SHA256SUMS（未配置密钥则跳过）
@@ -411,7 +396,7 @@ jobs:
           fi
           if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             EXISTING_NOTES="$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body // ""')"
-            # 重跑发布时也要把「签名状态」补进 notes：既有正文里已经提到 SH56SUMS 就视为已说明。
+            # 重跑发布时也要把「签名状态」补进 notes：既有正文里已经提到 SHA256SUMS 就视为已说明。
             {
               printf '%s\n' "${EXISTING_NOTES}"
               if [ -n "${TAG_MESSAGE}" ] && ! grep -Fq "${TAG_MESSAGE}" <<<"${EXISTING_NOTES}"; then
@@ -468,7 +453,7 @@ jobs:
           # 淘宝镜像按包独立抓取上游，历史上出现过单个平台子包漏抓（win32-x64@0.3.7）。
           # 主包 optionalDependencies 强制要求同一版本，子包缺失时 npm 会静默跳过该依赖，
           # 于是 Windows 用户安装"成功"、运行时才报 native binary not found。
-          # 包清单来自 scripts/platforms.json，不再手抄一份。
+          # 包清单来自 scripts/platforms.json（PKG-17），不再手抄一份。
           mapfile -t packages < <(node scripts/platforms.mjs --npm-packages)
           for pkg in "${packages[@]}"; do
             encoded="${pkg//\//%2F}"

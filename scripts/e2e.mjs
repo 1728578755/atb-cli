@@ -44,11 +44,11 @@ const AGENT = process.env.ATB_E2E_AGENT || `atb-e2e-${process.pid}`;
 
 const ONLY = (process.argv.find((arg) => arg.startsWith('--only=')) || '').slice('--only='.length);
 const KEEP = process.argv.includes('--keep');
-// CI 只需要守住主链路，全量场景留给本地 / 发布前手动跑。
+// CI 只需要守住主链路，全量场景留给本地 / 发布前手动跑（PKG-14）。
 const SMOKE = String(process.env.ATB_E2E || '').toLowerCase() === 'smoke';
 const SMOKE_NAMES = ['basic-flow', 'screenshot', 'spa-wait'];
 
-// 临时目录延迟创建：前置条件不满足时直接退出，不该在 os.tmpdir() 里留垃圾。
+// 临时目录延迟创建：前置条件不满足时直接退出，不该在 os.tmpdir() 里留垃圾（PKG-16）。
 let TMP_DIR = null;
 function ensureTmpDir() {
   if (!TMP_DIR) TMP_DIR = mkdtempSync(join(tmpdir(), 'atb-e2e-'));
@@ -512,7 +512,7 @@ async function preflight() {
 
   // 扩展必须真的连上。旧实现写成 `!connected && activeTabs === 0`，于是只要浏览器里
   // 还开着一个页面（active_tabs 是上一次连接的残留计数）就放行，随后每个场景都在
-  // 「扩展没连上」上失败 20 次——比直接报前置条件不满足难读得多。
+  // 「扩展没连上」上失败 20 次——比直接报前置条件不满足难读得多（PKG-14）。
   //
   // active_tabs 只用于报错信息、不再作为放行条件：本脚本自己会 open 页面，
   // 一个标签页都没有不影响跑（`atb status` 会因此 ok:false/summary=no_active_tabs，

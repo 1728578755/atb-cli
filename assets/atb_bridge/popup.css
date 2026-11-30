@@ -1,6 +1,6 @@
 /* popup 布局。
  *
- * 尺寸策略：
+ * 尺寸策略（沿用 v10 PG-11 的结论，视觉重做）：
  *   - 宽度跟随可用视口，永远不超出 100vw；三档宽度存在 storage.popupWidthMode；
  *   - 头部与分区条固定，只有内容区滚动，避免「整页滚 + 列表滚」双层滚动；
  *   - 高度上限 600px（Chrome 弹窗上限），内容更少时按内容收缩。
@@ -268,7 +268,7 @@ body[data-width="compact"] .content {
 
 .cookie-list {
   /* 不做内层滚动：整个「数据」分区只有页面一条滚动条，避免出现
-     「列表滚到一半被裁断 + 外层再滚」的双层滚动（同一个坑）。 */
+     「列表滚到一半被裁断 + 外层再滚」的双层滚动（v10 PG-11 的同一个坑）。 */
   margin-top: 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);

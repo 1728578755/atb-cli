@@ -44,7 +44,7 @@ impl std::error::Error for OpenTargetError {}
 
 /// `open` 解析器接受的显式 scheme。
 ///
-/// `chrome-extension` 是新增的：本工具/浏览器自己的扩展页面可以由
+/// `chrome-extension` 是 B9 新增的：本工具/浏览器自己的扩展页面可以由
 /// `chrome.tabs.create` 打开；其它扩展的页面由 Chrome 拒绝，daemon 原样回包
 /// 并附 hint。`chrome://` / `edge://` / `about:` / `devtools://` 仍不在列表里。
 pub const SUPPORTED_OPEN_SCHEMES: &[&str] = &["http", "https", "file", "chrome-extension"];
@@ -56,7 +56,7 @@ pub const BROWSER_RESERVED_SCHEMES: &[&str] = &["chrome", "edge", "about", "devt
 pub const BROWSER_RESERVED_SCHEME_HINT: &str =
     "chrome:// / edge:// / about: / devtools:// 页面不能由扩展创建；请手动打开后用 `atb tabs` 选择目标；chrome-extension:// 仅支持本工具自己的页面";
 
-// 该输入是否属于「特殊页面」scheme。
+/// 该输入是否属于「特殊页面」scheme（B11：默认跳过 --wait-for，显式等待用 3s 预算）。
 ///
 /// 只做前缀判断、不做 URL 归一化：`chrome://` 一旦被改写成 http 就再也打不开。
 pub fn special_page_scheme(input: &str) -> Option<&'static str> {
@@ -125,7 +125,7 @@ pub fn resolve_open_target(
     }
 
     // `C:report.html` 是 Windows 的「驱动器相对路径」，不是 scheme `c`。
-    // 旧逻辑把它交给 `explicit_scheme`，于是报 unsupported_scheme。
+    // 旧逻辑把它交给 `explicit_scheme`，于是报 unsupported_scheme（P3）。
     #[cfg(windows)]
     if is_windows_drive_relative(input) {
         return resolve_path_input(input, cwd);
@@ -135,7 +135,7 @@ pub fn resolve_open_target(
         // `scheme:数字` 有两种可能：真的 scheme（`tel:110`）或省略了 `//` 的
         // `host:port`（`localhost:3000` / `example.com:8080`）。旧实现把两者都
         // 塞进 `looks_like_host_port`，导致 `tel:123` 被改写成 `https://tel:123`，
-        // 而 `example.com:99999` 报 unsupported_scheme。
+        // 而 `example.com:99999` 报 unsupported_scheme（ROOT-11）。
         if let Some((_, rest)) = input.split_once(':') {
             if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) {
                 if rest.parse::<u16>().is_err() {
@@ -191,7 +191,7 @@ pub fn resolve_open_target(
     }
 
     // 裸文件名不存在时不能静默改写成 `https://demo.html`：那条 URL 必然打不开，
-    // 用户只会在浏览器里看到一个与输入毫不相关的错误页。只有明确像域名时
+    // 用户只会在浏览器里看到一个与输入毫不相关的错误页（P3）。只有明确像域名时
     // 才回退到 https。
     if looks_like_web_target(input) {
         return resolve_implicit_web(input);
@@ -222,7 +222,7 @@ fn is_windows_drive_relative(input: &str) -> bool {
 
 /// 常见文件扩展名：用来区分「`demo.html` 这种文件名」和「`example.com` 这种域名」。
 ///
-/// 没有这张表就只能靠「有没有点号」判断，`demo.html` 会被误当成域名。
+/// 没有这张表就只能靠「有没有点号」判断，`demo.html` 会被误当成域名（P3）。
 const FILE_EXTENSIONS: &[&str] = &[
     "html", "htm", "xhtml", "txt", "md", "markdown", "pdf", "png", "jpg", "jpeg", "gif", "webp",
     "svg", "css", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "jsonl", "xml", "csv", "tsv",
@@ -322,7 +322,7 @@ fn resolve_explicit_web(
 /// `chrome-extension://<扩展ID>/<路径>`：只做形状校验，原样交给扩展。
 ///
 /// 是否「本工具自己的页面」由 Chrome 判定：外来扩展页面会被 `chrome.tabs.create`
-// 拒绝，daemon 把扩展的错误原样回包并附 hint。这里不猜扩展 ID，
+/// 拒绝，daemon 把扩展的错误原样回包并附 hint（B9）。这里不猜扩展 ID，
 /// 也不做 URL 归一化（扩展页面的路径/查询串必须逐字保留）。
 fn resolve_extension_url(input: &str) -> Result<ResolvedOpenTarget, OpenTargetError> {
     let parsed = Url::parse(input).map_err(|err| {
@@ -407,42 +407,8 @@ fn host_defaults_to_http(host: Host<&str>) -> bool {
     }
 }
 
-/// `file:` 后面是否是一段绝对路径（而不是 `file:demo.html` 这种相对写法）。
-///
-/// 必须在 `Url::parse` **之前**判断：URL 解析器会把 `file:demo.html` 规范化成
-/// `file:///demo.html`（POSIX）或带 host 的形式（Windows），等到解析后再看
-/// `path()` 已经看不出「用户写的是相对路径」。旧实现只在 Unix 上补了这条判断，
-/// 于是同一个输入在 Linux 报 `invalid_file_url`、在 Windows 走成文件不存在，
-/// 两端错误码不一致。
-fn file_url_is_absolute(input: &str) -> bool {
-    let rest = input
-        .get("file:".len()..)
-        .unwrap_or_default()
-        .trim_start_matches([' ', '\t']);
-    if rest.starts_with('/') || rest.starts_with('\\') {
-        return true;
-    }
-    // Windows 盘符绝对路径：`file:C:/dir/a.html` / `file:C://dir//a.html`。
-    let bytes = rest.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'/' | b'\\')
-}
-
 fn resolve_file_url(input: &str) -> Result<ResolvedOpenTarget, OpenTargetError> {
-    if !input
-        .get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
-        || !file_url_is_absolute(input)
-    {
-        return Err(OpenTargetError::new(
-            "invalid_file_url",
-            "Relative file URLs are not supported; pass a relative filesystem path instead",
-            json!({ "open_target": input }),
-        ));
-    }
-    // 先解析再判绝对性：`file:/path` 在浏览器里等价于
+    // 先解析再判绝对性（ROOT-10）：`file:/path` 在浏览器里等价于
     // `file:///path`，旧实现只认 `file://` 前缀，把绝对路径误报成「Relative file URLs」。
     let mut parsed = Url::parse(input).map_err(|err| {
         OpenTargetError::new(
@@ -458,6 +424,16 @@ fn resolve_file_url(input: &str) -> Result<ResolvedOpenTarget, OpenTargetError> 
             json!({ "open_target": input, "scheme": parsed.scheme() }),
         ));
     }
+    // Unix 上 file URL 的 path 必须以 `/` 开头；`file:demo.html` 这类交给
+    // `to_file_path()` 会得到相对路径，统一在这里给出与旧行为一致的错误。
+    #[cfg(not(windows))]
+    if parsed.host_str().unwrap_or_default().is_empty() && !parsed.path().starts_with('/') {
+        return Err(OpenTargetError::new(
+            "invalid_file_url",
+            "Relative file URLs are not supported; pass a relative filesystem path instead",
+            json!({ "open_target": input }),
+        ));
+    }
     if !parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some() {
         return Err(OpenTargetError::new(
             "invalid_file_url",
@@ -468,7 +444,7 @@ fn resolve_file_url(input: &str) -> Result<ResolvedOpenTarget, OpenTargetError> 
 
     let host = parsed.host_str().unwrap_or_default().to_string();
     // file://host/... 在 Unix 上映射到 `//host/...`，在 Windows 上映射到 UNC 路径
-    // `\\host\share\...`，访问即触发 SMB 外连。除空 host / localhost 外
+    // `\\host\share\...`，访问即触发 SMB 外连（ROOT-03）。除空 host / localhost 外
     // 一律拒绝，除非用户用 `ATB_FILE_HOSTS=host1,host2` 显式信任。
     if !file_host_allowed(&host) {
         return Err(OpenTargetError::new(
@@ -536,7 +512,7 @@ fn resolve_path_input(
     let path = if is_windows_drive_relative(input) {
         // `C:report.html` 相对「C: 盘的当前目录」，不能按进程 cwd 拼接（会得到
         // `cwd\C:report.html`）。`std::path::absolute` 走 GetFullPathNameW，能按
-        // Windows 自己的语义展开。
+        // Windows 自己的语义展开（P3）。
         std::path::absolute(&path).map_err(|err| {
             OpenTargetError::new(
                 "invalid_open_target",
@@ -639,7 +615,7 @@ fn resolve_local_path(
 
 fn expand_current_user_home(input: &str) -> Result<PathBuf, OpenTargetError> {
     if input == "~" || input.starts_with("~/") || (cfg!(windows) && input.starts_with("~\\")) {
-        // 统一走 config::home_dir()：配置目录、`~` 展开、daemon cwd
+        // 统一走 config::home_dir()（ROOT-09）：配置目录、`~` 展开、daemon cwd
         // 必须用同一个 `dirs::home_dir()`，否则 Windows Git-Bash / WSL 下会分叉。
         let home = crate::config::home_dir().ok_or_else(|| {
             OpenTargetError::new(
@@ -753,7 +729,7 @@ mod tests {
 
     #[test]
     fn missing_bare_file_is_reported_as_file_not_found() {
-        // 旧行为是静默改写成 `https://demo.html`，浏览器里必然打不开。
+        // 旧行为是静默改写成 `https://demo.html`，浏览器里必然打不开（P3）。
         let dir = temp_dir();
         fs::write(dir.join("demo-old.html"), "ok").unwrap();
         let err = resolve_open_target("demo.html", Some(&dir)).unwrap_err();
@@ -793,7 +769,7 @@ mod tests {
         assert!(!is_windows_drive_relative("c://example.com"));
         assert!(!is_windows_drive_relative("https://example.com"));
 
-        // 关键是不能报 unsupported_scheme：它必须走本地路径分支。
+        // 关键是不能报 unsupported_scheme：它必须走本地路径分支（P3）。
         let err = resolve_open_target("C:definitely-missing-report.html", None).unwrap_err();
         assert_ne!(err.code, "unsupported_scheme");
         assert_eq!(err.code, "local_resource_not_found");
@@ -864,7 +840,7 @@ mod tests {
     fn unsupported_schemes_are_rejected() {
         let err = resolve_open_target("mailto:user@example.com", None).unwrap_err();
         assert_eq!(err.code, "unsupported_scheme");
-        // 错误里必须告诉调用方 chrome-extension 是可用的 scheme。
+        // B9：错误里必须告诉调用方 chrome-extension 是可用的 scheme。
         let supported = err
             .details
             .get("supported_schemes")
@@ -873,7 +849,7 @@ mod tests {
         assert!(supported.iter().any(|item| item == "chrome-extension"));
     }
 
-    // chrome-extension:// 允许进入 open 流程；外来扩展页面由 Chrome 拒绝。
+    /// B9：chrome-extension:// 允许进入 open 流程；外来扩展页面由 Chrome 拒绝。
     #[test]
     fn chrome_extension_urls_are_accepted_verbatim() {
         for raw in [
@@ -894,7 +870,7 @@ mod tests {
         }
     }
 
-    // 浏览器保留页面仍然拒绝，并给出「手动打开 + atb tabs 选择」的 hint。
+    /// B11：浏览器保留页面仍然拒绝，并给出「手动打开 + atb tabs 选择」的 hint。
     #[test]
     fn browser_reserved_schemes_are_rejected_with_hint() {
         for raw in [
@@ -948,7 +924,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn absolute_file_url_without_double_slash_is_accepted() {
-        // `file:/path`（单斜杠）是合法的绝对 file URL，旧实现误报成相对 URL。
+        // `file:/path`（单斜杠）是合法的绝对 file URL，旧实现误报成相对 URL（ROOT-10）。
         let dir = temp_dir();
         let file = dir.join("demo.html");
         fs::write(&file, "ok").unwrap();
@@ -960,7 +936,7 @@ mod tests {
 
     #[test]
     fn file_url_with_remote_host_is_rejected_by_default() {
-        // 非空 host 会触发 UNC/SMB 外连，默认必须拒绝。
+        // ROOT-03：非空 host 会触发 UNC/SMB 外连，默认必须拒绝。
         let err = resolve_open_target("file://server/share/demo.html", None).unwrap_err();
         assert_eq!(err.code, "unsupported_file_host");
         assert_eq!(
@@ -971,7 +947,7 @@ mod tests {
 
     #[test]
     fn numeric_scheme_is_not_rewritten_to_http() {
-        // `tel:123` 是 scheme:数字，不是 host:port；旧实现会改写成 https://tel:123。
+        // `tel:123` 是 scheme:数字，不是 host:port；旧实现会改写成 https://tel:123（ROOT-11）。
         let err = resolve_open_target("tel:123", None).unwrap_err();
         assert_eq!(err.code, "unsupported_scheme");
         // 端口超出 u16 时报 invalid_port，并带上原始 port 值。

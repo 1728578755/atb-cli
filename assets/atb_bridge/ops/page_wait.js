@@ -17,7 +17,7 @@ function __abcWait(opts) {
   //      走 executeScript({func}) 不触发 eval，也就不受页面 CSP 约束；
   //   2) opts.js 是字符串 —— 只能在页面里 new AsyncFunction 编译。
   //
-  // 契约 §3.2：字符串路径被 CSP 拒绝时，本文件**不假装**有回退 ——
+  // PG-04 / 契约 §3.2：字符串路径被 CSP 拒绝时，本文件**不假装**有回退 ——
   // 它只负责把原因如实结构化（error_code=wait_js_eval_blocked），由 daemon 侧
   // `wait_for_js_condition_with_target` 据此改走 CDP Runtime.evaluate。页面内写
   // 「已回退 CDP」是假话（本文件没有任何 CDP 通道），别再加这类文案。
@@ -25,7 +25,7 @@ function __abcWait(opts) {
   const jsCode = !jsFunc && opts.js ? String(opts.js) : '';
   const visible = opts.visible === true;
   const minIntervalMs = opts.minIntervalMs >= 0 ? Math.floor(opts.minIntervalMs) : 50;
-  // 两种「页面内观察器」模式的静默窗口（毫秒）。0 表示未启用；
+  // A10：两种「页面内观察器」模式的静默窗口（毫秒）。0 表示未启用；
   // daemon 已把缺省值（ATB_WAIT_DOM_STABLE_MS / ATB_SCREENSHOT_NETWORK_IDLE_MS）
   // 换算成具体毫秒，这里不再做二次默认。
   const domStableMs = opts.domStableMs > 0 ? Math.floor(opts.domStableMs) : 0;
@@ -34,7 +34,7 @@ function __abcWait(opts) {
   let observer = null;
   let timer = null;
   let ticker = null;
-  // 节流窗口内被推迟的那次巡检：存在就说明「还有一次变更没查」。
+  // 节流窗口内被推迟的那次巡检（P1-11）：存在就说明「还有一次变更没查」。
   let trailing = null;
   let done = false;
   let checks = 0;
@@ -42,7 +42,7 @@ function __abcWait(opts) {
 
   // `--visible` 的判定口径全文件只此一份：rect 非零 + 不是 display:none /
   // visibility:hidden。text 分支复用同一个函数，避免 selector 与 text 两条路径
-  // 对同一个 --visible 给出不同答案。
+  // 对同一个 --visible 给出不同答案（P2-05）。
   function isShown(el) {
     if (!el || el.nodeType !== 1) return false;
     const rect = el.getBoundingClientRect();
@@ -63,7 +63,7 @@ function __abcWait(opts) {
     }
     if (!nodes || !nodes.length) return { matched: false };
     if (!visible) return { matched: true, node: nodes[0] };
-    // --selector --visible 不能只看第一个匹配：页面上同名 class 的第一个
+    // --selector --visible 不能只看第一个匹配（P1-11）：页面上同名 class 的第一个
     // 元素常是隐藏的模板 / 骨架屏 / aria 占位（display:none），真正要等的那个在
     // 第 2、3 个上 —— 旧实现会一路超时。这里按文档序遍历，找第一个真正可见的；
     // 上限 200 个，避免几千条同选择器时每轮巡检都全量算盒（每次 getBoundingClientRect
@@ -163,14 +163,14 @@ function __abcWait(opts) {
       : String(root.innerText || root.textContent || '');
     if (content.indexOf(text) < 0) return { matched: false, visible: false };
     // --text 的 visible 以前被静默忽略（visible 只在 checkSelector 里用），
-    // 隐藏文案同样判命中。现在只有可见文本才算命中。
+    // 隐藏文案同样判命中（P2-05）。现在只有可见文本才算命中。
     if (!visible) return { matched: true };
     const shown = textVisible(root);
     textVisibleState = shown;
     return { matched: shown, visible: shown };
   }
 
-  // `--dom-stable`：等 DOM 连续 `domStableMs` 没有任何变更。
+  /// A10 `--dom-stable`：等 DOM 连续 `domStableMs` 没有任何变更。
   ///
   /// MutationObserver 只负责「重置静默计时」，真正的判定用 setTimeout：
   /// 后台标签页的定时器会被 Chrome 节流，但那只让判定**偏晚**，不会把仍在
@@ -262,7 +262,7 @@ function __abcWait(opts) {
     });
   }
 
-  // `--network-idle`：页面内 hook `fetch` / `XMLHttpRequest`，统计在途请求，
+  /// A10 `--network-idle`：页面内 hook `fetch` / `XMLHttpRequest`，统计在途请求，
   /// 归零并持续 `networkIdleMs` 视为空闲。
   ///
   /// hook 挂在 `window.__abcNetIdleHook`（不可枚举），重复注入复用同一份计数，
@@ -469,7 +469,7 @@ function __abcWait(opts) {
     return /unsafe-eval|Refused to evaluate|Content Security Policy/i.test(detail);
   }
 
-  // 模式优先级：js > selector > text > dom-stable > network-idle。
+  /// 模式优先级（A10）：js > selector > text > dom-stable > network-idle。
   /// 新模式只在没有任何旧条件时启用；同时给多个时旧条件优先，结果里的
   /// `mode_used` 说明本次实际用的是哪一种。
   const hasPredicateRequest = typeof jsFunc === 'function' || !!jsCode;
@@ -529,7 +529,7 @@ function __abcWait(opts) {
     let lastError = null;
     let lastValue = null;
     let running = false;
-    // `wait --js` 超时时回传最近 5 次求值（值或错误）。元素节点用 describeValue
+    // A10：`wait --js` 超时时回传最近 5 次求值（值或错误）。元素节点用 describeValue
     // 摘要，其它值统一做 JSON 安全摘要 —— 函数 / Symbol / 循环引用直接序列化会让
     // 扩展通道丢包或抛错。
     const RECENT_LIMIT = 5;
@@ -691,7 +691,7 @@ function __abcWait(opts) {
     }
 
     // 非 JS 条件（selector / text）的变更入口。节流窗口内的变更不能直接丢
-    // 旧实现 `tick(false)` 在窗口内直接 return，恰好落在窗口里的那次
+    // （P1-11）：旧实现 `tick(false)` 在窗口内直接 return，恰好落在窗口里的那次
     // 「目标出现」就永久漏报，只能等超时。现在窗口内的变更加一个 trailing，
     // 窗口结束（minIntervalMs 后）必须再查一次。
     function onDomChange() {
@@ -719,7 +719,7 @@ function __abcWait(opts) {
       if (!result.matched) return;
       const extra = { value: true };
       // 把可见性判定结果一起交回去：调用方要能区分「命中了但不可见」（不会进入
-      // matched 分支）与「压根没命中」，否则 --text --visible 又变成一个黑盒。
+      // matched 分支）与「压根没命中」，否则 --text --visible 又变成一个黑盒（P2-05）。
       if (result.visible !== undefined) extra.visible = result.visible;
       if (result.node) {
         try {
@@ -766,7 +766,7 @@ function __abcWait(opts) {
         document.addEventListener('visibilitychange', onMutation, true);
       } catch (_) {}
     } else {
-      // 轻量 ticker 兜底：MutationObserver 可能漏事件（文档未就绪时
+      // 轻量 ticker 兜底（P1-11）：MutationObserver 可能漏事件（文档未就绪时
       // observe 失败、被页面脚本 disconnect、或被嵌入页面的沙箱限制），
       // 100ms 起步的巡检既不像 minInterval(50ms) 那样长等待里持续耗电，
       // 又能把漏掉的 trailing 补回来。tick(false) 内部仍按 minIntervalMs 自节流。
@@ -776,7 +776,7 @@ function __abcWait(opts) {
     // 兜底定时器：只用于「一直不满足」时按时返回，不参与命中判断。
     timer = setTimeout(function () {
       const payload = { error: lastError || 'timeout', reason: 'timeout', value: lastValue };
-      // 把最近 5 次求值（值或错误）一起交回；现有 `value` 字段保持旧语义。
+      // A10：把最近 5 次求值（值或错误）一起交回；现有 `value` 字段保持旧语义。
       if (recent.length) payload.last_values = recent.slice();
       // 超时也要能回答 --text --visible 的可见性结论：文本存在但不可见时
       // matched 一直是 false，若不回传就看不出「命中了但被隐藏」。

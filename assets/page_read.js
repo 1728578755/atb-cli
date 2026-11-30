@@ -7,7 +7,7 @@
 //   改用 TreeWalker 近似可见性，并在 text_mode 里标记 "approx"；
 // - 全程受 budgetMs / maxNodes 约束，超限时返回 partial:true，而不是把页面卡死。
 //
-// ---- shadow DOM / iframe 边界----
+// ---- shadow DOM / iframe 边界（v10 审阅 PG-02）----
 // open shadow root 的正文与控件也算「页面内容」：旧实现只读 document，
 // Web Components 站点会读出空正文并报 ok:true（静默假成功）。
 // 现在 opts.shadowDom = auto（默认）/ off：
@@ -76,7 +76,7 @@ function __abcRead(opts) {
   const shadow = __abcReadShadowRoots();
   // 非法选择器会让 querySelector 直接抛 DOMException；不包起来的话，调用方拿到的是
   // 通道级错误（pageOp failed: ...），分不清「选择器写错了」和「注入失败了」。
-  // 与 page_wait.js 的 `invalid selector:` 口径对齐。
+  // 与 page_wait.js 的 `invalid selector:` 口径对齐（v5 审阅 JS-23）。
   let root = null;
   if (opts.selector) {
     try {
@@ -88,7 +88,7 @@ function __abcRead(opts) {
   } else {
     // XML / SVG 文档没有 body：旧实现让 root 停在 null，下面报出
     // "selector not found: undefined" —— 既点名了一个不存在的选择器，又没说清
-    // 真实原因是「这份文档没有 body」。退回 documentElement 仍能读正文。
+    // 真实原因是「这份文档没有 body」（P3）。退回 documentElement 仍能读正文。
     root = doc.body || doc.documentElement;
   }
   if (!root) {
@@ -140,7 +140,7 @@ function __abcRead(opts) {
     return value.length > max ? value.slice(0, max) : value;
   }
 
-  // 口令/支付类字段的值不返回明文。
+  // 口令/支付类字段的值不返回明文（v5 审阅 JS-10）。
   // read 是 LLM 代理最常走的路径：fill 完登录表单再 read 一次确认，
   // 明文口令就会顺着「daemon 响应 → CLI 输出 → agent 上下文 → 日志」一路留痕。
   function secretField(el) {
@@ -150,7 +150,7 @@ function __abcRead(opts) {
     return /current-password|new-password|cc-number|cc-csc|one-time-code/.test(autocomplete);
   }
 
-  // 派生文本掩码：口径与 page_find.js 的 __abcMaskDerived
+  /// 派生文本掩码（PG-17 / v10 收口 A8）：口径与 page_find.js 的 __abcMaskDerived
   /// 逐字对齐（三份文件各留一份、各叫各的名字，见 page_action.js 头部的命名约定）。
   ///
   /// 只掩码 placeholder 这类可能夹带半明文的**派生文本**：表单字段的 `name` 是站点

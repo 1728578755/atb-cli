@@ -13,7 +13,7 @@ pub(crate) type TabCandidate = (
     Option<bool>,
 );
 
-/// 会话身份的字符白名单净化。
+/// 会话身份的字符白名单净化（TAB-04）。
 ///
 /// `session_key` 是 `browser:profile:tabId` 的裸拼接：任一分量自带 `:` 就会让
 /// `derive_session_key` 的 `splitn(3, ':')` 解析错位，也会让两个不同的
@@ -42,7 +42,7 @@ pub(crate) fn sanitize_identity_component(raw: &str) -> String {
     }
 }
 
-// TA：`preferred_default_session` 的「连续未命中」记账。
+/// TAB-01：`preferred_default_session` 的「连续未命中」记账。
 ///
 /// 6h TTL 只解决「永远卡住」，不解决「原默认标签被关掉后长时间无法重建」：
 /// `should_set_default_session` 见到 preferred 就不再改选，于是默认目标在 6 小时内
@@ -124,7 +124,7 @@ fn preferred_belongs_to_snapshot(preferred: &str, browser_id: &str, profile_id: 
 pub(crate) async fn apply_tabs_snapshot(
     state: &AppState,
     sender: &mpsc::Sender<String>,
-    // 这份快照由哪条连接推送：写进每个 Session，供断开清理比对代际。
+    // 这份快照由哪条连接推送（P1-01）：写进每个 Session，供断开清理比对代际。
     conn_id: u64,
     browser_id: String,
     browser_label: Option<String>,
@@ -136,7 +136,7 @@ pub(crate) async fn apply_tabs_snapshot(
     tabs: Vec<crate::protocol::ExtTab>,
     registered: &std::sync::Mutex<HashSet<String>>,
 ) {
-    // 先复核"这份快照的主人还活着吗"。
+    // P1-4：先复核"这份快照的主人还活着吗"。
     //
     // 时序竞态：扩展回了 `tabs`（连接还活着）→ 扩展随即断开 → `handle_socket` 收尾把
     // 旧会话全标断开 → refresh 任务**此时才**执行本函数。此时登记表里已经没有这条连接，
@@ -153,10 +153,10 @@ pub(crate) async fn apply_tabs_snapshot(
         ws_connections_lock(state).contains_key(&conn_id)
     };
     let mut driver = state.driver.write().await;
-    // TA：先净化身份分量，后续所有 session_key / TabInfo 都用净化后的值。
+    // TAB-04：先净化身份分量，后续所有 session_key / TabInfo 都用净化后的值。
     let browser_id = sanitize_identity_component(&browser_id);
     let profile_id = sanitize_identity_component(&profile_id);
-    // 过期的「待生效默认目标」在这里统一清一次（6h TTL）；之后所有读取
+    // A2：过期的「待生效默认目标」在这里统一清一次（6h TTL）；之后所有读取
     // 都走 `preferred_default_session()`，读到的都是仍然有效的记忆。
     driver.expire_preferred_default_session();
     let mut newly_registered: Vec<String> = Vec::new();
@@ -170,7 +170,7 @@ pub(crate) async fn apply_tabs_snapshot(
             crate::protocol::make_session_key(&browser_id, &profile_id, &tab_id)
         })
         .collect();
-    // TA：preferred 只有在**同一 browser/profile 的连续快照**里反复缺席才作废。
+    // TAB-01：preferred 只有在**同一 browser/profile 的连续快照**里反复缺席才作废。
     // 之前这里只会「出现就清」，于是原默认标签一旦被关掉，preferred 要卡满 6h，
     // `should_set_default_session` 期间一直拒绝重建默认目标（默认目标粘性丢失）。
     if let Some(preferred_key) = driver.preferred_default_session().map(str::to_string) {
@@ -185,7 +185,7 @@ pub(crate) async fn apply_tabs_snapshot(
         }
     }
     let now_epoch = epoch_secs();
-    // 连接已注销时这份快照**不是权威事实**（它是"连接收尾之后才到"的旧数据），
+    // P1-4：连接已注销时这份快照**不是权威事实**（它是"连接收尾之后才到"的旧数据），
     // 不能再拿它去把别人（新连接）刚登记的同 profile 会话标成断开。
     if conn_alive {
         for session in driver.sessions.values_mut() {
@@ -201,7 +201,7 @@ pub(crate) async fn apply_tabs_snapshot(
                     .connected_at
                     .map(|at| now_epoch - at < 5.0)
                     .unwrap_or(false);
-                // 只在**首次**断开时写入时间戳：每次快照都覆盖成 now，
+                // 只在**首次**断开时写入时间戳（P1-15）：每次快照都覆盖成 now，
                 // 会让 prune_sessions 的「断开超过 STALE_SESSION_TTL」永远为 0，
                 // sessions 与 snapshots（整页 HTML）于是只增不减。
                 if !fresh && session.disconnected_at.is_none() {
@@ -235,7 +235,7 @@ pub(crate) async fn apply_tabs_snapshot(
                 .unwrap_or_else(epoch_secs),
         );
         newly_registered.push(session_key.clone());
-        // 已注销连接带来的会话不参与「最近/默认目标」选举：默认目标指向一条
+        // P1-4：已注销连接带来的会话不参与「最近/默认目标」选举：默认目标指向一条
         // 立刻会被 prune 的幽灵会话，会让后续命令全部 target_lost。
         if conn_alive {
             driver.latest_session_key = Some(session_key.clone());
@@ -259,7 +259,7 @@ pub(crate) async fn apply_tabs_snapshot(
                 file_scheme_access,
                 info,
                 sender: sender.clone(),
-                // 主人已经不在了就**不要**插成 active——那是一条没有清理路径的
+                // P1-4：主人已经不在了就**不要**插成 active——那是一条没有清理路径的
                 // 幽灵会话。按"已断开"落库，`prune_sessions` 会在 STALE_SESSION_TTL 后
                 // 自然回收，期间的 `active_tabs` / `/health.ready` 也不会谎报。
                 disconnected_at: if conn_alive {
@@ -268,7 +268,7 @@ pub(crate) async fn apply_tabs_snapshot(
                     Some(Instant::now())
                 },
                 // 每次快照都覆写：同一 key 被**新连接**重注册后，归属就转到新代际，
-                // 旧连接的断开清理会因此跳过它。
+                // 旧连接的断开清理会因此跳过它（P1-01）。
                 conn_id,
             },
         );
@@ -283,9 +283,9 @@ pub(crate) async fn apply_tabs_snapshot(
     // 所以先放掉 driver 再清理在途执行与会话级缓存。
     drop(driver);
     // 登记表合并放在 driver 锁之外：`session_registry` 是 std Mutex，
-    // 与 driver 锁嵌套只会给将来埋锁序问题。
+    // 与 driver 锁嵌套只会给将来埋锁序问题（P1-16）。
     //
-    // 用 `HashSet` 而不是 `Vec`：连接是长命的，标签反复开关时 Vec 会
+    // 用 `HashSet` 而不是 `Vec`（P2-09）：连接是长命的，标签反复开关时 Vec 会
     // 只增不减（每次都对全表做一次 `iter().any()` 线性查重），Set 天然去重。
     if !newly_registered.is_empty() {
         let mut registry = registered
@@ -337,7 +337,7 @@ async fn note_agent_opened(state: &AppState, agent: &str, new_key: &str) {
     }
 }
 
-/// 会话销毁时，把所有 agent 的默认目标 / 待生效目的一并清掉。
+/// 会话销毁时，把所有 agent 的默认目标 / 待生效目的一并清掉（TAB-02）。
 ///
 /// 旧实现只清全局 `default_session_key`：具名 agent 的 `agent_defaults[key]`
 /// 会变成指向已销毁会话的幽灵引用，`select_tab` 于是永远 `target_lost`，
@@ -364,7 +364,7 @@ pub(crate) async fn register_opened_session(
     title: &str,
 ) -> bool {
     let agent = current_agent();
-    // 执行者的身份先在一次读锁里整份取出——之后要在写锁**之外**查
+    // P1-4：执行者的身份先在一次读锁里整份取出——之后要在写锁**之外**查
     // `ws_connections`（锁序 driver → registry，不能在持 driver 写锁时取登记表）。
     let Some(executor) = ({
         let driver = state.driver.read().await;
@@ -382,12 +382,12 @@ pub(crate) async fn register_opened_session(
                 file_scheme_access: executor.file_scheme_access,
             })
     }) else {
-        // TA：执行者会话不存在 = 登记失败。早期返回前**不写**任何归属/默认，
+        // TAB-05：执行者会话不存在 = 登记失败。早期返回前**不写**任何归属/默认，
         // 否则失败路径会留下一条指向不存在会话的幽灵默认（下一条命令直接
         // target_lost，且没有任何调用方知道它从哪来）。
         return false;
     };
-    // 执行者那条连接是否还在登记表里。不在 = 这次 open 的回包是"连接收尾
+    // 执行者那条连接是否还在登记表里（P1-4）。不在 = 这次 open 的回包是"连接收尾
     // 之后才到"的，落库必须直接标成断开，不能插成 active 的幽灵会话。
     let executor_conn_alive = ws_connections_lock(state).contains_key(&executor.conn_id);
 
@@ -401,13 +401,13 @@ pub(crate) async fn register_opened_session(
             driver.clear_preferred_default_session();
         }
         drop(driver);
-        // TA：登记只在「会话确实可用」之后做（这里是已存在的活会话）。
+        // TAB-05：登记只在「会话确实可用」之后做（这里是已存在的活会话）。
         note_agent_opened(state, &agent, new_key).await;
         remember_agent_default(state, &agent, new_key).await;
         persist_agent_opened(state);
         return true;
     }
-    // TA：执行者在读锁与写锁之间消失了（并发关闭）时同样按失败处理，
+    // TAB-05：执行者在读锁与写锁之间消失了（并发关闭）时同样按失败处理，
     // 否则我们会给一个已经没有执行者的浏览器登记会话。
     if !driver.sessions.contains_key(executor_key) {
         return false;
@@ -438,13 +438,13 @@ pub(crate) async fn register_opened_session(
             connected_at: Some(epoch_secs()),
         },
         sender: executor.sender.clone(),
-        // 连接已注销 → 直接按断开落库。
+        // P1-4：连接已注销 → 直接按断开落库。
         disconnected_at: if executor_conn_alive {
             None
         } else {
             Some(Instant::now())
         },
-        // 新会话挂在执行者那条连接上，代际必须一致：
+        // 新会话挂在执行者那条连接上，代际必须一致（P1-01）：
         // 否则执行者连接断开时，这条「手工登记」的会话会因为 conn_id 不等而被漏清理。
         conn_id: executor.conn_id,
     };
@@ -455,13 +455,13 @@ pub(crate) async fn register_opened_session(
         driver.clear_preferred_default_session();
     }
     drop(driver);
-    // TA：insert 成功之后才落归属/默认。放在这里而不是函数开头，失败路径
+    // TAB-05：insert 成功之后才落归属/默认。放在这里而不是函数开头，失败路径
     // （执行者不存在 / 没有可用通道）就不会留下指向空会话的默认目标。
     note_agent_opened(state, &agent, new_key).await;
     remember_agent_default(state, &agent, new_key).await;
     persist_agent_opened(state);
     // 这条会话挂在执行者的通道上，但没有经过任何一次快照，所以必须手工登记到
-    // 该连接的登记表：否则扩展断开时它永远不会被标断开/清理。
+    // 该连接的登记表（与 P1-16 同源）：否则扩展断开时它永远不会被标断开/清理。
     if executor_conn_alive {
         if let Some(registry) = connection_session_registry(state, &executor.sender) {
             let mut keys = registry
@@ -531,7 +531,7 @@ pub(crate) async fn refresh_tabs_via_extension(
     };
     if candidates.is_empty() {
         // 旧实现裸 anyhow「没有已连接的标签页」：本质是桥断开（可重试），不该和
-        // 「真没标签」共用一个失败语义。message 保持原文，只补结构化码。
+        // 「真没标签」共用一个失败语义（P1-3）。message 保持原文，只补结构化码。
         return Err(bridge_disconnected_error(
             "没有已连接的标签页，无法刷新标签列表",
         ));
@@ -539,7 +539,7 @@ pub(crate) async fn refresh_tabs_via_extension(
 
     let mut last_error: Option<String> = None;
     let mut timed_out = false;
-    // 候选循环吃**整体**预算，而不是每个候选各等一个完整 `timeout`。
+    // P2-4：候选循环吃**整体**预算，而不是每个候选各等一个完整 `timeout`。
     // 旧实现最坏 5 个候选 × 1500ms + 800ms 收尾 ≈ 8.3s，`atb tabs` 直接卡到 CLI
     // 超时边缘；而刷新失败本来就允许"沿用现有快照"，多等几个候选毫无收益。
     //
@@ -572,7 +572,7 @@ pub(crate) async fn refresh_tabs_via_extension(
         if wait.is_zero() {
             break;
         }
-        // 外层再套一层超时：`extension_control` 自己的 timeout 只包住
+        // 外层再套一层超时（P1-17）：`extension_control` 自己的 timeout 只包住
         // 「最后等回包」，前面的 `session_lock(...).await` 与 `serial.lock().await`
         // 没有超时。后台 job / 长 `exec`（hold_lock=true，最长 600s）通常正持有那把
         // 锁，于是 `tabs` 会跟着卡到 CLI 的 30s 请求超时——用户看到超时，daemon 却正常。
@@ -617,7 +617,7 @@ pub(crate) async fn refresh_tabs_via_extension(
             continue;
         }
         let count = tabs.len();
-        // 复用这条连接自己的登记表：旧实现用函数内局部 `Vec`，返回即丢，
+        // 复用这条连接自己的登记表（P1-16）：旧实现用函数内局部 `Vec`，返回即丢，
         // 于是「由 refresh 首次登记」的会话在 WS 断开时不会被标成 disconnected，
         // is_active 永远为真 → /health.ready 谎报、daemon 永不空闲退出。
         let registry = connection_session_registry(state, &sender).unwrap_or_else(|| {
@@ -625,7 +625,7 @@ pub(crate) async fn refresh_tabs_via_extension(
             // 真出现时用一个临时表，至少不 panic；断开清理那侧会按 sender 兜底。
             Arc::new(std::sync::Mutex::new(HashSet::new()))
         });
-        // 代际跟着通道走。找不到登记项时保留旧值的语义没有意义：
+        // 代际跟着通道走（P1-01）。找不到登记项时保留旧值的语义没有意义：
         // 这条会话本来就是由 refresh 首次登记的，用 0 表示「无连接」，断开时按 sender 兜底。
         let conn_id = connection_conn_id(state, &sender).unwrap_or(0);
         apply_tabs_snapshot(
@@ -655,14 +655,14 @@ pub(crate) async fn refresh_tabs_via_extension(
     ))
 }
 
-/// 刷新标签列表时给**最后一个**候选的额外收尾预算。
+/// 刷新标签列表时给**最后一个**候选的额外收尾预算（P2-4）。
 ///
 /// 整体预算（调用方传入的 1500ms）被前面的候选吃光后，最后一个候选仍要完整试一次：
 /// 扩展通常只是排队（会话锁/串行锁），不是死了。给 800ms 足够覆盖一次已就绪连接
 /// 的往返，同时把最坏耗时从「5 × 1500ms + 800ms」压到「1500 + 800ms」。
 pub(crate) const REFRESH_TAIL_GRACE: Duration = Duration::from_millis(800);
 
-/// 这条下行通道所属连接登记过的会话表。
+/// 这条下行通道所属连接登记过的会话表（P1-16）。
 ///
 /// refresh 路径手上只有 `Session.sender`，而「这条连接登记过哪些会话」在 `WsConn` 里；
 /// 按 `same_channel` 匹配，找不到返回 `None`（sender 一定来自 handle_socket，
@@ -678,7 +678,7 @@ pub(crate) fn connection_session_registry(
         .map(|conn| conn.session_registry.clone())
 }
 
-/// 这条下行通道属于哪一代连接。
+/// 这条下行通道属于哪一代连接（P1-01）。
 ///
 /// refresh 路径只有 `Session.sender`，但写快照时必须带上 `conn_id`：否则
 /// 「由 refresh 首次登记的会话」代际是 0，连接断开时会被当成别人的会话跳过，
@@ -691,7 +691,7 @@ pub(crate) fn connection_conn_id(state: &AppState, sender: &mpsc::Sender<String>
         .map(|(conn_id, _)| *conn_id)
 }
 
-/// 某个会话当前归属哪一代连接。
+/// 某个会话当前归属哪一代连接（P1-01）。
 ///
 /// 结果回包路径不能拿 `driver` 锁（会和在途执行/回包形成环），只能读连接登记表：
 /// 返回**登记过这个 key 的最大 conn_id**，即「最近一次重注册」的那一代。
@@ -720,7 +720,7 @@ pub(crate) async fn active_tabs(state: &AppState, wait_ready: bool) -> Vec<TabIn
         .unwrap_or_default()
 }
 
-/// 按 session_key 直接取一份标签页快照。
+/// 按 session_key 直接取一份标签页快照（TAB-13）。
 ///
 /// 旧路径是 `select_tab → active_tabs → find`：列表是另一次全表收集，中间隔着
 /// 一次（可能很慢的）等待，选中的标签可能刚好在这一刻被关掉 / 被重新登记，
@@ -769,7 +769,7 @@ pub(crate) async fn active_tabs_filtered(
             let mut ids: Vec<String> = matched_profile_ids.into_iter().collect();
             ids.sort();
             // 旧实现裸 anyhow 透传到 handler 变纯文本；typed 化后 /tabs 组装点
-            // 能 downcast 出稳定码（与本文件 resolve_session 同一判据）。
+            // 能 downcast 出稳定码（与本文件 resolve_session 同一判据，P1-07）。
             return Err(target_select_error(
                 "target_ambiguous",
                 format!(
@@ -799,7 +799,7 @@ pub(crate) async fn active_tabs_filtered(
         .map(|s| s.info.clone())
         .collect();
     // `--browser Edge` 与 `--browser Edge-Beta` 是子串关系时，旧实现静默把两个
-    // 浏览器混在同一个列表里返回。与 profile label 的处理对齐：明确报歧义。
+    // 浏览器混在同一个列表里返回（P1-07）。与 profile label 的处理对齐：明确报歧义。
     if let Some(browser) = browser {
         let matched: Vec<&Session> = driver
             .sessions
@@ -813,7 +813,7 @@ pub(crate) async fn active_tabs_filtered(
             .collect();
         let candidates = ambiguous_browser_candidates(&matched);
         if candidates.len() > 1 {
-            // typed 化：与 resolve_session 同判据，/tabs 组装点 downcast 出稳定码。
+            // typed 化：与 resolve_session 同判据（P1-07），/tabs 组装点 downcast 出稳定码。
             return Err(target_select_error(
                 "target_ambiguous",
                 browser_ambiguity_message(browser, &candidates),
@@ -827,7 +827,7 @@ pub(crate) async fn active_tabs_filtered(
     Ok(tabs)
 }
 
-/// `--browser` 命中了多个**不同** `browser_id` 时的候选。
+/// `--browser` 命中了多个**不同** `browser_id` 时的候选（P1-07）。
 ///
 /// 返回空 = 不歧义。展示名优先用 label：用户写 `--browser Edge` 时，报错里
 /// 必须能看见 `Edge` 与 `Edge-Beta` 才能自己改对，光给 UUID 没有意义。
@@ -925,7 +925,7 @@ pub(crate) async fn request_extension_reload(
     tokio::spawn(async move {
         // 让刚建立的连接先完成 tabs 同步，避免重载打断握手。
         tokio::time::sleep(Duration::from_secs(2)).await;
-        // 有界通道 + 结构化错误。这里是"锦上添花"的自动重载，
+        // CORE-11：有界通道 + 结构化错误。这里是"锦上添花"的自动重载，
         // 发不出去只记一行日志（下一次握手还会再请求一次）。
         if let Err(err) = send_downstream(&sender, payload).await {
             eprintln!("[ext] 请求浏览器重载扩展的下行消息未送达: {err}");
@@ -1035,7 +1035,7 @@ pub(crate) fn prune_sessions(driver: &mut DriverState) -> Vec<String> {
     stale
 }
 
-/// `open` 之前清理调用方「已失效的默认目标」时保存的原值。
+/// `open` 之前清理调用方「已失效的默认目标」时保存的原值（TAB-08）。
 ///
 /// 清理本身只服务于「让本次 open 能选中执行者会话」，是**可回滚**的前置动作：
 /// open 失败（目标解析错 / 就绪超时 / 扩展报错）时必须把原默认目标放回去，
@@ -1074,7 +1074,7 @@ pub(crate) async fn restore_agent_default(state: &AppState, snapshot: Option<For
 /// 「默认标签被关掉之后再也 open 不了」（e2e 实测：cleanup 后 open 本地页直接失败）。
 /// 这里只清失效项，不做任何回退决策——回退仍由 `select_tab` 负责。
 ///
-// TA：除了 `session_key`，指向同一条会话的 `preferred_*` 也一并清掉并记录，
+/// TAB-08：除了 `session_key`，指向同一条会话的 `preferred_*` 也一并清掉并记录，
 /// 否则「清一半」之后 preferred 仍会把默认目标钉在死会话上。
 pub(crate) async fn forget_stale_agent_default(
     state: &AppState,
@@ -1120,7 +1120,7 @@ pub(crate) async fn forget_session(state: &AppState, session_key: &str) {
     forget_session_inner(state, session_key, false).await;
 }
 
-// 扩展连接断开时的回收：与 [`forget_session`] 只差**默认目标的记忆**。
+/// 扩展连接断开时的回收：与 [`forget_session`] 只差**默认目标的记忆**（A2）。
 ///
 /// `session_key` 是确定性拼接（`browser:profile:tabId`），断线重连后同一个 key 会回来。
 /// 真实关闭（`close --tab` / 标签关闭事件 / prune）用 `forget_session`，把默认目标彻底忘掉；
@@ -1133,7 +1133,7 @@ pub(crate) async fn forget_session_after_disconnect(state: &AppState, session_ke
     forget_session_inner(state, session_key, true).await;
 }
 
-// 断线时是否要把「当前默认目标」记进 preferred。
+/// 断线时是否要把「当前默认目标」记进 preferred（A2）。
 ///
 /// 只有「这条会话就是默认」且「还没有别的待生效目标」时才记：
 /// 已经有一个 preferred 时说明用户刚 `open` 了另一个标签，那个意图更晚、更明确。
@@ -1163,15 +1163,15 @@ async fn forget_session_inner(state: &AppState, session_key: &str, after_disconn
             driver.clear_preferred_default_session();
         }
     }
-    // TA：断线与真实关闭都走这里，所以两条路径都会清掉各 agent 的默认引用。
+    // TAB-02：断线与真实关闭都走这里，所以两条路径都会清掉各 agent 的默认引用。
     // 必须在放掉 driver 写锁之后再做（锁序约定 driver → 其它，不能反过来嵌套）。
     clear_agent_defaults_for(state, session_key).await;
     {
-        // 有人还持有这把锁时**不能** remove：`session_key` 是确定性拼接，
+        // 有人还持有这把锁时**不能** remove（P2-26）：`session_key` 是确定性拼接，
         // 同一标签重连后 key 不变，但旧任务仍可能持着旧 Mutex 在注入。此时若删掉，
         // 新任务会通过 `entry().or_insert_with()` 建出第二把锁，同一标签就被并发注入。
         // 判据：登记表是唯一持有者（strong_count == 1）才安全删除。
-        // TA：与 [`gc_session_locks`] 的判据必须**完全一致**——那边
+        // TAB-14：与 [`gc_session_locks`] 的判据必须**完全一致**——那边
         // `retain(strong_count > 1)`（即只回收 ==1 的），这边只在 ==1 时 remove；
         // 两边判据相反时会出现「这里删掉正在被持有的锁 / 那边永远回收不掉」的矛盾。
         let mut locks = state.session_locks.lock().await;
@@ -1197,10 +1197,10 @@ pub(crate) async fn session_lock(
         .clone()
 }
 
-/// 会话锁表的周期 GC 间隔。
+/// 会话锁表的周期 GC 间隔（P2-09）。
 pub(crate) const SESSION_LOCKS_GC_INTERVAL: Duration = Duration::from_secs(300);
 
-/// 回收没人持有的会话锁，返回删除条数。
+/// 回收没人持有的会话锁，返回删除条数（P2-09）。
 ///
 /// `session_key` 是确定性拼接，长跑 daemon 上每开过一批标签就会留下一个 `Arc<Mutex<()>>`；
 /// `forget_session` 只在「断开清理能走到」时删，被 prune 掉、被 refresh 重建、
@@ -1220,7 +1220,7 @@ pub(crate) async fn select_tab(state: &AppState, selector: SessionSelector) -> R
     let agent = current_agent();
     // 每个调用方有自己的默认标签页：A 智能体 open 不会改掉 B 的默认目标。
     let agent_target = state.agent_defaults.lock().await.get(&agent).cloned();
-    // 不是自己的「待生效会话」不许命中：A open 出来的 preferred 只在
+    // 不是自己的「待生效会话」不许命中（P1-10）：A open 出来的 preferred 只在
     // preferred_owner == A 时有效，否则 B 的第一条命令会落到 A 刚打开的标签上。
     let agent_target = agent_target.map(|mut target| {
         if target.preferred_key.is_some()
@@ -1251,7 +1251,7 @@ pub(crate) async fn select_tab(state: &AppState, selector: SessionSelector) -> R
         if agent == "default" {
             driver.default_session_key = Some(session_key.clone());
         }
-        // 命中后无论哪个 agent 都清空：旧实现把清理写在 `agent == "default"`
+        // 命中后无论哪个 agent 都清空（P1-10）：旧实现把清理写在 `agent == "default"`
         // 里面，于是非 default 的 agent 用完这个"待生效会话"后它还在，
         // 下一个没有默认目标的 agent 又会被带到同一个标签，并被写成自己的默认。
         if clear_preferred {
@@ -1265,7 +1265,7 @@ pub(crate) async fn select_tab(state: &AppState, selector: SessionSelector) -> R
     Ok(session_key)
 }
 
-// 多浏览器并存时的「隐式默认」提示。
+/// 多浏览器并存时的「隐式默认」提示（A2）。
 ///
 /// 只在「本次没有显式指定目标」（没有 --tab / --browser / --profile）**且**当前同时连着
 /// ≥2 个浏览器时返回一句话；其它情况返回 `None`。纯说明性字段：不改变选标签结果、
@@ -1366,7 +1366,7 @@ fn write_agent_opened(state: &AppState) -> bool {
         },
         Err(_) => return false,
     };
-    // 临时文件 + rename：`std::fs::write` 是先截断再写，进程在中间被杀
+    // 临时文件 + rename（P1-18）：`std::fs::write` 是先截断再写，进程在中间被杀
     // 就留下半截 JSON。临时名带 pid，避免同一进程内并发写互相截断。
     let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
     if let Err(err) = std::fs::write(&tmp, &bytes) {
@@ -1463,11 +1463,11 @@ pub(crate) fn browser_selector_matches(session: &Session, selector: &str) -> boo
         .unwrap_or(false)
 }
 
-/// 目标选择失败的结构化错误（v8 / 实测）。
+/// 目标选择失败的结构化错误（v8 V8-05 / 实测 P1-1、P1-2）。
 ///
 /// 旧实现用裸 `anyhow!` 拼中文句子，CLI 只能按「未连接」这类子串猜退出码，
 /// 文案一改映射就失效；且 `no_tabs` 一个码背了「桥断开 / 真没标签 / 标签属于
-/// 另一个 browser / 扩展过旧」四种病因，调用方无法决定重试策略。
+/// 另一个 browser / 扩展过旧」四种病因，调用方无法决定重试策略（P1-3）。
 /// 现在错误本体带 `code` / `hint` / `retryable` / `retry_after_ms`：
 /// - `Display` 只输出自然语言 message，旧调用点的 `err.to_string()` 文本不变（向后兼容）；
 /// - 组装点用 [`session_error_json`] downcast 后输出结构化字段，不再发明第二套文本解析。
@@ -1511,7 +1511,7 @@ impl SessionSelectError {
     }
 }
 
-/// 具名 agent 没有自己的默认目标。
+/// 具名 agent 没有自己的默认目标（TAB-07）。
 ///
 /// 与 `SessionSelectError` 分开一个类型，是为了在回包里同时给出两个标识：
 /// `error_code:"target_lost"`（既有 CLI 退出码映射按这个码走）与
@@ -1594,7 +1594,7 @@ pub(crate) fn target_select_error(
     .into_anyhow()
 }
 
-/// 桥断开类错误：唯一「等一等就能好」的病因，带 retryable + retry_after_ms（约定 3000ms）。
+/// 桥断开类错误：唯一「等一等就能好」的病因，带 retryable + retry_after_ms（P1-3 约定 3000ms）。
 pub(crate) fn bridge_disconnected_error(message: impl Into<String>) -> anyhow::Error {
     SessionSelectError {
         code: "extension_disconnected",
@@ -1630,7 +1630,7 @@ pub(crate) fn has_live_bridge(driver: &DriverState) -> bool {
         .any(|s| s.info.tab_type == "ext_ws" && s.is_active())
 }
 
-/// 统计某个 browser 名下已断开的标签会话数（跨 browser / 扩展重载后整批失效）。
+/// 统计某个 browser 名下已断开的标签会话数（P1-2：跨 browser / 扩展重载后整批失效）。
 pub(crate) fn dead_tab_count_of_browser(driver: &DriverState, browser_id: &str) -> usize {
     driver
         .sessions
@@ -1673,7 +1673,7 @@ pub(crate) fn resolve_session(
         if matches.is_empty() {
             // 旧实现只有一句「会话ID xxx 未连接；当前没有可操作标签页」：跨 browser /
             // 扩展重载后整批 tab_id 失效时，这句把「整个实例下线」说成「目标写错」，
-            // 误导排障。现在按全表（含已断开）细分病因，各自给出码与策略。
+            // 误导排障（P1-2）。现在按全表（含已断开）细分病因，各自给出码与策略。
             let stale_matches: Vec<&Session> = driver
                 .sessions
                 .values()
@@ -1690,7 +1690,7 @@ pub(crate) fn resolve_session(
             }
             if !stale_matches.is_empty() {
                 // 全表命中但都已断开：整个浏览器实例下线（扩展重载 / 浏览器重启），
-                // 名下标签整批失效——不是单个标签被关，也不是 id 写错。
+                // 名下标签整批失效——不是单个标签被关，也不是 id 写错（P1-2）。
                 let browser_id = stale_matches[0].browser_id.as_str();
                 let dead = dead_tab_count_of_browser(driver, browser_id);
                 return Err(target_select_error(
@@ -1703,7 +1703,7 @@ pub(crate) fn resolve_session(
             }
             if !has_live_bridge(driver) {
                 // 桥断开是唯一可重试的病因：旧文案「先 open 或检查扩展」两可，
-                // 现在明确给 retryable + retry_after_ms。
+                // 现在明确给 retryable + retry_after_ms（P1-3）。
                 // message 保留「当前没有可操作标签页」子串：CLI 旧版兜底映射依赖它。
                 return Err(bridge_disconnected_error(format!(
                     "会话ID {tab_id} 未连接；当前没有可操作标签页（扩展桥未连接，浏览器可能未打开）"
@@ -1742,7 +1742,7 @@ pub(crate) fn resolve_session(
         return Ok((matches[0].session_key.clone(), false));
     }
 
-    // `--browser` 是前缀/子串判据，`Edge` 会同时命中 `Edge` 与 `Edge-Beta`。
+    // `--browser` 是前缀/子串判据，`Edge` 会同时命中 `Edge` 与 `Edge-Beta`（P1-07）。
     // 旧实现按 default → latest → connected_at 静默挑一个，用户完全看不出
     // 「我指定的是另一个浏览器」。与 profile label 对齐：命中多个不同 browser_id
     // 就报歧义并列出候选（含 label，才能自己改对）。
@@ -1780,7 +1780,7 @@ pub(crate) fn resolve_session(
     if selector.browser.is_some() || selector.profile.is_some() {
         // 选择必须是确定的：`matches` 来自 HashMap::values()，旧的 `matches.first()`
         // 会随迭代顺序变化——同一 profile 开多个标签时，同一条命令在 daemon 重启
-        // 前后可能打到不同标签，而且这个随机结果还会被写成 default 让错误「粘住」。
+        // 前后可能打到不同标签，而且这个随机结果还会被写成 default 让错误「粘住」（C-08）。
         // 固定顺序：default_session_key → latest_session_key
         //          → connected_at 最大（最近连接）→ session_key 字典序最小。
         let preferred = driver
@@ -1807,7 +1807,7 @@ pub(crate) fn resolve_session(
             });
         let session_key = preferred.map(|s| s.session_key.clone()).ok_or_else(|| {
             // 旧实现这里与「真没标签」共用一句「没有可用标签页」，调用方无从分辨
-            // 是过滤条件写错还是浏览器空了。细分出 session_mismatch，
+            // 是过滤条件写错还是浏览器空了（P1-3）。细分出 session_mismatch，
             // hint 直接指向 --browser/--profile 的修法。
             target_select_error(
                 "session_mismatch",
@@ -1827,11 +1827,11 @@ pub(crate) fn resolve_session(
             // 专属默认存在但已失效（标签被关 / 浏览器下线 / 被 prune）。
             //
             // 显式声明了身份的 agent **不得**回退到全局 default/latest 或任意 HashMap 项
-            // 回退看起来「更友好」，实际是把 A 智能体的命令打到 B 的标签上：
+            // （P1-02）：回退看起来「更友好」，实际是把 A 智能体的命令打到 B 的标签上：
             // 用户看到的是「我明明在操作 A 的页面，结果改的是 B」，且不会报错。
             // 显式失败 + 一条可执行的恢复路径（重新 open）才是可诊断的行为。
             //
-            // 例外是 `default` 桶：它是「没有声明身份的调用方」的共享桶，
+            // 例外是 `default` 桶（裁决 P1-02）：它是「没有声明身份的调用方」的共享桶，
             // 全局 default/latest 本来就是它自己的目标，回退不构成跨智能体串线；
             // 这里若也报 target_lost，单用户手动关掉默认标签后 `atb read` 会突然失效，
             // 属于破坏性变更。所以只有具名 agent 才享受「宁失败不串线」的严格语义。
@@ -1854,7 +1854,7 @@ pub(crate) fn resolve_session(
         }
     }
 
-    // TA：走到这里说明具名 agent 没有任何可用目标（从没 open 过，或默认/待生效
+    // TAB-07：走到这里说明具名 agent 没有任何可用目标（从没 open 过，或默认/待生效
     // 都已失效）。`strict` 档下不得回退到全局 default/latest/任意 active——
     // 那等于把 A 的命令打到 B 的标签上，而且成功得毫无提示。
     // `legacy` 是默认档：保持旧行为（回退），由回包里的 `isolation:"legacy"` 标明。
@@ -1896,7 +1896,7 @@ pub(crate) fn resolve_session(
             })
         })
         .or_else(|| {
-            // 最终兜底必须**确定**。旧实现取 `values().find(is_active)`，
+            // P2-3：最终兜底必须**确定**。旧实现取 `values().find(is_active)`，
             // 结果随 HashMap 迭代顺序变化：同一条命令在 daemon 重启前后可能落到不同
             // 标签，而且这个随机结果还会被 `select_tab` 写成 default「粘住」。
             // 复用与 `sort_tabs_canonical` 相同的比较口径（browser → profile →
@@ -1919,7 +1919,7 @@ pub(crate) fn resolve_session(
                 .map(|s| s.session_key.clone())
         })
         .ok_or_else(|| {
-            // 旧实现固定说「没有可用的浏览器标签页」，四种病因一个码。
+            // 旧实现固定说「没有可用的浏览器标签页」，四种病因一个码（P1-3）。
             // 现在按快照细分：桥活着 = 真没标签（open 即解）；桥断开 = 唯一可重试病因，
             // 给 retryable + retry_after_ms。两条 message 都保留旧子串
             // 「没有可用的浏览器标签页」，CLI 旧版兜底映射不受影响。

@@ -8,57 +8,43 @@
 
 | 版本线 | 当前 | 真相源 |
 | --- | --- | --- |
-| CLI / daemon | `0.8.0` | `package.json` / `Cargo.toml` |
+| CLI / daemon | `0.8.1` | `package.json` / `Cargo.toml` |
 | CLI ↔ daemon API 协议 | `5` | `atb status` |
 | Chrome 扩展 | `5.5.0` | `assets/atb_bridge/manifest.json` |
 | 扩展 ↔ daemon 消息协议 | `4` | `atb status` |
 
 0.3.7 及更早版本、以及重构前的逐条修复记录，见 [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md)。
 
-## [0.8.0] - 2026-11-13
-
-截至 2026-11-13，CLI 仍为 `0.8.0`；扩展为 `5.5.0`（扩展消息协议仍为 `4`）。本轮聚焦「测试用户脚本 / 前端页面」链路的可观测性与防误判，全部为向后兼容的加法。
+## [0.8.1] - 2026-11-30
 
 ### Added
 
-- **`atb focus`**：把目标标签页切到前台（`--no-window` 只切标签不抢窗口焦点）。后台标签页会暂停 rAF/IntersectionObserver 并节流定时器，`exec` / `screenshot` / `wait` 现在会带 `tab_hidden` / `timers_throttled` 警告与 `focus` 提示（`ATB_HIDDEN_TAB_WARNING=off` 可关）。
-- **`atb use <tab>`**：把当前智能体的默认目标固定到指定标签页；新增 `--tab @latest`（最近打开/连接），与 `@1`（列表第 1 个）区分。
-- **`atb env`**：一次输出浏览器/Profile/扩展版本/标签页摘要/持久注入/警告，默认目标与激活标签排在摘要最前（`--tab` / `--tab-limit` 可调）。
-- **`atb extensions`**：列出已安装扩展（`--include-disabled` 含已停用）；`management` 只作为可选权限，在扩展设置页「高级权限」由用户点击授权。
-- **`atb measure --selector`**：返回 rect、viewport、computed style、可见性与 shadow 路径；`--styles` / `--with-text` 可选，支持 `host >>> inner`，不支持 `@e`（返回 `unsupported_selector`）。
-- **`atb userscript <file-or-url>`**：解析 `==UserScript==` 元数据并打开安装页（`--parse-only` 只解析）。
-- **`inject --userscript`**：注入最小 GM shim（`GM_getValue/GM_setValue/GM_deleteValue/GM_listValues/GM_registerMenuCommand/GM_log/GM_addStyle/GM_info/unsafeWindow`），并支持 `--cleanup-selector` / `--cleanup-file` 清理旧宿主。
-- **持久注入安全阀**：`--persist` 默认 2 小时过期（`--ttl` 可调，扩展设置页的 `persistTtlSec` 也参与默认值）；永久驻留必须 `--persist-forever --i-know-this-is-long-lived`；`--list` 返回 `expires_in_sec` / `warning` / 条目总数。
-- **`inject` 执行结果**：返回 `executed` / `returned` / `threw` / `duration_ms` / `cleanup`；脚本抛错时顶层 `ok:false` + `error_code:inject_script_threw`。
-- **`exec --file a.js --file b.js`**：按顺序拼接；`--file -` 读 stdin；`--max-chars` 作为 `--max-bytes` 的可见别名；`--no-preflight` / `ATB_JS_CHECK=off|warn|strict` 控制本地配平检查；文件错误带绝对路径与大小。
-- **截图等待**：`screenshot --settle-ms`、`--wait-selector`、`--network-idle`、`--require-cdp`；结果新增 `tab_visible`、`captured_tab`、`clip_box`、`degraded`、`warning` / `warnings`。
-- **`wait --dom-stable` / `--network-idle`**：DOM 静默窗口 / 在途 fetch+XHR 归零窗口；`wait --js` 超时返回最近 5 次求值 `last_values`。
-- **`tabs` 过滤与流式输出**：`--url-contains` / `--title-contains` / `--filter` / `--format json|jsonl|tsv`；大列表附 `suggest`。
-- **`console history` / `console tail`**：一次性取回加载期 console/error/unhandledrejection（`--settle-ms` / `--types` / `--clear`），或轮询跟随输出（`--duration` / `--interval` / `--types`）。
-- **`job tail <id>` / `job result <exec_id>`**：JSONL 进度快照（`elapsed_ms` / `last_heartbeat` / `stalled`，`--human` 输出人读行）；超时 exec 的迟到结果可直接取回。
-- **响应身份字段**：单目标页面命令顶层新增 `resolved_target`、`browser`、`profile`、`warnings`、`hint`；`status` 新增 `browser` / `browser_label` / `profile` / `browser_summary` 并向 stderr 打一行「→ 正在操作：…」。
-- **新错误码**：`focus_failed`、`permission_required`、`daemon_outdated`、`syntax_error`、`inject_script_threw`、`unsupported_selector`、`exec_result_not_found`、`cdp_required`、`invalid_encoding`、`script_file_too_large`，全部带 `hint`。
-- **新 `ATB_*` 调参**：`ATB_EXEC_RESULT_TTL_SEC`、`ATB_INJECT_PERSIST_DEFAULT_TTL_SEC`、`ATB_INJECT_PERSIST_MAX_TTL_SEC`、`ATB_BROWSER_BANNER`、`ATB_HIDDEN_TAB_WARNING`、`ATB_OPEN_SPECIAL_WAIT_SEC`、`ATB_SCREENSHOT_SETTLE_MS`、`ATB_SCREENSHOT_NETWORK_IDLE_MS`、`ATB_WAIT_DOM_STABLE_MS`、`ATB_CONSOLE_HISTORY_SETTLE_MS`、`ATB_JS_CHECK`、`ATB_TABS_LARGE_WARNING`、`ATB_JOB_STALL_SEC`、`ATB_SCRIPT_FILE_MAX_MB`。
-- **`open --wait-for none`**：跳过页面条件等待；`chrome://` / `chrome-extension://` / `about:` 等特殊页面默认用 3s 预算（`ATB_OPEN_SPECIAL_WAIT_SEC`），`chrome-extension://` 可打开本工具自己的页面。
-
-### Changed
-
-- `exec` 迟到结果保留时长从 5 分钟延长到 60 分钟（`ATB_EXEC_RESULT_TTL_SEC`，60..86400 秒），超时提示直接给出 `atb job result <exec_id> --wait 60`。
-- 整页截图 clip 改用 `cssContentSize`（CSS px），修复 devicePixelRatio > 1 时按设备像素裁剪、画面横向重复的问题；`--max-height` 仍按设备像素配置。
-- `inject` 失败不再被包成顶层 `ok:true`；脚本抛错保留 `executed:true` 与 `threw`。
-- `tabs --full` / `--mine` 在 `serde(flatten)` 查询路径上的布尔解析修复（旧实现会 HTTP 400）。
-- 扩展设置页新增「调试注入」卡（`persistTtlSec`）与「高级权限」管理授权；popup/options 的 340/420/560 与 1024/1440 对齐统一。
+- **`exec --out FILE`**：把脚本返回值写入本地文件，stdout 只保留前 500 字预览
+  （`out` / `written_bytes` / `truncated_preview`）。多目标必须含 `{tab}` / `{index}`
+  占位符（否则 exit 2），不支持 `--async`。
+- **`tabs` 每条带 `is_default`**：默认目标那一条标 `is_default:true`（其余不写字段）。
+- **`scrape` 的 `login_required`**：目标 302 到登录页时该行 `error_code:"login_required"`
+  并给出换 profile 的 hint；这类 URL 不再重试，摘要里单独计数。
+- **`/health` 的 `daemon.persistent`**（+ `daemon.hint`）：daemon 是否独立于调用方 Job Object
+  存活。`atb status` 在 `persistent:false` 时给 `warning` / `next_steps`。
+- **`ATB_DAEMON_BREAKAWAY`**（内部变量）：CLI 拉起 daemon 时写入 `ok` / `fallback`。
 
 ### Fixed
 
-- `--tab @1,@3` / `@1-@3` 逐 token 解析（第二个及之后的 `@` 不再报「不是有效序号」）。
-- 浏览器返回的嵌套脚本错误（`{"error":{"message":"SyntaxError..."}}`）在出口剥成可读文本，并映射 `invalid_js`。
-- `measure` 成功结果不再套一层 `js_return`，多目标回包解包修复。
+- **Windows：daemon 起不来（P0）**：`restrict_windows_acl` 的 `/inheritance:r` 与
+  `/remove:g` / `/grant:r` 拆成三个 `icacls` 进程，第一步后 DACL 清空，后两步退出码 5，
+  文件变成谁都读不了。改为单次 `icacls` 调用（`/inheritance:r` → `/remove:g` → `/grant:r`）。
+- **Windows：daemon 无控制台时外调子进程弹黑框（P0）**：`config.rs` 的 `icacls` / `whoami`
+  与 `cli/trust.rs` 的 `icacls` 统一加 `CREATE_NO_WINDOW`。
+- **Windows：breakaway 失败静默回退（P1）**：daemon 被调用方 Job Object 回收导致每条命令
+  冷启动；现在回退时向 stderr 打一行 warning，并可通过 `status` 看到 `daemon.persistent:false`。
+- **exec 超时对后台标签误报「脚本太慢」（P1）**：目标 `active=false` 时 hint 前置
+  ``先 atb focus --tab <真实 tab_id> 再重试``，acked / 未 acked 两个分支都覆盖。
+- **`install-skill` 交互确认提示污染 stdout**：改走 stderr，stdout 始终是纯 JSON
+  （新增源码级契约测试）。
 
-## [0.7.4] - 2026-11-06
-
-0.7.3 之后的功能与修复版本。CLI 升到 `0.7.4`，配套扩展升到 `5.4.2`（CLI ↔ daemon 协议 `5`、扩展消息协议 `4`）。
-所有改动向后兼容：只增字段、不改已有字段语义；0.7.3 的 `file:` 相对路径与挑战等待修复一并包含在本版。
+v10 审阅残余（11 项「部分」）与 v11 / v12 复审未闭环项的收口，已随 0.8.0 / 扩展 5.5.0 一并发布。
+以下明细保留用于追溯；所有改动向后兼容：只增字段、不改已有字段语义。
 
 ### Added
 
@@ -103,65 +89,49 @@
 - CI：扩展 JS 语法门禁覆盖 `options.js` 与 `ui/**`；新增 `windows-latest` Node 测试；
   `npm ci --dry-run --ignore-scripts`。
 
-### 扩展 5.4.2（2026-11-05）
+## [0.8.0] - 2026-11-13
 
-扩展文件版本 `5.4.2`，消息协议保持 `4`，可与 0.7.x 的 daemon 配套；旧 daemon 不认识的新帧只会被忽略，不会让命令失败。
+截至 2026-11-13，CLI 仍为 `0.8.1`；扩展为 `5.5.0`（扩展消息协议仍为 `4`）。本轮聚焦「测试用户脚本 / 前端页面」链路的可观测性与防误判，全部为向后兼容的加法。
 
-- **popup 界面重做**：全站 `12px monospace` 换成 13px 系统字体（中文此前被压成一团），分区改为「状态 / 数据 / 设置」，头部与分区条固定、只有内容区滚动；连接状态改成状态点 + 药丸，Cookie 改成列表行（名称 / 标记 / 值），值默认打码。`popupWidthMode` 三档（340 / 420 / 560）保留。
-- **新增管理页面**：`options.html`，manifest 声明 `options_ui.open_in_tab`。七个分区：概览、连接（端口 / token / 信任档位）、身份（Profile Label 与只读标识）、Cookies（筛选 / 二次确认显示 / 复制 TTL）、外观（主题 / 弹窗宽度 / 间距 / 角标）、诊断（心跳、最近错误、自检）、关于（版本 / 权限 / 数据边界）。
-- **主题与间距可选**：新增 `themeMode`（auto / light / dark）与 `uiDensity`（standard / compact），存在 `storage.local`，popup 与管理页面通过 `storage.onChanged` 实时同步；深色变量只有一套（`ui/tokens.css` 的 `[data-resolved="dark"]`），不再写媒体查询副本。
-- **图标重绘**：渐变方底 + 浏览器窗口 + 代理光标，16 / 32 / 48 / 128 四套（`icons/atb-*.png`），替换旧的拟物 `bot-*.png`。
-- **页面角标重绘**：深色半透明胶囊、品牌色状态点，文案改为「ATB 已连接」；closed Shadow DOM、默认关闭、10s 无命令隐藏、30s 轮询等行为不变。
-- **新增 `cmd:"reconnect"`**：popup 与管理页面的「重新连接」直接复用 `reconnectWS()`，不引入第二套重连路径；调用方轮询 `status` 判断结果，避免拿到「刚置空 socket」的误导性 `wsConnected:false`。
-- **管理页面 Cookie 目标**：管理页面自身是 `chrome-extension://` 标签页，不能用「当前活动标签页」取 Cookie；改为在本窗口里挑最近访问的 http(s)/file 标签页，并在标题栏标出站点。
-- **popup 页面模式**：`popup.html?page=1` 时切 780px 居中列 + 整页滚动（管理页的「打开弹窗页面预览」带这个参数）；工具栏弹窗仍按 340/420/560 三档宽度（默认 420）。早期实现用 `chrome.tabs.getCurrent` 猜上下文，该 API 在部分场景返回 tab，会把工具栏弹窗误判成页面、宽度反而被压窄，现已改为显式参数。
-- **弹窗宽度固定为像素**：`body` 原来写 `min(420px, 100vw)`，在扩展弹窗里 `100vw` 会按内容宽度解析，`min()` 把宽度收缩回窄条；改为固定像素宽度（默认 `width: 420px`）并在 `<html>` 上同步 `min-width` 兜底，紧凑 340 / 标准 420 / 宽松 560 三档。
-- **浏览器型号与版本**：popup「环境」、管理页「概览 / 关于」显示当前浏览器（Chrome / Edge / Chromium / Brave / Opera / Firefox）与完整版本（`navigator.userAgentData.getHighEntropyValues(['fullVersionList'])`，不可用时回退 UA 主版本），并展示平台与完整 User-Agent；复制诊断信息里带 `browser` 字段。
-- **浏览器标签带型号与版本**：扩展握手时用 UA-CH `fullVersionList` 解析品牌与完整版本，`browser_label` 从「Chrome · Windows · #cac3」变成「Chrome 156.0.8078.79 · Windows · #cac3」；daemon 的 `status.connection.profiles[]` 现在也回传 `browser_label`，`tabs` / `browsers` 同步生效。重建 daemon 后 `bundled_version` 一并更新为 5.4.2。
-- **管理页面收成居中面板**：宽屏（1920 / 2560）下侧栏贴最左、正文在 1100px 处"浮"着，整页显得空而散；`.shell` 改为 `max-width: 1180px` 居中、正文列 860px，外层用 `--bg-page` 区分，窄屏（≤860px）仍铺满。
-- **浏览器标识可重置**：`browserId` / `profileId` 首次启动生成后落 `storage.local`，**跨重载刻意保持不变**（session_key 是 `browser_id:profile_id:tab`，一换全部失联）。管理页「身份」新增「重置」（两次点击确认），只在整份浏览器 profile 被克隆到另一台机器、两个实例撞同一个 id 时才需要；重置后扩展自行重载并生成新 UUID。
-- **管理页显示磁盘构建**：关于页新增「磁盘构建」行，读 `.atb-build.json` 的 `builtAt` + 版本 + digest 前 8 位，用来区分「磁盘已部署新版」与「浏览器还在跑旧版」。
-- **扩展自检改用整包指纹**：`deploy-extension.mjs` 部署完写 `.atb-build.json`（manifest + 全部 js/html/css 的 `rel:sha256` 排序哈希），扩展每分钟比对 digest 并在空闲时 `chrome.runtime.reload()`；此前只哈希 `background.js`，改 popup/options/css/manifest 永远不重载，表现为"改了没生效"。没有指纹文件的老目录自动退回旧逻辑。
-- **弹窗宽度只认固定像素**：三档 340 / 420 / 560（默认 420）全部写死，`<html>` 同步 `min-width`；`min(…, 100vw)` 在弹窗里会被内容宽度反压，是"改成 680 却显示 420"的根因。
+### Added
 
-#### 沿用 5.4.0 之前的能力
+- **`atb focus`**：把目标标签页切到前台（`--no-window` 只切标签不抢窗口焦点）。后台标签页会暂停 rAF/IntersectionObserver 并节流定时器，`exec` / `screenshot` / `wait` 现在会带 `tab_hidden` / `timers_throttled` 警告与 `focus` 提示（`ATB_HIDDEN_TAB_WARNING=off` 可关）。
+- **`atb use <tab>`**：把当前智能体的默认目标固定到指定标签页；新增 `--tab @latest`（最近打开/连接），与 `@1`（列表第 1 个）区分。
+- **`atb env`**：一次输出浏览器/Profile/扩展版本/标签页摘要/持久注入/警告，默认目标与激活标签排在摘要最前（`--tab` / `--tab-limit` 可调）。
+- **`atb extensions`**：列出已安装扩展（`--include-disabled` 含已停用）；`management` 只作为可选权限，在扩展设置页「高级权限」由用户点击授权。
+- **`atb measure --selector`**：返回 rect、viewport、computed style、可见性与 shadow 路径；`--styles` / `--with-text` 可选，支持 `host >>> inner`，不支持 `@e`（返回 `unsupported_selector`）。
+- **`atb userscript <file-or-url>`**：解析 `==UserScript==` 元数据并打开安装页（`--parse-only` 只解析）。
+- **`inject --userscript`**：注入最小 GM shim（`GM_getValue/GM_setValue/GM_deleteValue/GM_listValues/GM_registerMenuCommand/GM_log/GM_addStyle/GM_info/unsafeWindow`），并支持 `--cleanup-selector` / `--cleanup-file` 清理旧宿主。
+- **持久注入安全阀**：`--persist` 默认 2 小时过期（`--ttl` 可调，扩展设置页的 `persistTtlSec` 也参与默认值）；永久驻留必须 `--persist-forever --i-know-this-is-long-lived`；`--list` 返回 `expires_in_sec` / `warning` / 条目总数。
+- **`inject` 执行结果**：返回 `executed` / `returned` / `threw` / `duration_ms` / `cleanup`；脚本抛错时顶层 `ok:false` + `error_code:inject_script_threw`。
+- **`exec --file a.js --file b.js`**：按顺序拼接；`--file -` 读 stdin；`--max-chars` 作为 `--max-bytes` 的可见别名；`--no-preflight` / `ATB_JS_CHECK=off|warn|strict` 控制本地配平检查；文件错误带绝对路径与大小。
+- **截图等待**：`screenshot --settle-ms`、`--wait-selector`、`--network-idle`、`--require-cdp`；结果新增 `tab_visible`、`captured_tab`、`clip_box`、`degraded`、`warning` / `warnings`。
+- **`wait --dom-stable` / `--network-idle`**：DOM 静默窗口 / 在途 fetch+XHR 归零窗口；`wait --js` 超时返回最近 5 次求值 `last_values`。
+- **`tabs` 过滤与流式输出**：`--url-contains` / `--title-contains` / `--filter` / `--format json|jsonl|tsv`；大列表附 `suggest`。
+- **`console history` / `console tail`**：一次性取回加载期 console/error/unhandledrejection（`--settle-ms` / `--types` / `--clear`），或轮询跟随输出（`--duration` / `--interval` / `--types`）。
+- **`job tail <id>` / `job result <exec_id>`**：JSONL 进度快照（`elapsed_ms` / `last_heartbeat` / `stalled`，`--human` 输出人读行）；超时 exec 的迟到结果可直接取回。
+- **响应身份字段**：单目标页面命令顶层新增 `resolved_target`、`browser`、`profile`、`warnings`、`hint`；`status` 新增 `browser` / `browser_label` / `profile` / `browser_summary` 并向 stderr 打一行「→ 正在操作：…」。
+- **新错误码**：`focus_failed`、`permission_required`、`daemon_outdated`、`syntax_error`、`inject_script_threw`、`unsupported_selector`、`exec_result_not_found`、`cdp_required`、`invalid_encoding`、`script_file_too_large`，全部带 `hint`。
+- **新 `ATB_*` 调参**：`ATB_EXEC_RESULT_TTL_SEC`、`ATB_INJECT_PERSIST_DEFAULT_TTL_SEC`、`ATB_INJECT_PERSIST_MAX_TTL_SEC`、`ATB_BROWSER_BANNER`、`ATB_HIDDEN_TAB_WARNING`、`ATB_OPEN_SPECIAL_WAIT_SEC`、`ATB_SCREENSHOT_SETTLE_MS`、`ATB_SCREENSHOT_NETWORK_IDLE_MS`、`ATB_WAIT_DOM_STABLE_MS`、`ATB_CONSOLE_HISTORY_SETTLE_MS`、`ATB_JS_CHECK`、`ATB_TABS_LARGE_WARNING`、`ATB_JOB_STALL_SEC`、`ATB_SCRIPT_FILE_MAX_MB`。
+- **`open --wait-for none`**：跳过页面条件等待；`chrome://` / `chrome-extension://` / `about:` 等特殊页面默认用 3s 预算（`ATB_OPEN_SPECIAL_WAIT_SEC`），`chrome-extension://` 可打开本工具自己的页面。
 
-以下改动在 5.4.0 之前就已具备，本次界面重构原样保留。
+### Changed
 
-- **`challenge` 入口不可枚举**：`page_challenge.js` 整体包进 IIFE，入口 `window.__abcChallenge` 改用 `Object.defineProperty(..., {enumerable:false, configurable:true})` 挂载。页面侧 `Object.keys(window)` 看不到它，`stealth scrub` 也能真正 `delete` 掉；旧的顶层函数声明会留下不可删除、可枚举的全局，是稳定的自动化指纹。
-- **open shadow DOM 支持**：`find` / `snapshot` / `read` 递归收集 open shadow root，返回项带 `scope:"shadow"`、`host_selector`、`shadow_path`，选择器写成 `宿主 >>> 相对路径`；回包给出 `scope` / `frame_count` / `shadow_roots` / `shadow_skipped` / `shadow_closed_unreachable`。closed shadow root 明确标注不可达（不伪造结果）。
-- **断线重连兜底**：`onclose` 的清理步骤逐个 `try/catch`，`scheduleProbe()` 与 `scheduleFastReconnect()` 放进 `finally`，任一步抛错都不再导致「永久断连」。
-- **socket 换代守卫**：`reconnectWS` 先摘掉旧 socket 的 `onopen/onmessage/onclose` 再关闭；`onopen/onmessage` 首层加 `ws !== socket` 守卫，过期连接的迟到帧一律丢弃。
-- **命令幂等**：WS 命令按 `id` 记 60 秒终态账本（上限 256 条）。同 id 在跑时只回 `duplicate_inflight`，已完成则直接回放原 payload，超时重试不再重复执行副作用。
-- **拼接内存预算**：整页拼接在建画布前按 `宽 × 高 × dpr` 预估像素，超过 `captureMaxPixels`（默认 8000 万，可用 `ATB_CAPTURE_MAX_PIXELS` 调整）返回结构化 `capture_too_large`，不再把 MV3 Service Worker 撑到 OOM。
-- **剪贴板 TTL**：popup「复制 cookies」写入剪贴板后按 `clipboardTtlSec`（默认 30 秒）自动清空，清除前尽量 `readText()` 比对，`pagehide` 时再清一次。
-- **popup 默认掩码**：Cookie 值默认渲染为 `•••`，必须点「显示值」并二次确认才展示；打开 popup 不再自动拉取 Cookie。
-- **网络/console 缓冲上限**：`networkStart` / `consoleStart` 接受 `max_entries`（默认 5000，clamp 100–100000），超出丢最旧；`idempotent:true` 时重复 start 只更新配置并裁剪缓冲，不清空已捕获条目。
-- **exec 取消帧**：新增 `cmd:"cancel"` 处理，按 `execId` 释放 daemon 已超时/取消的那次 CDP attach；被 network/console/Fetch 复用的 attach 回 `cancelled:false, reason:"in_use"`，不打断正在用的采集。
-
-
-## [0.7.3] - 2026-11-05
-
-0.7.2 的补丁版本。命令与参数集合不变，CLI 仍为 `0.7.3`，扩展仍为 `5.3.0`
-（CLI ↔ daemon 协议 `5`、扩展消息协议 `4`）。只修复 0.7.2 发布后回归测试暴露的
-三处问题，已在 0.7.2 上安装的用户可以原地升级。
+- `exec` 迟到结果保留时长从 5 分钟延长到 60 分钟（`ATB_EXEC_RESULT_TTL_SEC`，60..86400 秒），超时提示直接给出 `atb job result <exec_id> --wait 60`。
+- 整页截图 clip 改用 `cssContentSize`（CSS px），修复 devicePixelRatio > 1 时按设备像素裁剪、画面横向重复的问题；`--max-height` 仍按设备像素配置。
+- `inject` 失败不再被包成顶层 `ok:true`；脚本抛错保留 `executed:true` 与 `threw`。
+- `tabs --full` / `--mine` 在 `serde(flatten)` 查询路径上的布尔解析修复（旧实现会 HTTP 400）。
+- 扩展设置页新增「调试注入」卡（`persistTtlSec`）与「高级权限」管理授权；popup/options 的 340/420/560 与 1024/1440 对齐统一。
 
 ### Fixed
 
-- **`file:` 相对写法在 Linux 上错误码不一致**：`file:demo.html` 在 Windows 报
-  `invalid_file_url`，在 Linux 因为 URL 解析器先把它规范化成绝对路径，变成
-  `local_resource_not_found`。现在在解析前按原始输入判断，两端统一为
-  `invalid_file_url`，并保留 `file:/abs/path` 与 `file:C:/dir/a.html` 的合法写法。
-- **挑战等待循环末尾的空派发**：剩余预算不足 50ms 时仍会向页面派发一片 wait，
-  派发守卫直接返回「预算在派发前已用尽」，把上一片的有效载荷覆盖成一条无信息的
-  错误。现在余量不足一次往返时直接收尾，最后一轮的 `challenge` 字段保留真实结论。
-- **CI 的 `npm ci --dry-run` 必然失败**：dry-run 会执行 `postinstall`，而
-  postinstall 的职责是确认原生二进制存在；源码检出时平台子包尚未发布，
-  于是每次 CI 都在这一步假红。该步骤已移除，lock 一致性由 `check-lock` 覆盖。
+- `--tab @1,@3` / `@1-@3` 逐 token 解析（第二个及之后的 `@` 不再报「不是有效序号」）。
+- 浏览器返回的嵌套脚本错误（`{"error":{"message":"SyntaxError..."}}`）在出口剥成可读文本，并映射 `invalid_js`。
+- `measure` 成功结果不再套一层 `js_return`，多目标回包解包修复。
 
 ## [0.7.2] - 2026-11-04
 
-CLI 为 `0.7.2`，扩展为 `5.3.0`（消息协议仍为 `4`）。本节汇总 0.7.1 之后已合并的 CLI/daemon 改动；向后兼容，不删除、不改名已有字段。
+该版本的 CLI 为 `0.7.2`；扩展为 `5.4.2`（消息协议仍为 `4`）。本节汇总 0.7.1 之后已合并的 CLI/daemon 改动与 5.4.x 扩展改动；向后兼容，不删除、不改名已有字段。
 
 ### Added
 
@@ -211,9 +181,9 @@ CLI 为 `0.7.2`，扩展为 `5.3.0`（消息协议仍为 `4`）。本节汇总 0
   snapshot / action / wait 注入 ISOLATED world，对页面完全不可见。0.6.0 条目「不再把
   `window.__abcRead` 之类的全局写进页面」同此口径：不写**可枚举**全局。
 
-### Added / Fixed（2026-11-04 收尾）
+### Added / Fixed（v11 收尾，2026-11-04）
 
-早期列为「边界与限制 / 未完成」的 11 项全部落地：
+上一轮报告里列为「边界与限制 / 未完成」的 11 项全部落地：
 
 - **受限页面不再等于不能截图**：新增扩展命令 `captureFullPage`（`chrome.scripting.executeScript`
   逐屏滚动 + `chrome.tabs.captureVisibleTab` + `OffscreenCanvas` 拼接，**全程不 attach 调试器**）。
@@ -243,15 +213,15 @@ CLI 为 `0.7.2`，扩展为 `5.3.0`（消息协议仍为 `4`）。本节汇总 0
 - **端到端受控页面**：`tests/e2e/pages/`（basic / spa / form / iframe-blocked / download）+
   `scripts/e2e.mjs` 六个场景 29 条断言，跑真实 daemon + 扩展，不依赖外网。
 
-### Fixed（2026-11-04 分区修复）
+### Fixed（v10 审阅，2026-11-04）
 
-本章节汇总一轮分区排查的修复。除下列条目外，还修掉了冒烟中实测到的
+第十轮分区审阅（P0 三条 + P1/P2 若干）全部落地。除下列条目外，本轮还修掉了冒烟中实测到的
 「文档/注释说已修、实际没生效」问题，均带复现路径：
 
-- **幂等（阻断级）**：`x-atb-idempotency-key` 现在绑定「agent + method + path + query + body 指纹」。
+- **幂等（P0）**：`x-atb-idempotency-key` 现在绑定「agent + method + path + query + body 指纹」。
   同 key 换 body 返回 **409 `idempotency_key_reused`**；同 key 并发只执行一次（in-flight 占位，
   其余请求等待结果回放，超时 504 `idempotency_in_flight_timeout`）；dry-run 与空 body 不入缓存。
-- **脚本重复执行（阻断级）**：`exec` 的「SyntaxError 后换 AsyncFunction 重跑」改为**先编译再决定通道**；
+- **脚本重复执行（P0）**：`exec` 的「SyntaxError 后换 AsyncFunction 重跑」改为**先编译再决定通道**；
   扩展侧用前置探针区分「编译期语法错误」与「用户自己 throw SyntaxError」，后者不再二次执行
   （副作用翻倍）。实测 `window.__n++` 在抛错场景只加 1。
 - **restart 必然失败**：daemon 每次启动都会轮换 token 文件，而 CLI 进程内缓存了旧 token，
@@ -292,20 +262,56 @@ CLI 为 `0.7.2`，扩展为 `5.3.0`（消息协议仍为 `4`）。本节汇总 0
 - **`@0` / `@0-MAX`**：序号 0 明确拒绝（退出 2），区间跨度用受检算术，不再溢出 panic。
 - **进程身份核对**：`restart --force` / `doctor --fix` 强杀前逐个 PID 核对可执行路径与命令行，不符则跳过并给 `skipped_reason`。
 
-### Fixed（2026-11-04 收尾）
+### Fixed（v8b 审阅收尾，2026-11-04）
 
-本批共处理 96 条问题（基线 26 条 + 新发现 67 条 + 跨分区更正 3 条），逐条核验后全部落地，其中 5 条高优先级：
+第 8 轮分区审阅共 96 条意见（基线 26 条 + 新发现 67 条 + 跨分区更正 3 条），本轮逐条核验后全部落地，其中 5 条 P1：
 
-- **挑战链路（高优先级）**：`auto_wait_challenge` 的识别重试循环改为受 `--challenge-timeout` 总预算约束（扩展挂死时不再空耗约 99s）；`challenge_auto_solve` 的轮询补上 `challenge_status_usable` 守卫，空载荷不再被报成 `solved:true`。同时：`role=textbox` 写入后读回校验、`reload` 成功才置 `reloaded`、`cdp_call` 缺 `ok` 且载荷非对象时报错、`challenge click --at` 尊重 `--timeout`、切标签失败写入 `diag`、裸 objectId 点击合并为单次往返；双组件场景按面积轮转前 3 个，不再只点第一个。
-- **下载（高优先级）**：`download && download-wait` 不再必然假超时 —— 认领在跑条目后按 id 跟踪到终态，另加「10s 内开始的终态条目」窗口（扩展新增 `startTimeMs`/`endTimeMs`），历史旧记录仍不会被当成本次产物。
-- **全局 flag（高优先级）**：`--dry-run` 对 `challenge` / `stealth` 真正生效（零 HTTP、只输出计划），对 `net fetch/hook/mock/unroute/reset`、`network`/`console` 的 start/stop、`download`、`broadcast`、`profile-label`、`launch` 明确拒绝（`unsupported_flag`，退出码 2）；`--async` 在 12 条不支持的命令上不再静默同步执行。
-- **扩展持久化拦截（高优先级）**：`ws-close` / `keepalive-lost` 不再逐个删除持久化快照条目；重连与冷启动会对快照里的 tab **重新 attach** 再 `Fetch.enable`，DevTools 占用时保留条目下次重试（此前「保留快照」没有真正的恢复路径）。
+- **挑战链路（P1）**：`auto_wait_challenge` 的识别重试循环改为受 `--challenge-timeout` 总预算约束（扩展挂死时不再空耗约 99s）；`challenge_auto_solve` 的轮询补上 `challenge_status_usable` 守卫，空载荷不再被报成 `solved:true`。同时：`role=textbox` 写入后读回校验、`reload` 成功才置 `reloaded`、`cdp_call` 缺 `ok` 且载荷非对象时报错、`challenge click --at` 尊重 `--timeout`、切标签失败写入 `diag`、裸 objectId 点击合并为单次往返；双组件场景按面积轮转前 3 个，不再只点第一个。
+- **下载（P1）**：`download && download-wait` 不再必然假超时 —— 认领在跑条目后按 id 跟踪到终态，另加「10s 内开始的终态条目」窗口（扩展新增 `startTimeMs`/`endTimeMs`），历史旧记录仍不会被当成本次产物。
+- **全局 flag（P1）**：`--dry-run` 对 `challenge` / `stealth` 真正生效（零 HTTP、只输出计划），对 `net fetch/hook/mock/unroute/reset`、`network`/`console` 的 start/stop、`download`、`broadcast`、`profile-label`、`launch` 明确拒绝（`unsupported_flag`，退出码 2）；`--async` 在 12 条不支持的命令上不再静默同步执行。
+- **扩展持久化拦截（P1）**：`ws-close` / `keepalive-lost` 不再逐个删除持久化快照条目；重连与冷启动会对快照里的 tab **重新 attach** 再 `Fetch.enable`，DevTools 占用时保留条目下次重试（此前「保留快照」没有真正的恢复路径）。
 - **服务端生命周期**：撤销断开的 Close 帧带超时；发送等待期间仍每 500ms 检查撤销；在途请求改为「每条请求进入时刷新起点」，`MAX_INFLIGHT_STALL` 提到 3900s（单条 3600s 长请求不再被误杀）；`open` 的 refresh 失败写明 `refresh_error`/`refresh_error_code`；并发许可获取失败不再无许可继续；batch 的 `JoinError` 带原因；关机清理写入的 `daemon_shutdown` 终态不再被完成回写覆盖。
 - **CLI 契约**：`--challenge-timeout` / `--confirm-ms` / `download-wait --timeout,interval` 全部做有限值校验；`net --body`、`broadcast --args` 的非法 JSON 统一 `invalid_json`（退出码 2）；重复 `--header` 报错；`exec` 同时给脚本与 `--file` 报错；`run` 的 `stop_on_error` 冲突报错并回显生效值；`run`/`batch` 的 HTTP 超时按步骤预算求和（上限 24h，不再被 1h 截断）；`close --tab current/window:` 先解析再关；`print_logs` 走 EPIPE 安全输出；`status` 的 `/health` 探测放宽到 3s 并区分 `health_timeout` 与 token 失配。
 - **根级健壮性**：HTML 优化入口加 8MB 上限并迭代拆链（超深嵌套不再栈溢出）；`launch` 强杀前逐个 PID 复核身份、等待期进程枚举带 5s 超时；`config` 回滚失败上抛、`.bak` 与主文件同样收紧 ACL；preflight 数值字段补齐并下沉到 `steps[*]`；`ExtTab.id` 非字符串/整数时丢弃该条；panic 输出结构化 JSON 并以退出码 1 结束。
 - **快照与网络**：`snapshot` 输出 `ref_scheme`（`operable-only` / `all-named`），JS 侧角色集与 CDP 对齐到 18 个；JS 快照的可操作元素判定前置，深分页不再对前缀元素做布局读；`net --max-log` 两处 clamp；`net log --clear` 失败透出 `cdp_clear_error`。
 - **扩展并发与竞态**：持久注入去重串行化；`connectWS` 单飞（不再建两条 WebSocket）；建连即排 keepalive（CONNECTING 卡死可被 15s 超时清掉）；断线期间不再入队 `result`/`error`/`ack`；base64 响应体按 4 字节对齐截断；`batch` 的 `$N` 引用改为结构化精确匹配；标签上报按 URL 过滤 Streamlit 内部端点，不再误伤同标题网页。
 - **新增可选参数（此前的不可达项）**：`snapshot --no-skip-generic`、`read --inner-text-limit`、`challenge --confirm-ms`、`net fetch --credentials / --no-parse-json`。
+
+### 扩展 5.4.2（2026-11-05）
+
+扩展文件版本 `5.4.2`，消息协议保持 `4`，可与 0.7.x 的 daemon 配套；旧 daemon 不认识的新帧只会被忽略，不会让命令失败。
+
+- **popup 界面重做（UI-01）**：全站 `12px monospace` 换成 13px 系统字体（中文此前被压成一团），分区改为「状态 / 数据 / 设置」，头部与分区条固定、只有内容区滚动；连接状态改成状态点 + 药丸，Cookie 改成列表行（名称 / 标记 / 值），值默认打码。`popupWidthMode` 三档（340 / 420 / 560）保留。
+- **新增管理页面（UI-02）**：`options.html`，manifest 声明 `options_ui.open_in_tab`。七个分区：概览、连接（端口 / token / 信任档位）、身份（Profile Label 与只读标识）、Cookies（筛选 / 二次确认显示 / 复制 TTL）、外观（主题 / 弹窗宽度 / 间距 / 角标）、诊断（心跳、最近错误、自检）、关于（版本 / 权限 / 数据边界）。
+- **主题与间距可选（UI-03）**：新增 `themeMode`（auto / light / dark）与 `uiDensity`（standard / compact），存在 `storage.local`，popup 与管理页面通过 `storage.onChanged` 实时同步；深色变量只有一套（`ui/tokens.css` 的 `[data-resolved="dark"]`），不再写媒体查询副本。
+- **图标重绘（UI-04）**：渐变方底 + 浏览器窗口 + 代理光标，16 / 32 / 48 / 128 四套（`icons/atb-*.png`），替换旧的拟物 `bot-*.png`。
+- **页面角标重绘（UI-05）**：深色半透明胶囊、品牌色状态点，文案改为「ATB 已连接」；closed Shadow DOM、默认关闭、10s 无命令隐藏、30s 轮询等行为不变。
+- **新增 `cmd:"reconnect"`（UI-06）**：popup 与管理页面的「重新连接」直接复用 `reconnectWS()`，不引入第二套重连路径；调用方轮询 `status` 判断结果，避免拿到「刚置空 socket」的误导性 `wsConnected:false`。
+- **管理页面 Cookie 目标（UI-07）**：管理页面自身是 `chrome-extension://` 标签页，不能用「当前活动标签页」取 Cookie；改为在本窗口里挑最近访问的 http(s)/file 标签页，并在标题栏标出站点。
+- **popup 页面模式（UI-08）**：`popup.html?page=1` 时切 780px 居中列 + 整页滚动（管理页的「打开弹窗页面预览」带这个参数）；工具栏弹窗仍按 340/420/560 三档宽度（默认 420）。早期实现用 `chrome.tabs.getCurrent` 猜上下文，该 API 在部分场景返回 tab，会把工具栏弹窗误判成页面、宽度反而被压窄，现已改为显式参数。
+- **弹窗宽度固定为像素（UI-09）**：`body` 原来写 `min(420px, 100vw)`，在扩展弹窗里 `100vw` 会按内容宽度解析，`min()` 把宽度收缩回窄条；改为固定像素宽度（默认 `width: 420px`）并在 `<html>` 上同步 `min-width` 兜底，紧凑 340 / 标准 420 / 宽松 560 三档。
+- **浏览器型号与版本（UI-10）**：popup「环境」、管理页「概览 / 关于」显示当前浏览器（Chrome / Edge / Chromium / Brave / Opera / Firefox）与完整版本（`navigator.userAgentData.getHighEntropyValues(['fullVersionList'])`，不可用时回退 UA 主版本），并展示平台与完整 User-Agent；复制诊断信息里带 `browser` 字段。
+- **浏览器标签带型号与版本（UI-11）**：扩展握手时用 UA-CH `fullVersionList` 解析品牌与完整版本，`browser_label` 从「Chrome · Windows · #cac3」变成「Chrome 156.0.8078.79 · Windows · #cac3」；daemon 的 `status.connection.profiles[]` 现在也回传 `browser_label`，`tabs` / `browsers` 同步生效。重建 daemon 后 `bundled_version` 一并更新为 5.4.2。
+- **管理页面收成居中面板（UI-12）**：宽屏（1920 / 2560）下侧栏贴最左、正文在 1100px 处"浮"着，整页显得空而散；`.shell` 改为 `max-width: 1180px` 居中、正文列 860px，外层用 `--bg-page` 区分，窄屏（≤860px）仍铺满。
+- **浏览器标识可重置（UI-15）**：`browserId` / `profileId` 首次启动生成后落 `storage.local`，**跨重载刻意保持不变**（session_key 是 `browser_id:profile_id:tab`，一换全部失联）。管理页「身份」新增「重置」（两次点击确认），只在整份浏览器 profile 被克隆到另一台机器、两个实例撞同一个 id 时才需要；重置后扩展自行重载并生成新 UUID。
+- **管理页显示磁盘构建（UI-16）**：关于页新增「磁盘构建」行，读 `.atb-build.json` 的 `builtAt` + 版本 + digest 前 8 位，用来区分「磁盘已部署新版」与「浏览器还在跑旧版」。
+- **扩展自检改用整包指纹（UI-14）**：`deploy-extension.mjs` 部署完写 `.atb-build.json`（manifest + 全部 js/html/css 的 `rel:sha256` 排序哈希），扩展每分钟比对 digest 并在空闲时 `chrome.runtime.reload()`；此前只哈希 `background.js`，改 popup/options/css/manifest 永远不重载，表现为"改了没生效"。没有指纹文件的老目录自动退回旧逻辑。
+- **弹窗宽度只认固定像素（UI-13）**：三档 340 / 420 / 560（默认 420）全部写死，`<html>` 同步 `min-width`；`min(…, 100vw)` 在弹窗里会被内容宽度反压，是"改成 680 却显示 420"的根因。
+
+#### 沿用 5.4.0 之前的能力
+
+以下改动在 5.4.0 之前就已具备，本次界面重构原样保留。
+
+- **`challenge` 入口不可枚举（PG-01）**：`page_challenge.js` 整体包进 IIFE，入口 `window.__abcChallenge` 改用 `Object.defineProperty(..., {enumerable:false, configurable:true})` 挂载。页面侧 `Object.keys(window)` 看不到它，`stealth scrub` 也能真正 `delete` 掉；旧的顶层函数声明会留下不可删除、可枚举的全局，是稳定的自动化指纹。
+- **open shadow DOM 支持（PG-02）**：`find` / `snapshot` / `read` 递归收集 open shadow root，返回项带 `scope:"shadow"`、`host_selector`、`shadow_path`，选择器写成 `宿主 >>> 相对路径`；回包给出 `scope` / `frame_count` / `shadow_roots` / `shadow_skipped` / `shadow_closed_unreachable`。closed shadow root 明确标注不可达（不伪造结果）。
+- **断线重连兜底（BG-01）**：`onclose` 的清理步骤逐个 `try/catch`，`scheduleProbe()` 与 `scheduleFastReconnect()` 放进 `finally`，任一步抛错都不再导致「永久断连」。
+- **socket 换代守卫（BG-03）**：`reconnectWS` 先摘掉旧 socket 的 `onopen/onmessage/onclose` 再关闭；`onopen/onmessage` 首层加 `ws !== socket` 守卫，过期连接的迟到帧一律丢弃。
+- **命令幂等（BG-08）**：WS 命令按 `id` 记 60 秒终态账本（上限 256 条）。同 id 在跑时只回 `duplicate_inflight`，已完成则直接回放原 payload，超时重试不再重复执行副作用。
+- **拼接内存预算（BG-05）**：整页拼接在建画布前按 `宽 × 高 × dpr` 预估像素，超过 `captureMaxPixels`（默认 8000 万，可用 `ATB_CAPTURE_MAX_PIXELS` 调整）返回结构化 `capture_too_large`，不再把 MV3 Service Worker 撑到 OOM。
+- **剪贴板 TTL（SEC-10）**：popup「复制 cookies」写入剪贴板后按 `clipboardTtlSec`（默认 30 秒）自动清空，清除前尽量 `readText()` 比对，`pagehide` 时再清一次。
+- **popup 默认掩码（SEC-11）**：Cookie 值默认渲染为 `•••`，必须点「显示值」并二次确认才展示；打开 popup 不再自动拉取 Cookie。
+- **网络/console 缓冲上限（NET-14）**：`networkStart` / `consoleStart` 接受 `max_entries`（默认 5000，clamp 100–100000），超出丢最旧；`idempotent:true` 时重复 start 只更新配置并裁剪缓冲，不清空已捕获条目。
+- **exec 取消帧（ACT-09）**：新增 `cmd:"cancel"` 处理，按 `execId` 释放 daemon 已超时/取消的那次 CDP attach；被 network/console/Fetch 复用的 attach 回 `cancelled:false, reason:"in_use"`，不打断正在用的采集。
 
 ## [0.7.1] - 2026-11-03
 
@@ -319,7 +325,7 @@ CLI 为 `0.7.2`，扩展为 `5.3.0`（消息协议仍为 `4`）。本节汇总 0
 
 ### Changed
 
-- **全面更名 `agent-browser-cli` → `atb`**：CLI/daemon、Cargo 包名、npm 包名（`@g1728578755/atb`）、帮助文本与文档统一。`AGENT_BROWSER_CLI_*` 环境变量作为兼容别名保留。
+- **全面更名 `agent-browser-cli` → `atb`**：CLI/daemon、Cargo 包名、npm 包名（`@sleepinsummer/atb`）、帮助文本与文档统一。`AGENT_BROWSER_CLI_*` 环境变量作为兼容别名保留。
 - **挑战页判定后切前台**：不再只在非 `--background` 时切；判定为拦截后统一让标签页可见，避免后台标签被浏览器节流。
 - **不再自动 reload 挑战页**：reload 会把走到一半的验证打回原点；0.6.0 引入的「到达超时 60% 自动 reload」在 0.7.0 被移除，需要时用 `challenge wait --reload-after` 显式触发。
 - **纯 interstitial 不再走 CDP 求解器**：CF managed challenge 没有可点控件，旧实现每轮空跑 CDP。
@@ -411,13 +417,10 @@ CLI 为 `0.7.2`，扩展为 `5.3.0`（消息协议仍为 `4`）。本节汇总 0
 
 0.3.x 的最后一个版本。该版本及更早的逐条记录见 [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md)。
 
-[Unreleased]: https://github.com/1728578755/atb-cli/compare/v0.8.0...HEAD
-[0.8.0]: https://github.com/1728578755/atb-cli/compare/v0.7.4...v0.8.0
-[0.7.4]: https://github.com/1728578755/atb-cli/compare/v0.7.3...v0.7.4
-[0.7.3]: https://github.com/1728578755/atb-cli/compare/v0.7.2...v0.7.3
-[0.7.2]: https://github.com/1728578755/atb-cli/compare/v0.7.1...v0.7.2
-[0.7.1]: https://github.com/1728578755/atb-cli/compare/v0.7.0...v0.7.1
-[0.7.0]: https://github.com/1728578755/atb-cli/compare/v0.6.0...v0.7.0
-[0.6.0]: https://github.com/1728578755/atb-cli/compare/v0.5.0...v0.6.0
-[0.5.0]: https://github.com/1728578755/atb-cli/compare/v0.4.0...v0.5.0
-[0.4.0]: https://github.com/1728578755/atb-cli/compare/v0.3.7...v0.4.0
+[Unreleased]: https://github.com/sleepinginsummer/atb/compare/v0.8.1...HEAD
+[0.7.2]: https://github.com/sleepinginsummer/atb/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/sleepinginsummer/atb/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/sleepinginsummer/atb/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/sleepinginsummer/atb/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/sleepinginsummer/atb/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/sleepinginsummer/atb/compare/v0.3.7...v0.4.0

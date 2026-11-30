@@ -17,9 +17,9 @@ use super::*;
 /// **入站线协议是 snake_case**（`parse_json` / `debug_pass` / `max_chars` …）：
 /// daemon 的 HTTP 请求体由本 crate 的 CLI 构造，字段名与这里一致。下发给页面脚本
 /// / 扩展时才转成 camelCase（`parseJson` / `debugPass` / `maxChars`），两套命名
-/// 不要混用。
+/// 不要混用（NET-02）。
 ///
-/// `deny_unknown_fields`：字段名写错（例如把 `parse_json` 写成 `parseJson`
+/// `deny_unknown_fields`（NET-01）：字段名写错（例如把 `parse_json` 写成 `parseJson`
 /// 之外的第三种拼法）以前会被静默忽略，命令看起来成功但参数没生效。这里只对
 /// **内部请求 DTO** 收紧；易混字段另外挂了 camelCase alias，所以两种写法都收。
 #[derive(Debug, Deserialize, Default)]
@@ -37,7 +37,7 @@ pub(crate) struct NetRequest {
     #[serde(default, alias = "responseType")]
     pub(crate) response_type: Option<String>,
     /// fetch 的凭据模式：include（默认）/ omit / same-origin。
-    /// 页面脚本早就读 `opts.credentials`，但 CLI 侧一直没有下发通道。
+    /// 页面脚本早就读 `opts.credentials`，但 CLI 侧一直没有下发通道（X-15）。
     #[serde(default)]
     pub(crate) credentials: Option<String>,
     /// fetch 是否把 JSON 响应体解析成对象（页面默认 true）。
@@ -77,14 +77,14 @@ pub(crate) struct NetRequest {
     pub(crate) timeout: Option<f64>,
 }
 
-/// 等该 profile 落盘锁的上限。
+/// 等该 profile 落盘锁的上限（P2-23 / NET-15）。
 ///
 /// 锁在整个读-改-写期间被持有，持锁内的每个网络等待都有自己的 timeout；
 /// 这里再给"等锁"本身一个上限，避免一条卡死的 net 命令把**同一 profile** 的
 /// 后续 net 命令无限堵住。锁按 profile 分配，其它 profile 不受影响。
 pub(crate) const NET_RMW_LOCK_WAIT: Duration = Duration::from_secs(150);
 
-/// `net reset` 的成功判据：三个维度都必须成立。
+/// `net reset` 的成功判据（v11 P1-10）：三个维度都必须成立。
 ///
 /// 旧实现只看页面 reset 与 CDP stop，持久注入（hook）删除失败时照样报 `ok:true`，
 /// 旧 mock 会在下次导航时「复活」。这里把判据收成一个纯函数，便于直接断言。
@@ -92,7 +92,7 @@ pub(crate) fn reset_outcome_ok(page_ok: bool, cdp_stopped: bool, hook_removed: &
     page_ok && cdp_stopped && hook_removed.get("ok").and_then(Value::as_bool) == Some(true)
 }
 
-// 页面持久注入重放时的裁剪信息。
+/// 页面持久注入重放时的裁剪信息（P1-7 的观测缺口）。
 ///
 /// 页面侧 `page_net.js` 的重放只接受前 `MAX_ROUTES`（64）条，并回报
 /// `routes_dropped`；daemon 侧以前完全不读它，于是 env 把 `ATB_NET_RULE_MAX_RULES`
@@ -152,7 +152,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
             return Err(anyhow!("net: 未知 engine {engine}（可选 page / cdp）"));
         }
         // cdp 引擎只实现 route / mock / unroute；其它 action 实际走页面注入。
-        // 以前放行后仍回报 engine:"cdp"，语义与结果都对不上。
+        // 以前放行后仍回报 engine:"cdp"，语义与结果都对不上（B-07）。
         if engine == "cdp" && !matches!(action.as_str(), "route" | "mock" | "unroute") {
             return Err(anyhow!(
                 "net {action}: --engine cdp 只支持 route / mock / unroute（该 action 只支持页面引擎，请去掉 --engine cdp）"
@@ -173,7 +173,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
     }
     if let Some(headers) = req.headers.clone().filter(|value| !value.is_null()) {
         let object = if let Some(text) = headers.as_str() {
-            // 解析失败不能再静默变 `{}`：请求会少一堆头，用户却看到成功。
+            // 解析失败不能再静默变 `{}`：请求会少一堆头，用户却看到成功（B-06）。
             serde_json::from_str::<Value>(text).map_err(|err| {
                 let preview: String = text.chars().take(120).collect();
                 anyhow!("net: --headers 不是合法的 JSON（{preview}）：{err}")
@@ -186,7 +186,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
     if let Some(body) = req.body.clone().filter(|value| !value.is_null()) {
         opts["body"] = body;
     }
-    // fetch 的两个页面侧开关：页面脚本读的是 `credentials` / `parseJson`，
+    // fetch 的两个页面侧开关（X-15）：页面脚本读的是 `credentials` / `parseJson`，
     // 不传时不覆盖页面默认值（include / true）。
     if action == "fetch" {
         if let Some(credentials) = req.credentials.as_deref() {
@@ -233,7 +233,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
     if let Some(rule) = req.rule.clone().filter(|value| !value.is_null()) {
         let rule = if let Some(text) = rule.as_str() {
             // 解析失败必须直接报错：以前写入 Value::Null，键存在但值为空，
-            // 既绕过了下面的必填校验，又把错误推迟到 cdp 引擎。
+            // 既绕过了下面的必填校验，又把错误推迟到 cdp 引擎（B-06）。
             serde_json::from_str::<Value>(text).map_err(|err| {
                 let preview: String = text.chars().take(120).collect();
                 anyhow!("net: --rule 不是合法的 JSON（{preview}）：{err}")
@@ -241,7 +241,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
         } else {
             rule
         };
-        // 规则在进入任何引擎之前统一校验：body 大小/类型、规则条数。
+        // 规则在进入任何引擎之前统一校验（NET-11）：body 大小/类型、规则条数。
         validate_net_rule(&action, &rule)?;
         opts["rule"] = rule;
     }
@@ -275,11 +275,11 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
     let profile_key = net_profile_key(state, &session_key).await?;
     let timeout = secs(req.timeout.unwrap_or(30.0).clamp(1.0, 120.0));
 
-    // 会修改共享配置的 action 必须把「读 → 下发 → 写」放进同一把锁：
+    // 会修改共享配置的 action 必须把「读 → 下发 → 写」放进同一把锁（P2-23）：
     // 旧实现读完之后夹着一次页面往返（await）才写回，两个并发 `net route` 后写
     // 覆盖先写；`net reset` 与 `route` 交错时，route 还会把已删除的 profile 写回来。
     //
-    // 锁粒度是 **per-profile**：全局单锁会让 A profile 的慢命令把
+    // 锁粒度是 **per-profile**（NET-15）：全局单锁会让 A profile 的慢命令把
     // B profile 的 net 命令一起堵在 `NET_RMW_LOCK_WAIT` 上，叠加后调用方预算先耗尽。
     //
     // 持锁期间的所有网络等待都有自己的 timeout（`extension_control` / `net_page_call`），
@@ -324,12 +324,12 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
         // 同理第 4 个实参必须是 cdp 规则数组，整份 config 会被当成 CDP 规则解析。
         let cdp_rules = config.get("cdpRules").cloned().unwrap_or_else(|| json!([]));
         let cdp_enabled = config.get("cdpEnabled").and_then(Value::as_bool) == Some(true);
-        // 扩展重启过：浏览器侧 Fetch 已失效，光发 `rules` 不会重新 enable，
+        // 扩展重启过（P1-11）：浏览器侧 Fetch 已失效，光发 `rules` 不会重新 enable，
         // 必须用 `start` 整体重建。重建会清掉扩展侧日志/统计，所以只在真重启后做一次。
         let rebuild = config.get("cdpRebuildRequired").and_then(Value::as_bool) == Some(true);
         if cdp_enabled || rebuild {
             // 下发失败不能静默：旧实现 `if let Ok(value)` 吞错，`applied` 保持 null，
-            // 调用方分不清「没有规则要下发」和「扩展根本没收到」。
+            // 调用方分不清「没有规则要下发」和「扩展根本没收到」（B-11）。
             applied = match net_cdp_broadcast(
                 state,
                 &profile_key,
@@ -362,7 +362,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
             }
         }
         let routes = config.get("routes").cloned().unwrap_or_else(|| json!([]));
-        // match pattern 是 host 级（Chrome 语法里 host 段不接受端口），
+        // NET-12：match pattern 是 host 级（Chrome 语法里 host 段不接受端口），
         // 调用方需要知道「这个 pattern 会覆盖同一 host 的其它端口」。
         // 只读回显，不改配置；要按端口隔离请用 `--match` 或 `--engine cdp`。
         let page_pattern = current_site_match_pattern(state, &session_key)
@@ -400,7 +400,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
                 .get("cdpRules")
                 .and_then(Value::as_array)
                 .is_some_and(|rules| !rules.is_empty());
-        // 顺序必须是「先停 CDP，再删配置」。旧实现先 `remove_net_config`，
+        // 顺序必须是「先停 CDP，再删配置」（P2-21）。旧实现先 `remove_net_config`，
         // 再 `let _ = stop` 吞掉错误，还无条件回报 `cdp_stopped: had_cdp`：一旦
         // 全 tab 停止失败，配置已经没了，`net routes` 看到 cdpEnabled:false、
         // `unroute --engine cdp` 也不再下发 —— 那些标签的拦截从此没有任何命令能停掉。
@@ -429,7 +429,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
             // reset 要连持久化条目一起删，否则 daemon 重启后旧规则会「复活」。
             remove_net_config_locked(state, &profile_key).await;
         }
-        // 页面侧 reset 也按 profile 下发到每个标签：配置是 profile 级的，
+        // 页面侧 reset 也按 profile 下发到每个标签（P2-22）：配置是 profile 级的，
         // 只 reset 当前标签会出现「B 报成功、A 仍在 mock」。
         let (mut payload, page_failures) = match net_page_broadcast(
             state,
@@ -453,7 +453,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
                 )
             }
         };
-        // 持久注入不论 `persist` 现在是真是假都要尝试移除：
+        // 持久注入不论 `persist` 现在是真是假都要尝试移除（P2-24）：
         // `net hook --persist` 拿不到站点时只把 persist 置 false 而不注册，
         // 旧注入却还留在扩展存储里，每次匹配页面都重装旧 mock。
         let hook_removed = match remove_net_hook(state, &session_key, &profile_key).await {
@@ -469,7 +469,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
         // 明确报错才让命令失败；未确认的单列出来，提示「下次导航自然失效」。
         let (page_failed, page_unconfirmed) = split_reset_failures(&page_failures);
         let page_ok = page_failed.is_empty();
-        // 持久注入删除失败必须算失败：旧实现只把「页面 reset + CDP stop」
+        // 持久注入删除失败必须算失败（v11 P1-10）：旧实现只把「页面 reset + CDP stop」
         // 计入 reset_ok，hook 删不掉时照样报 ok:true —— 扩展存储里的旧注入还在，
         // 下次导航会把已经 reset 掉的 mock 重新装回来（「reset 成功但规则还生效」）。
         let hook_ok = hook_removed.get("ok").and_then(Value::as_bool) == Some(true);
@@ -567,7 +567,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
         // CDP 侧的 pass 计数由扩展的 per-tab 开关控制，必须在查 status 之前
         // 同步过去，否则 `net log --debug-pass` 打开后仍然一条 pass 都看不到。
         //
-        // 每次都要下发**最终值**：旧实现只在 `--debug-pass` 为 true 时
+        // 每次都要下发**最终值**（NET-04）：旧实现只在 `--debug-pass` 为 true 时
         // 同步，于是开关只能开不能关，pass 日志越积越多、也无法复位。
         let debug_pass = req.debug_pass.unwrap_or(false);
         if log_source != "page" && config.get("cdpEnabled").and_then(Value::as_bool) == Some(true) {
@@ -576,14 +576,14 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
             );
         }
     }
-    // 页面引擎与 CDP 引擎共用同一套条数上限（每 profile 默认 64 条）。
+    // P1-7：页面引擎与 CDP 引擎共用同一套条数上限（每 profile 默认 64 条）。
     // CDP 分支已在上面 return，这里只覆盖页面引擎；同 match+method 是原位替换，
     // 不占新名额，所以只对「新增」报 too_many_rules。
     if matches!(action.as_str(), "route" | "mock") {
         ensure_page_rule_capacity(&config, &action, opts.get("rule"))?;
     }
 
-    // 修改页面级规则的动作要下发到该 profile 的**每个**标签：配置按
+    // 修改页面级规则的动作要下发到该 profile 的**每个**标签（P2-22）：配置按
     // `profile_key` 存，但规则实际生效在页面里。旧实现只发当前标签，
     // `net unroute X` 在 B 标签返回 `removed:1, ok:true`，A 标签却仍在 mock X。
     let (page_payload, page_failures) = if action == "log" && log_source == "cdp" {
@@ -625,10 +625,10 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
     };
 
     // 持久化：记录配置，并把「页面脚本 + 当前规则」注册成 document_start 注入。
-    // matches 为空时不注册（fail-closed），并把原因带回给调用方。
+    // matches 为空时不注册（fail-closed），并把原因带回给调用方（B-10）。
     let mut persist_warning: Option<String> = None;
     // 与 persist_warning 分开存：注册持久注入的 warning 会覆盖前者，
-    // 但「端口未保留」这条与注册成败无关，必须两段都能看到。
+    // 但「端口未保留」这条与注册成败无关，必须两段都能看到（NET-12）。
     let mut match_warning: Option<String> = None;
     if action == "hook" && req.persist {
         // matches 收窄：显式 --match 就按它来；否则默认只覆盖当前页面所属站点，
@@ -653,7 +653,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
                 if !merged.contains(&pattern) {
                     merged.push(pattern);
                 }
-                // 端口无法写进 match pattern：如实告警，别让调用方以为
+                // 端口无法写进 match pattern（NET-12）：如实告警，别让调用方以为
                 // `--persist` 只影响了当前端口。
                 if let Some(warning) = port_warning {
                     match_warning = Some(warning);
@@ -676,7 +676,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
         config["matches"] = json!(matches);
         // 只有显式给了才覆盖。第二次 `net hook --persist` 通常只想刷新 matches，
         // 旧实现用 `unwrap_or(false)` / `unwrap_or(200)` 把已存的开关静默压回默认值，
-        // 用户看到的是「body 抓不到了 / 日志只剩 200 条」却找不到改过什么。
+        // 用户看到的是「body 抓不到了 / 日志只剩 200 条」却找不到改过什么（B-17）。
         match req.capture_bodies {
             Some(capture) => config["captureBodies"] = json!(capture),
             None => {
@@ -688,7 +688,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
         match req.max_log {
             // 与页面 opts 路径（上方 `opts["maxLog"]`）用同一个区间：`--max-log 1`
             // 会让日志几乎不记录，`--max-log 1000000` 则把持久注入里整份日志撑爆，
-            // 两条路径的钳制必须一致。
+            // 两条路径的钳制必须一致（N1-03）。
             Some(max_log) => config["maxLog"] = json!(max_log.clamp(10, 5000)),
             None => {
                 if config.get("maxLog").is_none() {
@@ -725,7 +725,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
                 persist_warning = Some(warning.to_string());
             }
         } else {
-            // 这次注册不上了，但**上一次**的持久注入可能还在：旧实现只把
+            // 这次注册不上了，但**上一次**的持久注入可能还在（P2-24）：旧实现只把
             // persist 置 false 就走人，旧 hook 每次匹配页面都重装旧 mock，
             // 而 reset 又按 persist 判断是否要移除 → CLI 再无手段清除。
             // 现在拿不到站点就把残留注入清掉，并在 warning 里说明。
@@ -778,10 +778,10 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
         }
     }
 
-    // 的观测缺口：页面侧重放只保留前 `MAX_ROUTES`（64）条，丢弃条数由页面在
+    // P1-7 的观测缺口：页面侧重放只保留前 `MAX_ROUTES`（64）条，丢弃条数由页面在
     // `routes_dropped` 里回报。daemon 以前完全不读它 —— 用户把 `ATB_NET_RULE_MAX_RULES`
     // 放大到 64 以上、堆了 100+ 条规则时，`net routes` 显示全量、浏览器只生效前 64 条，
-    // 却没有任何提示。
+    // 却没有任何提示（正是 P1-7 要消灭的「配置与实际生效集漂移」，只是挪到了 env 放大档）。
     // 先在 `payload` 被移进 `result` 之前取出来。
     let dropped_note = routes_dropped_note(&payload);
     let mut result = json!({
@@ -795,7 +795,7 @@ pub(crate) async fn net_value(state: &AppState, req: NetRequest) -> Result<Value
     if let Some(note) = clamped_note {
         result["clamped"] = note;
     }
-    // debugPass 同步失败不能静默：否则用户以为开关已经改过，日志口径却是旧的。
+    // debugPass 同步失败不能静默：否则用户以为开关已经改过，日志口径却是旧的（NET-04）。
     if let Some(sync) =
         cdp_debug_pass_sync.filter(|value| value.get("ok").and_then(Value::as_bool) == Some(false))
     {
@@ -875,7 +875,7 @@ fn split_reset_failures(failures: &[Value]) -> (Vec<Value>, Vec<Value>) {
 mod net_outcome_tests {
     use super::*;
 
-    // v11 契约：`net reset` 的 ok 必须同时覆盖页面 reset、CDP stop、hook 删除。
+    /// v11 P1-10 契约：`net reset` 的 ok 必须同时覆盖页面 reset、CDP stop、hook 删除。
     /// 旧实现漏掉第三项 —— 持久注入删不掉时报成功，旧 mock 下次导航复活。
     #[test]
     fn reset_requires_hook_removal() {
@@ -891,7 +891,7 @@ mod net_outcome_tests {
         assert!(!reset_outcome_ok(true, false, &removed));
     }
 
-    /// 的观测缺口：页面重放的 `routes_dropped` 必须能变成顶层字段 + 告警，
+    /// P1-7 的观测缺口：页面重放的 `routes_dropped` 必须能变成顶层字段 + 告警，
     /// 否则 env 放大上限后「配置 N 条、实际生效 64 条」没有任何提示。
     #[test]
     fn dropped_routes_are_surfaced() {

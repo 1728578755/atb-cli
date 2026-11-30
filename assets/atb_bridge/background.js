@@ -14,7 +14,7 @@ const EXTENSION_PROTOCOL = 4;
 
 const LEGACY_CSP_RULE_ID = 9999;
 
-/// 异步回调的统一兜底：把 rejection 收敛成一条 warn 日志，
+/// 异步回调的统一兜底（BG-14）：把 rejection 收敛成一条 warn 日志，
 /// 不让「顺手做的事」把 SW / 监听器整个带下去。
 const bgTask = (label, fn) => Promise.resolve().then(fn).catch((e) => {
   console.warn('[TMWD] ' + label, (e && e.message) || e);
@@ -31,7 +31,7 @@ function structuredError(code, message, hint) {
 async function removeLegacyCspRule() {
   try {
     // Dynamic rules survive extension upgrades, so explicitly migrate existing installs.
-    // declarativeNetRequest 权限**保留**，唯一用途就是这条一次性迁移（删除
+    // SEC-09：declarativeNetRequest 权限**保留**，唯一用途就是这条一次性迁移（删除
     // 旧版本留下的 CSP 规则）；不得在此之上新增任何请求改写能力。
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [LEGACY_CSP_RULE_ID] });
   } catch (e) {
@@ -55,7 +55,7 @@ let wsPort = DEFAULT_WS_PORT;
 // 可选的 WebSocket 鉴权 token（对应 daemon 的 <用户配置目录>/ws-trust.json）。
 // 空串 = 不启用：此时连接 URL 与历史版本一字不差，绝不改变默认行为。
 let wsToken = '';
-// 信任档位：compat（默认，与历史行为完全一致）| strict。
+// 信任档位（BG-02 / 报告方案 C）：compat（默认，与历史行为完全一致）| strict。
 // strict 下「无 token 的连接」只放行只读命令，高危命令（exec / cdp / cookies / inject…）
 // 返回结构化拒绝 —— 端口被本机其它进程抢占时，最多只能看到浏览器状态，拿不到会话与任意脚本执行。
 // 注意：真正的对端身份校验必须由 daemon 侧完成（core-ws 的 ATB_WS_TRUST_MODE），
@@ -408,7 +408,7 @@ const PAGE_OP_WORLD = {
   stealth: 'MAIN'
 };
 
-/// world 归一化：daemon 侧把 world 当字符串透传，大小写并不稳定
+/// world 归一化（P1-07）：daemon 侧把 world 当字符串透传，大小写并不稳定
 /// （`isolated` / `Isolated`）。旧写法 `=== 'ISOLATED' ? 'ISOLATED' : 'MAIN'`
 /// 会把小写 isolated 静默落到 MAIN —— 本该只活在扩展隔离世界的 `__abcRead`/`__abcExec`
 /// 直接挂到页面 window 上，等于给站点一个「这是自动化」的判定依据。
@@ -457,7 +457,7 @@ async function handlePageOp(msg) {
     //
     // 以前是「先探测 window[name] 是不是函数，是就跳过注入」省一次往返。问题是
     // MAIN world 的页面可以预置同名函数，探测直接通过 → 整条 CSP 回退通道变成
-    // 「执行页面提供的实现」。这几个文件本身是幂等的（状态挂在
+    // 「执行页面提供的实现」（v5 审阅 JS-07）。这几个文件本身是幂等的（状态挂在
     // __atb_net_* 槽位上，重复注入不会二次包装 fetch），代价只是多一次
     // executeScript（毫秒级），换来的是「执行的永远是扩展自己的代码」。
     await chrome.scripting.executeScript({ target, world, files: [entry.file] });
@@ -477,7 +477,7 @@ async function handlePageOp(msg) {
   }
 }
 
-// 把页面脚本回包分类成「执行了/没执行/抛错了」。
+/// B3：把页面脚本回包分类成「执行了/没执行/抛错了」。
 ///
 /// `buildPageScript` 的成功分支固定返回 `{ok:true,data}`；失败分支返回
 /// `{ok:false,error:{...},csp,executed}`。只有 `executed === true` 才说明用户代码
@@ -531,7 +531,7 @@ async function runUserCodeInTab(tabId, code, world, target) {
   try {
     result = await chrome.scripting.executeScript({
       target: target || { tabId },
-      // 小写 isolated 也必须进隔离世界；无法识别时按注入的历史默认 MAIN。
+      // P1-07：小写 isolated 也必须进隔离世界；无法识别时按注入的历史默认 MAIN。
       world: normalizeWorld(world) || 'MAIN',
       func: async (s) => await eval(s),
       args: [buildPageScript(code)]
@@ -554,7 +554,7 @@ async function runUserCodeInTab(tabId, code, world, target) {
 }
 
 // ---------------------------------------------------------------------------
-// 用户脚本模式（==UserScript== 元数据 + 最小 GM shim）
+// A3：用户脚本模式（==UserScript== 元数据 + 最小 GM shim）
 // ---------------------------------------------------------------------------
 
 /// 解析油猴元数据块；没有识别到任何字段时返回 null（仍按普通脚本执行）。
@@ -696,7 +696,7 @@ function prepareInjectCode(code, options) {
   };
 }
 
-// 注入前清理旧宿主。选择器错误只记 errors，不中断主脚本。
+/// A3：注入前清理旧宿主。选择器错误只记 errors，不中断主脚本。
 async function runCleanupInTab(tabId, cleanupSelectors, cleanupCode, world, target) {
   const selectors = Array.isArray(cleanupSelectors)
     ? cleanupSelectors.map((item) => String(item || '').trim()).filter(Boolean)
@@ -779,7 +779,7 @@ function isPersistEntryExpired(entry, now) {
   return at !== null && at <= (now === undefined ? Date.now() : now);
 }
 
-// 返回值摘要。页面侧（buildExecScript）已经把 DOM / Window / Function /
+/// A7：返回值摘要。页面侧（buildExecScript）已经把 DOM / Window / Function /
 /// Error 转成 `{__type:...}`；这里兜住「结构化克隆后残留的 Error/函数」并统一
 /// 计算 value_type。普通对象 / 数组 / 原始值原样返回。
 function describeValue(value) {
@@ -809,7 +809,7 @@ function describeValue(value) {
   return value;
 }
 
-/// persistInjections 的读-改-写必须串行。
+/// persistInjections 的读-改-写必须串行（EXT-24）。
 ///
 /// 之前每个 persist / remove 都是独立的 `get → 改 → set`：batch 里两条 persist，
 /// 或 daemon 并发下发两条时，后写会把前写整份覆盖，条目静默丢失（用户只会发现
@@ -853,7 +853,7 @@ async function pruneExpiredPersistInjections(now) {
 /// 所以改成「存代码 + 导航时自动重放」，代价是 document_start 的几毫秒窗口。
 async function handleInject(msg) {
   const action = String(msg.action || 'run');
-  // 大小写归一化后再落库，持久化条目里的 world 也必须是规范值。
+  // P1-07：大小写归一化后再落库，持久化条目里的 world 也必须是规范值。
   const world = normalizeWorld(msg.world) || 'MAIN';
   const cleanupSelectors = Array.isArray(msg.cleanupSelectors)
     ? msg.cleanupSelectors.map((item) => String(item || '').trim()).filter(Boolean)
@@ -862,7 +862,7 @@ async function handleInject(msg) {
   const gmNamespace = msg.gmNamespace ? String(msg.gmNamespace) : null;
 
   if (action === 'list') {
-    // 列出之前先清掉过期条目，并把旧条目（没有 expiresAt）迁移成
+    // B1：列出之前先清掉过期条目，并把旧条目（没有 expiresAt）迁移成
     // 「现在 + defaultTtlSec」。整段必须进锁：list 自身会写回 storage。
     const now = Date.now();
     const defaultTtlSec = Number(msg.defaultTtlSec) > 0 ? Number(msg.defaultTtlSec) : 7200;
@@ -940,7 +940,7 @@ async function handleInject(msg) {
     if (!name) return { ok: false, error: 'name is required' };
     const code = String(msg.code || '');
     if (!code) return { ok: false, error: 'code is required' };
-    // 只有显式传 null/undefined 才表示 `<all_urls>`。旧实现把「非数组/空数组」
+    // E1-07：只有显式传 null/undefined 才表示 `<all_urls>`。旧实现把「非数组/空数组」
     // 一律当没配 → 悄悄退回 `<all_urls>`，于是 matches:"*/api/*"（字符串）会变成全站注入，
     // 用户以为只注入了接口页，实际每个页面都被执行。这里改用与读回路径同一个校验函数，
     // 非法形状直接报错、不写 storage。
@@ -948,7 +948,7 @@ async function handleInject(msg) {
     if (!matches) {
       return { ok: false, error: 'matches 必须是非空字符串数组（传 null 才表示 <all_urls>）' };
     }
-    // TTL 口径。
+    // B1：TTL 口径。
     // - 旧 daemon 三个字段都没传 → 保持旧行为「永久」，升级扩展不能让旧 CLI 的注入突然失效；
     // - 新 daemon 显式给 --ttl → ttlSec=N 优先；
     // - 没给 --ttl 但给了 defaultTtlSec → 优先用户在本扩展设置页选的 persistTtlSec，
@@ -1104,7 +1104,7 @@ async function handleInject(msg) {
     if (!prepared.meta) base.warning = '未找到 ==UserScript== 元数据';
   }
   if (!outcome.ok) {
-    // executed=true 表示脚本已经开始执行后抛错（副作用可能已发生）；
+    // B3：executed=true 表示脚本已经开始执行后抛错（副作用可能已发生）；
     // false 表示注入/编译阶段失败，一行都没执行。
     const codeName = outcome.executed ? 'inject_script_threw' : 'inject_failed';
     const threw = outcome.executed ? (outcome.threw || outcome.error) : null;
@@ -1137,7 +1137,7 @@ async function handleInject(msg) {
 const PERSIST_BOOT_ID = 'abc-persist-boot';
 let persistBootReady = false;
 
-// 把目标标签切到前台（可选同时聚焦窗口）。
+/// A2：把目标标签切到前台（可选同时聚焦窗口）。
 /// `chrome.tabs.update({active:true})` 只切换窗口内 active tab；窗口最小化时
 /// visibilityState 仍是 hidden，所以需要 `windows.update({focused:true})`。
 async function handleFocusTab(msg) {
@@ -1179,7 +1179,7 @@ async function handleFocusTab(msg) {
   }
 }
 
-// 列出已安装扩展。`management` 是 optional_permissions —— 用户没在设置页
+/// B9：列出已安装扩展。`management` 是 optional_permissions —— 用户没在设置页
 /// 点授权时 `chrome.management` 不存在，必须给出可执行的 hint，而不是只报一句
 /// "undefined is not a function"。
 async function handleListExtensions(msg) {
@@ -1273,7 +1273,7 @@ async function syncPersistBoot() {
 }
 
 // ---------------------------------------------------------------------------
-// 持久注入「同一次页面导航只执行一次」的去重
+// 持久注入「同一次页面导航只执行一次」的去重（EXT-10）
 //
 // persistBootReady 是内存标志：SW 冷启动窗口内它是 false，于是 webNavigation.onCommitted
 // 会重放一次，而 persist_boot.js 的 document_start 注入同时也在跑 → 用户自定义的
@@ -1304,7 +1304,7 @@ function persistDedupeKeyOf(tabId, frameId, url) {
 /// 返回 true = 这次可以执行。存储不可用/读失败时一律放行：
 /// 宁可多执行一次，也不能因为去重把用户的注入整条挡掉。
 ///
-/// 并发串行化：实现体是「读去重表 → 判窗口 → 写回」，check-then-set 不是原子操作。
+/// 并发串行化（E1-01）：实现体是「读去重表 → 判窗口 → 写回」，check-then-set 不是原子操作。
 /// document_start 的 persist_boot 请求与 webNavigation.onCommitted 的重放几乎同时到达时，
 /// 两条都会读到「没有记录」，于是同一次导航各执行一遍 —— 去重形同虚设。
 /// 用一条 promise 链把整段（含 storage 不可用时的内存分支）串起来：后到的调用
@@ -1353,18 +1353,18 @@ async function claimPersistInjectionInner(tabId, frameId, url) {
 /// document_start 的 boot 脚本发来的请求：立刻在 MAIN world 执行对应代码。
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.type !== 'persist-apply') return false;
-  // 同款纵深防御：只接受本扩展、且来自真实标签页的消息。
+  // SEC-06 同款纵深防御：只接受本扩展、且来自真实标签页的消息。
   if (sender && sender.id && sender.id !== chrome.runtime?.id) return false;
   const tabId = sender?.tab?.id;
   if (!Number.isInteger(tabId)) return false;
   bgTask('persistApply', async () => {
     const applied = [];
-    // 与 onCommitted 的重放共用同一个去重键：同一次导航最多执行一遍。
+    // 与 onCommitted 的重放共用同一个去重键：同一次导航最多执行一遍（EXT-10）。
     if (!(await claimPersistInjection(tabId, sender.frameId, sender.url || sender.tab?.url))) {
       sendResponse({ ok: true, applied, deduped: true });
       return;
     }
-    // 重放前先清过期条目；boot 传来的 entry 可能已经过期（document_start
+    // B1：重放前先清过期条目；boot 传来的 entry 可能已经过期（document_start
     // 到 SW 收到消息之间隔了一次导航），以 storage 里的最新条目为准。
     let live = null;
     try {
@@ -1570,7 +1570,7 @@ async function handleFrames(msg, sender) {
   }
 }
 
-/// 消息来源分级：
+/// 消息来源分级（SEC-06）：
 ///   internal  = 模块内部 / WS daemon 通道（没有 tab、没有 url），能力最全；
 ///   extension = popup / 扩展页（sender.url 以 chrome-extension://<本扩展 id>/ 开头）；
 ///   content   = 内容脚本 / 页面里的 boot 脚本（sender.tab 存在），只允许只读低位命令。
@@ -1587,7 +1587,7 @@ function classifyExtSender(sender) {
 const CONTENT_SCRIPT_ALLOWED_CMDS = new Set(['status', 'badgeConfig', 'persistApplied']);
 
 async function handleExtMessage(msg, sender) {
-  // 没有 sender 校验时，任何能往 runtime 发消息的上下文（含被注入的内容脚本）
+  // SEC-06：没有 sender 校验时，任何能往 runtime 发消息的上下文（含被注入的内容脚本）
   // 都能直接调 cookies / cdp / inject 这类高权限命令。先验扩展 id，再按来源降级能力。
   const senderId = sender && sender.id;
   if (senderId && senderId !== chrome.runtime?.id) {
@@ -1673,7 +1673,7 @@ async function handleExtMessage(msg, sender) {
   if (msg.cmd === 'inject') {
     return await handleInject(msg);
   }
-  // 新增命令只加不改。旧 daemon 不认识它们 → 永远走不到这里。
+  // A2 / B9：新增命令只加不改。旧 daemon 不认识它们 → 永远走不到这里。
   if (msg.cmd === 'focusTab') {
     return await handleFocusTab(msg, sender);
   }
@@ -1698,12 +1698,12 @@ async function handleExtMessage(msg, sender) {
   if (msg.cmd === 'selfCheck') {
     return await handleSelfCheck();
   }
-  // exec 取消帧（id 形如 "<exec_id>#cancel"）。必须在 Unknown cmd 之前，
+  // ACT-09：exec 取消帧（id 形如 "<exec_id>#cancel"）。必须在 Unknown cmd 之前，
   // 否则 daemon 会收到一条「未知命令」的迟到结果，污染等待中的取消请求。
   if (msg.cmd === 'cancel') {
     return await handleCancelCommand(msg);
   }
-  // management / contentSettings 的处理器已删除（对应权限也从 manifest 移除）。
+  // SEC-09：management / contentSettings 的处理器已删除（对应权限也从 manifest 移除）。
   // 这里保留显式失败而不是落到「Unknown cmd」，避免旧脚本把它当成拼写错误。
   if (msg.cmd === 'management' || msg.cmd === 'contentSettings') {
     return {
@@ -1719,7 +1719,7 @@ async function handleExtMessage(msg, sender) {
 async function handleStatus() {
   // status 可能在 WS 连上之前就被 popup / 角标调用，先把身份读出来，
   // 否则会返回 browserId: null（popup 里显示 '-'）。
-  // 诊断路径不能把失败伪装成「成功且无问题」——读不到身份就显式降级。
+  // BG-15：诊断路径不能把失败伪装成「成功且无问题」——读不到身份就显式降级。
   const warnings = [];
   try { await ensureClientIdentity(); } catch (e) {
     warnings.push('clientIdentity: ' + ((e && e.message) || e));
@@ -1741,10 +1741,10 @@ async function handleStatus() {
       profileLabel,
       extensionId: chrome.runtime?.id,
       extensionVersion,
-      // 只报「有没有拿到 management 权限」，不触发任何授权弹窗。
+      // B9：只报「有没有拿到 management 权限」，不触发任何授权弹窗。
       management_permission: !!chrome.management,
       fileSchemeAccess: await isAllowedFileSchemeAccess(),
-      // 心跳可观测性：最近一次 ping / pong 的时间与 RTT，排障时不用猜链路状态。
+      // 心跳可观测性（BG-12）：最近一次 ping / pong 的时间与 RTT，排障时不用猜链路状态。
       heartbeat: {
         lastPingAgoMs: lastPingAt ? Date.now() - lastPingAt : null,
         lastPongAgoMs: lastPongAt ? Date.now() - lastPongAt : null,
@@ -1793,7 +1793,7 @@ async function handleReconnect() {
   return { ok: true, data: { requested: true, wsUrl: getWsUrl(), wsPort } };
 }
 
-// 信任档位：默认 compat 不改任何既有行为；strict 由用户显式开启。
+/// 信任档位（BG-02 方案 C）：默认 compat 不改任何既有行为；strict 由用户显式开启。
 async function handleSetWsTrustMode(msg) {
   const mode = String(msg.mode || '').trim().toLowerCase();
   if (!WS_TRUST_MODES.has(mode)) {
@@ -1813,7 +1813,7 @@ function normalizeProfileLabel(label) {
   if (!raw) return null;
   if (raw.length > 40) throw new Error('Profile Label 长度不能超过 40 个字符');
   // label 是给人看的名字，不是标识符：只允许 [A-Za-z0-9_.-] 会让中文/带空格的名字
-  // 在 popup 点「保存」时直接抛错（已确认触发路径），而 daemon 侧对 label
+  // 在 popup 点「保存」时直接抛错（EXT-06 的已确认触发路径），而 daemon 侧对 label
   // 没有字符集限制。这里放宽到「任意可打印字符（允许空格）」，只拒绝控制字符和
   // 零宽字符——它们会让两个看起来相同的 label 在比较时不相等，是最难查的一类脏数据。
   if (/[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029\ufeff]/.test(raw)) {
@@ -1883,7 +1883,7 @@ async function handleCookies(msg, sender) {
     }
     // chrome://、about:blank、view-source:、扩展页、chrome-extension:// 都没有 cookie，
     // 也没有「origin」。以前直接 url.match(...)[0] → TypeError: Cannot read properties
-    // of null，报错与真实原因（这个页面不支持）无关，用户只能猜。
+    // of null，报错与真实原因（这个页面不支持）无关，用户只能猜（EXT-23）。
     let parsed = null;
     try { parsed = new URL(String(url || '')); } catch (_) { parsed = null; }
     if (!parsed || !/^https?:$/i.test(parsed.protocol)) {
@@ -1928,7 +1928,7 @@ async function handleCookies(msg, sender) {
           }
         }
         scanned = merged.length;
-        // 只按「cookie domain 匹配 host」这一个方向判，方向写反就会跨子域误删。
+        // P2-16：只按「cookie domain 匹配 host」这一个方向判，方向写反就会跨子域误删。
         // 正确：domain === host（本域），或 host 是 domain 的子域（host.endsWith('.'+domain)，
         // 这些是页面实际携带的父域 cookie）；反之 domain 是 host 的子域时**不能删** ——
         // 那不是这个页面会收到的 cookie，旧代码 `d.endsWith('.'+host)` 会把它一起清掉（越权）。
@@ -2021,7 +2021,7 @@ async function handleCookies(msg, sender) {
 
 const debugSessions = new Map();
 
-// 采集缓冲上限由 daemon 下发（max_entries，默认 5000，值域 100..100000）。
+// NET-14：采集缓冲上限由 daemon 下发（max_entries，默认 5000，值域 100..100000）。
 // 以前是写死的 1000，daemon 想在一轮诊断里多留一点就得改扩展源码。
 const NET_CAPTURE_MAX_ENTRIES_DEFAULT = 5000;
 const NET_CAPTURE_MAX_ENTRIES_MIN = 100;
@@ -2049,13 +2049,13 @@ function trimConsoleBuffer(session) {
   if (session.logs.length > cap) session.logs.splice(0, session.logs.length - cap);
 }
 
-// 按 tabId 串行化 attach/detach/enable。
+// 按 tabId 串行化 attach/detach/enable（EXT-P2-12）。
 // WS 的 onmessage 是 async 且不排队，两条命令并发进入时第二个 attach 会报
 // "Another debugger is already attached"，而恢复路径的 detach+重 attach 会把先建立的
 // Fetch.enable / Network.enable 一起打掉。所有会改 debugger 状态的入口都走这条链。
 const debugOpChains = new Map();
 
-/// tabId 唯一收敛点：消息里可能传 "12"（字符串）、12、或 false。
+/// tabId 唯一收敛点（BG-09）：消息里可能传 "12"（字符串）、12、或 false。
 /// 不归一化就会以 "12" 和 12 作两个 Map key，同一标签页出现两份 debugSession，
 /// 表现为重复 attach / 规则只生效一半 / detach 关不掉另一份。
 function normalizeDebugTabId(tabId) {
@@ -2068,7 +2068,7 @@ function normalizeDebugTabId(tabId) {
 
 /// 单个 tab 的操作串行锁（attach / Fetch.enable / detach / 捕获事件处理共用）。
 ///
-/// **锁序**：持有状态锁（withDebugStateLock）时可以进入 tab 锁；
+/// **锁序（P1-2）**：持有状态锁（withDebugStateLock）时可以进入 tab 锁；
 /// 持有 tab 锁时**禁止**等待状态锁 —— 即严禁在 withDebugTabLock 内部调用
 /// persistDebugInterceptState() / ensureDebugSessionsRestored() 这类入口。
 /// 反例就是 restoreDebugSessionsLocked：它持状态锁等某个 tab 的锁，若该 tab 同时
@@ -2121,7 +2121,7 @@ function debugSessionInUse(session) {
 function scheduleDebugDetach(session, reason = 'idle') {
   // 未 attach，或还有用途（network/console/Fetch）→ 什么都不做。
   if (!session || !session.attached) return;
-  // 入口同样归一化。这里不抛错（调用点常在 catch 里），非法 id 直接放弃排期。
+  // BG-09：入口同样归一化。这里不抛错（调用点常在 catch 里），非法 id 直接放弃排期。
   const tabId = Number(session.tabId);
   if (!Number.isInteger(tabId) || tabId <= 0) return;
   if (debugSessionInUse(session)) return;
@@ -2129,7 +2129,7 @@ function scheduleDebugDetach(session, reason = 'idle') {
 
   // 主路径用 setTimeout：alarms 的硬下限是 30s（Chrome 120+ 会把更小的值抬到 ≥30s），
   // 只靠它的话「已开始调试此浏览器」横幅必然挂满半分钟。
-  // 【事实修正 】MV3 **不保证**「有未执行的 timer 时 SW 不被回收」，短 timer 只是
+  // 【事实修正 P3】MV3 **不保证**「有未执行的 timer 时 SW 不被回收」，短 timer 只是
   // 尽力而为的最优路径；真正的保底是下面那条 alarm（跨 SW 回收存活）。注释不再承诺
   // 平台没有承诺的存活语义。
   if (session.detachTimer) return; // 已有更早的排期，别再叠加
@@ -2162,7 +2162,7 @@ function getDebugSession(tabId) {
       requests: new Map(),
       requestOrder: [],
       logs: [],
-      // 采集缓冲上限（daemon 可通过 networkStart/consoleStart 的 max_entries 调整）。
+      // NET-14：采集缓冲上限（daemon 可通过 networkStart/consoleStart 的 max_entries 调整）。
       networkMaxEntries: NET_CAPTURE_MAX_ENTRIES_DEFAULT,
       consoleMaxEntries: NET_CAPTURE_MAX_ENTRIES_DEFAULT,
       intercept: null,
@@ -2177,12 +2177,12 @@ function isDebuggerAlreadyAttachedError(error) {
   return /Another debugger is already attached/i.test(String(error?.message || error || ''));
 }
 
-/// detach 时「本来就没 attach」的典型报错：这属于正常竞态，不该当失败记日志。
+/// detach 时「本来就没 attach」的典型报错（P2-13）：这属于正常竞态，不该当失败记日志。
 function isDebuggerNotAttachedError(error) {
   return /not attached|No target with given id|Cannot access a chrome/i.test(String(error?.message || error || ''));
 }
 
-/// 「这个 tab 是**本扩展**attached 的吗」（attach 恢复与 的 detach 闸门共用）。
+/// 「这个 tab 是**本扩展**attached 的吗」（attach 恢复与 P2-13 的 detach 闸门共用）。
 /// getTargets 的 attached 对「被别的扩展 attach」的 tab 也是 true，直接拿去 detach 只会
 /// 报 Another debugger is already attached，还会让我们误以为自己的会话已清理干净。
 async function isOurDebuggerAttached(tabId) {
@@ -2211,7 +2211,7 @@ async function attachDebuggerWithRecovery(tabId) {
 
     // daemon 非 graceful 退出时，Chrome 可能还保留本扩展的旧 attach。
     // 这里只在 Chrome 明确报告该 tab 已 attached **且确实是我们自己**的 attach 后做一次
-    // detach+retry（别的扩展占着时我们无权 detach，应把原始错误抛出去）；
+    // detach+retry（P2-13：别的扩展占着时我们无权 detach，应把原始错误抛出去）；
     // 这样也避免正常路径反复抖动。
     const attached = await isOurDebuggerAttached(tabId);
     if (!attached) throw e;
@@ -2225,7 +2225,7 @@ async function attachDebuggerWithRecovery(tabId) {
   }
 }
 
-/// attach 本体：**调用方必须已持有 tab 锁**。
+/// attach 本体：**调用方必须已持有 tab 锁**（P2-12）。
 /// 需要自行加锁的入口用下面的 ensureDebugAttached；已在锁内的组合操作直接调本函数，
 /// 否则会在同一条 promise 链上等待自己而死锁。
 async function ensureDebugAttachedLocked(session) {
@@ -2243,7 +2243,7 @@ async function ensureDebugAttachedLocked(session) {
   }
   // 注意这里**不** markDebugTabTouched：单纯 attach（exec 的 CDP 兜底 / cdp / batch）
   // 不产生任何持久化状态。若在这种路径上标脏，一次 detach 就会把「本 SW 还没恢复、
-  // 但别处仍需要的规则条目」删掉（要防的正是这个）。
+  // 但别处仍需要的规则条目」删掉（P1-12 要防的正是这个）。
   if (session.attached) return;
   await attachDebuggerWithRecovery(session.tabId);
   session.attached = true;
@@ -2258,17 +2258,17 @@ function ensureDebugAttached(session) {
   return withDebugTabLock(session.tabId, () => ensureDebugAttachedLocked(session));
 }
 
-// 单个 tab 的 detach 本体：**调用方必须已持有 tab 锁**。
-// 返回值 true = 需要调用方在**锁外**落盘。
+/// 单个 tab 的 detach 本体：**调用方必须已持有 tab 锁**（P2-12）。
+/// 返回值 true = 需要调用方在**锁外**落盘（见下方 P1-2 注释）。
 async function detachDebugSessionLocked(session, reason = 'manual') {
   if (!session) return false;
   await chrome.alarms.clear(debugDetachAlarmName(session.tabId)).catch(() => null);
   // 有没有需要从快照里清掉的状态，必须在清标志**之前**判断。
   const hadPersistedState = !!(session.network || session.console || (session.intercept && session.intercept.fetchEnabled));
   // ws-close / keepalive-lost 是我方连接断了，规则本身仍然有效：这里 detach 只是
-  // 释放浏览器侧的 CDP，快照条目必须留着，否则重建连时拿不回用户的拦截规则。
+  // 释放浏览器侧的 CDP，快照条目必须留着，否则重建连时拿不回用户的拦截规则（EXT-27）。
   const keepPersisted = reason === 'ws-close' || reason === 'keepalive-lost';
-  // 不能只信内存里的 session.attached。冷启动恢复只对 fetchEnabled 的 tab 回填
+  // P2-13：不能只信内存里的 session.attached。冷启动恢复只对 fetchEnabled 的 tab 回填
   // attached，只开了 networkStart/consoleStart 的 tab 在 SW 重启后 attached=false，
   // 于是这里跳过 detach → 浏览器侧仍 attach、调试横幅常驻。
   // 因此：内存说没 attach 时再用 getTargets 复核一次浏览器侧的真实状态。
@@ -2292,13 +2292,13 @@ async function detachDebugSessionLocked(session, reason = 'manual') {
   session.detachReason = null;
   // detach 之后 Fetch/Network/Runtime 一定不可用：把快照里这个 tab 的条目删掉，
   // 否则 SW 重启后的冷启动恢复会对着一个已 detach 的 tab 白试一次。
-  // 只有「本来就有状态」的会话才写：纯 attach 的 detach 不该动别的 tab 的条目。
+  // 只有「本来就有状态」的会话才写：纯 attach 的 detach 不该动别的 tab 的条目（P1-12）。
   // 但断线（ws-close / keepalive-lost）不是「不要这些规则了」，只是连不上 daemon，
   // 此时必须保留条目 —— 旧实现无条件 persist，而内存里的标志刚被清空，
-  // 于是每个 tab 的条目都被逐个删掉，把 的守卫从旁边绕过去了。
+  // 于是每个 tab 的条目都被逐个删掉，把 EXT-27 的守卫从旁边绕过去了。
   if (hadPersistedState && !keepPersisted) {
     markDebugTabTouched(session.tabId);
-    // 这里**不**落盘。本函数在 tab 锁内执行，而落盘要走状态锁；restore
+    // P1-2：这里**不**落盘。本函数在 tab 锁内执行，而落盘要走状态锁；restore
     // 正持状态锁等本 tab 的锁，锁内 await 状态锁就是死锁。由 detachDebugSession
     // 在锁外补写，返回值只表达「需要写」。
     return true;
@@ -2346,7 +2346,7 @@ async function detachAllDebugSessions(reason = 'cleanup') {
   // 'ws-close' / 'keepalive-lost' 是我方连接断了，规则本身仍然有效：上面逐个 detach 时
   // 已按 reason 跳过删除（见 detachDebugSessionLocked 的 keepPersisted），这里也不再整表重写。
   // 旧实现无条件调 persistDebugInterceptState()，而那时内存已经清空 → 写进去的是空表，
-  // 于是每一次 daemon 重启都把 `net route --persist` 的规则永久抹掉。
+  // 于是每一次 daemon 重启都把 `net route --persist` 的规则永久抹掉（EXT-27）。
   //
   // 【真实恢复入口】消费这份快照的只有本文件里的两处（都不经过 daemon）：
   //   1) SW 冷启动求值末尾的一次 ensureDebugSessionsRestored()；
@@ -2357,14 +2357,14 @@ async function detachAllDebugSessions(reason = 'cleanup') {
   } else {
     console.log(`[TMWD-NET] 连接断开（reason=${reason}），保留持久化拦截快照等重连后恢复`);
   }
-  // 断线意味着「本 SW 已恢复过」这个结论作废 —— 浏览器侧 CDP 刚被拆掉。
+  // P1-5：断线意味着「本 SW 已恢复过」这个结论作废 —— 浏览器侧 CDP 刚被拆掉。
   // 不置空的话，scheduleFastReconnect（300ms~5s）连回来的那次 onopen 会命中
   // 已经 settle 的旧 promise → 恢复被永久跳过，规则看起来还在却完全不生效。
   if (reason === 'ws-close' || reason === 'keepalive-lost') forgetDebugRestoreMemo();
 }
 
 // ---------------------------------------------------------------------------
-// 纯 CDP 会话的残留清理
+// 纯 CDP 会话的残留清理（P1-16）
 //
 // exec 的 CDP 兜底 / cdp / batch 这类操作只 attach、不产生任何**持久化**状态
 // （debugStateEntryOf 对它们返回 null，不进 DEBUG_INTERCEPT_STORE_KEY 快照），
@@ -2410,7 +2410,7 @@ async function sweepOrphanDebugSessions() {
 }
 
 // ---------------------------------------------------------------------------
-// 调试状态的冷启动恢复
+// 调试状态的冷启动恢复（EXT-01 / P1-11）
 //
 // debugSessions 是纯内存 Map，MV3 的 Service Worker 随时会被回收；但 attach 与
 // Fetch.enable / Network.enable / Runtime.enable 是**浏览器侧**状态。SW 冷启动后新事件
@@ -2436,7 +2436,7 @@ function debugInterceptStoreArea() {
   return chrome.storage?.session || chrome.storage?.local || null;
 }
 
-// 本 SW 实例**真正动过**的 tab：只有这些 tab 的条目会被读-改-写覆盖或删除。
+// 本 SW 实例**真正动过**的 tab：只有这些 tab 的条目会被读-改-写覆盖或删除（P1-12）。
 // 旧实现每次把内存全量写进同一个 key。冷启动时内存为空，任何在 restore 之前触发的写
 // （onDebuggerDetach、netIntercept stop…）都会把快照覆盖成 {}，restore 随后读到空表直接
 // return，其它 tab 的规则永久丢失，而浏览器侧 Fetch.enable 仍在拦 —— 请求被暂停却没人判定。
@@ -2448,10 +2448,10 @@ function markDebugTabTouched(tabId) {
   if (Number.isInteger(id) && id > 0) debugStateTouchedTabs.add(id);
 }
 
-// 状态读-改-写的单飞锁：restore 与所有写入必须串行，
+// 状态读-改-写的单飞锁（P1-12）：restore 与所有写入必须串行，
 // 否则「读 → 写」之间插进另一次写入，后写就会覆盖先读的结果。
 //
-// **锁序**：本锁内可以获取 tab 锁（restore 需要逐个 tab 重新 attach）；
+// **锁序（P1-2）**：本锁内可以获取 tab 锁（restore 需要逐个 tab 重新 attach）；
 // 反过来不行 —— 持 tab 锁等本锁会与 restore 形成环。因此所有「持 tab 锁的入口」
 // 都必须在锁外调用 persistDebugInterceptState，而不是在锁内顺手落盘。
 let debugStateQueue = Promise.resolve();
@@ -2465,7 +2465,7 @@ function withDebugStateLock(task) {
 
 /// 把一个会话压成可持久化的快照条目；null = 这个 tab 已经没有任何要恢复的状态。
 /// 除 Fetch 拦截外还记 network/console：两者同样是浏览器侧 enable 状态，
-/// SW 回收后需要扩展自己重建，而不是等 daemon 重下发 —— daemon 从不消费 restartSeq。
+/// SW 回收后需要扩展自己重建（P1-11），而不是等 daemon 重下发 —— daemon 从不消费 restartSeq。
 function debugStateEntryOf(session) {
   if (!session) return null;
   const state = session.intercept;
@@ -2483,7 +2483,7 @@ function debugStateEntryOf(session) {
   return entry;
 }
 
-/// 读-改-写快照：只覆盖本实例动过的 tab，其余条目原样保留。调用方必须已持锁。
+/// 读-改-写快照：只覆盖本实例动过的 tab，其余条目原样保留（P1-12）。调用方必须已持锁。
 async function writeDebugStateSnapshotLocked(dropTabIds) {
   const area = debugInterceptStoreArea();
   if (!area) return;
@@ -2507,7 +2507,7 @@ async function writeDebugStateSnapshotLocked(dropTabIds) {
   }
   try {
     await area.set({ [DEBUG_INTERCEPT_STORE_KEY]: snapshot });
-    // 写成功后清空脏标记。旧实现只增不删，长会话里每次持久化都要把
+    // BG-06：写成功后清空脏标记。旧实现只增不删，长会话里每次持久化都要把
     // 历史上动过的所有 tab 重算一遍（O(N) 且 N 只增），SW 内存与配额都被慢慢吃掉。
     // 失败时保留标记，下一次写入仍会带上这些 tab。
     debugStateTouchedTabs.clear();
@@ -2517,7 +2517,7 @@ async function writeDebugStateSnapshotLocked(dropTabIds) {
   }
 }
 
-/// 落盘入口：与 restore 共用同一把单飞锁，保证两者不会互相覆盖。
+/// 落盘入口：与 restore 共用同一把单飞锁，保证两者不会互相覆盖（P1-12）。
 async function persistDebugInterceptState() {
   if (!debugInterceptStoreArea()) return;
   return withDebugStateLock(() => writeDebugStateSnapshotLocked());
@@ -2537,7 +2537,7 @@ async function countDebugStateEntries() {
   }
 }
 
-// 冷启动恢复的单飞 promise：onDebuggerEvent 里第一批 Fetch.requestPaused 会先 await 它，
+// 冷启动恢复的单飞 promise（P1-13）：onDebuggerEvent 里第一批 Fetch.requestPaused 会先 await 它，
 // 恢复完成后再按规则处置，而不是直接当 orphan 透传（那样 mock/abort 会被静默跳过）。
 const DEBUG_RESTORE_WAIT_MS = 3000;
 let debugRestorePromise = null;
@@ -2554,7 +2554,7 @@ function ensureDebugSessionsRestored() {
   return debugRestorePromise;
 }
 
-/// 连接建立后的「补恢复」入口（另一半）。
+/// 连接建立后的「补恢复」入口（EXT-27 的另一半）。
 ///
 /// 恢复的消费方只有两处：SW 冷启动求值时的一次 ensureDebugSessionsRestored()，
 /// 和每次 onopen 发完 ext_ready 之后的这里。两者共用同一个永久记忆的 promise，
@@ -2562,7 +2562,7 @@ function ensureDebugSessionsRestored() {
 /// 但失败过的会在下一次 onopen 再试一次。restoreInFlight 只是把「同一次 onopen 的
 /// 并发调用」收敛成一条，避免连发 ext_ready 时重复排队。
 ///
-/// 断线（ws-close / keepalive-lost）时浏览器侧 CDP 已被拆掉，这份记忆必须
+/// P1-5：断线（ws-close / keepalive-lost）时浏览器侧 CDP 已被拆掉，这份记忆必须
 /// 显式作废，否则同一 SW 实例内的快速重连永远拿不到第二次恢复机会。
 /// restoreDebugSessionsLocked 本身幂等（只按 touched 增量写、已 attach 的 tab 直接跳过），
 /// 重跑安全。
@@ -2583,7 +2583,7 @@ function ensureDebugSessionsRestoredOnReconnect() {
 }
 
 // ---------------------------------------------------------------------------
-// 「每次浏览器会话只做一次冷启动恢复」
+// 「每次浏览器会话只做一次冷启动恢复」（BG-07）
 //
 // MV3 里 SW 会被每次 alarm 唤醒并**重新求值**整个模块，模块末尾的
 // ensureDebugSessionsRestored() 因此会在每次自检 / 心跳 / probe 唤醒时重跑：
@@ -2642,7 +2642,7 @@ async function runDebugRestoreOnBoot() {
     try {
       const done = await area.get({ [DEBUG_RESTORE_BOOT_KEY]: null });
       if (done && done[DEBUG_RESTORE_BOOT_KEY] === bootId) {
-        console.log('[TMWD-FETCH] 本浏览器会话已恢复过拦截状态，跳过本次 SW 求值');
+        console.log('[TMWD-FETCH] 本浏览器会话已恢复过拦截状态，跳过本次 SW 求值（BG-07）');
         return null;
       }
     } catch (_) {}
@@ -2656,9 +2656,9 @@ async function runDebugRestoreOnBoot() {
 }
 
 /// 恢复本体：**调用方必须已持有状态锁**（经 ensureDebugSessionsRestored 进入）。
-/// 对仍 attached 的 tab 重建 session，并重新打开 Fetch / Network / Runtime。
+/// 对仍 attached 的 tab 重建 session，并重新打开 Fetch / Network / Runtime（P1-11）。
 /// 任何一步失败都只 warn，绝不能让 SW 启动路径 reject。
-// 返回值 `{ pending }`：仍保留、等下一次恢复的条目数。
+/// 返回值 `{ pending }`：仍保留、等下一次恢复的条目数（BG-07 用它决定要不要落「本轮已恢复」标记）。
 async function restoreDebugSessionsLocked() {
   const area = debugInterceptStoreArea();
   if (!area) return { pending: 0 };
@@ -2693,9 +2693,9 @@ async function restoreDebugSessionsLocked() {
     const saved = snapshot[tabId];
     if (!saved || typeof saved !== 'object') { staleTabs.push(tabId); continue; }
     // 只有「浏览器侧还 attached」的 tab 才值得恢复；否则 Fetch/Network 已随 detach 失效。
-    // ws-close / keepalive-lost 会主动 detach（释放浏览器侧 CDP），但快照里的
+    // EXT-27：ws-close / keepalive-lost 会主动 detach（释放浏览器侧 CDP），但快照里的
     // 规则是用户**显式要求持久化**的。重连 / 冷启动时必须重新 attach，否则这些条目
-    // 永远恢复不了，只会被当成脏数据删掉 —— 的「保留快照」就白做了。
+    // 永远恢复不了，只会被当成脏数据删掉 —— EXT-27 的「保留快照」就白做了。
     let canRestore = attachedTabs.has(tabId);
     if (!canRestore) {
       try {
@@ -2729,7 +2729,7 @@ async function restoreDebugSessionsLocked() {
       markDebugTabTouched(tabId);
       let restoredAnything = false;
       // network / console 同样是浏览器侧状态：SW 换了一代，事件还会到达，但内存标志没了。
-      // 不重建的话 status 会报 stopped，列表还会因为「无 session」被丢弃（另一半）。
+      // 不重建的话 status 会报 stopped，列表还会因为「无 session」被丢弃（P1-14 的另一半）。
       if (saved.network) {
         try {
           await chrome.debugger.sendCommand({ tabId }, 'Network.enable', {});
@@ -2770,7 +2770,7 @@ async function restoreDebugSessionsLocked() {
         }
       }
       // 一条都没恢复成功 → 这份条目是脏数据，下面按 stale 清掉，避免每次冷启动重试；
-      // 同时排一次延迟 detach：此时是我们为恢复而重新 attach 的，
+      // 同时排一次延迟 detach（BG-10）：此时是我们为恢复而重新 attach 的，
       // 规则恢复不出来就没有任何理由继续挂着「正在调试此浏览器」横幅。
       if (!restoredAnything) {
         staleTabs.push(tabId);
@@ -2795,7 +2795,7 @@ async function handleNetworkStart(msg, sender) {
     const session = getDebugSession(tabId);
     const maxEntries = normalizeMaxEntries(msg.max_entries ?? msg.maxEntries);
     session.networkMaxEntries = maxEntries;
-    // 幂等 start（daemon 重连 / 重试时会带 idempotent:true）：
+    // NET-14：幂等 start（daemon 重连 / 重试时会带 idempotent:true）：
     // 已在采集就只更新配置并裁剪，不清空已捕获条目、不重复 enable 监听器。
     // 必须同时要求 attached：SW 换代后 network 标志可能残留但浏览器侧已 detach，
     // 这时要落到下面的正常路径重新 attach + enable，而不是谎报 already_running。
@@ -2811,7 +2811,7 @@ async function handleNetworkStart(msg, sender) {
         count: session.requestOrder.length
       };
     }
-    // attach 与 Network.enable 放在同一把 tab 锁里，避免并发命令把刚建好的
+    // P2-12：attach 与 Network.enable 放在同一把 tab 锁里，避免并发命令把刚建好的
     // attach 当成「旧 attach」detach 后重来（那样 Fetch.enable 也会一起丢）。
     await withDebugTabLock(tabId, async () => {
       await ensureDebugAttachedLocked(session);
@@ -2820,7 +2820,7 @@ async function handleNetworkStart(msg, sender) {
       markDebugTabTouched(tabId);
     });
     trimRequestBuffer(session);
-    // 采集状态必须落盘：SW 重启后由扩展自己重建 Network.enable，不等 daemon 重下发。
+    // 采集状态必须落盘：SW 重启后由扩展自己重建 Network.enable（P1-11），不等 daemon 重下发。
     await persistDebugInterceptState();
     return { ok: true, status: 'started', tabId, max_entries: maxEntries, count: session.requestOrder.length };
   } catch (e) {
@@ -2854,7 +2854,7 @@ async function handleNetworkDetail(msg, sender) {
     if (!item) return { ok: false, error: 'unknown requestId: ' + requestId };
     const detail = Object.assign({}, item);
     // 区分「未采集」与「取不到」：以前未 attach 时两个字段都不出现，调用方无法判断
-    // 到底是没开 debugger 还是响应体已经被丢弃。
+    // 到底是没开 debugger 还是响应体已经被丢弃（EXT-25）。
     if (!session.attached) {
       detail.body = null;
       detail.bodyError = 'debugger 未 attach，未采集响应体';
@@ -2868,7 +2868,7 @@ async function handleNetworkDetail(msg, sender) {
       try {
         const body = await chrome.debugger.sendCommand({ tabId }, 'Network.getResponseBody', { requestId });
         // base64 是「每 4 字符一组」的编码：按任意长度 slice 会切出非法 base64，
-        // 调用方一解码就失败。上限先向下取到 4 的倍数再截断。
+        // 调用方一解码就失败（E1-05）。上限先向下取到 4 的倍数再截断。
         const raw = String(body.body || '');
         const isB64 = !!body.base64Encoded;
         let limit = 20000;
@@ -2904,7 +2904,7 @@ async function handleNetworkStop(msg, sender) {
   try {
     const tabId = resolveTabId(msg, sender);
     const session = getDebugSession(tabId);
-    // 与 attach/Network.enable 同一把 tab 锁，避免「stop 的 disable」插进
+    // P2-12：与 attach/Network.enable 同一把 tab 锁，避免「stop 的 disable」插进
     // 并发 start 的 attach+enable 之间，留下「enable 了但内存说 stopped」的错位。
     await withDebugTabLock(tabId, async () => {
       if (session.attached) {
@@ -2929,7 +2929,7 @@ async function handleConsoleStart(msg, sender) {
     const session = getDebugSession(tabId);
     const maxEntries = normalizeMaxEntries(msg.max_entries ?? msg.maxEntries);
     session.consoleMaxEntries = maxEntries;
-    // 同 networkStart 的幂等语义（已在采集只更新上限，不清日志、不重复 enable）。
+    // NET-14：同 networkStart 的幂等语义（已在采集只更新上限，不清日志、不重复 enable）。
     // 同样要求 attached，避免 SW 换代后「标志还在、浏览器侧已 detach」被误判为已在采集。
     if (session.console && session.attached && msg.idempotent === true) {
       trimConsoleBuffer(session);
@@ -2951,7 +2951,7 @@ async function handleConsoleStart(msg, sender) {
       markDebugTabTouched(tabId);
     });
     trimConsoleBuffer(session);
-    // 同 networkStart：采集状态落盘，SW 重启后由扩展自己重建。
+    // 同 networkStart：采集状态落盘，SW 重启后由扩展自己重建（P1-11）。
     await persistDebugInterceptState();
     return { ok: true, status: 'started', tabId, max_entries: maxEntries, count: session.logs.length };
   } catch (e) {
@@ -3020,7 +3020,7 @@ function emptyInterceptStats() {
   return { matched: 0, mocked: 0, aborted: 0, rewritten: 0, continued: 0, failed: 0 };
 }
 
-/// CDP 的 body 一律是 base64。这里按 编码，不能用 btoa(unescape(encodeURIComponent))。
+/// CDP 的 body 一律是 base64。这里按 UTF-8 编码，不能用 btoa(unescape(encodeURIComponent()))。
 function textToBase64(text) {
   const bytes = new TextEncoder().encode(String(text === undefined || text === null ? '' : text));
   let binary = '';
@@ -3053,7 +3053,7 @@ function headersToEntries(headers) {
 
 /// CDP 的 headers 是整体替换，所以必须「基于原头部合并覆盖」后再全量传，否则原有头会丢。
 ///
-/// 同名头必须按**多值**保存。旧实现用 `Map<name, entry>` 去重，而 order 里
+/// P1-09：同名头必须按**多值**保存。旧实现用 `Map<name, entry>` 去重，而 order 里
 /// 仍留着重复的 key → 输出时把「第一条」写了两遍、第二条彻底丢失。最典型的就是
 /// 两条 `Set-Cookie`：改一个 status 就会让其中一个 cookie 消失（甚至把错误的值重复下发）。
 /// 现在 base 的每个同名项逐条保留；只有在规则**显式**给出同名头时才整组替换（覆盖语义），
@@ -3108,7 +3108,7 @@ function interceptHasResponseStage(rules) {
 ///   * 无 scheme 的 match（`*/api/*`）→ 前置 `*` 之后 http 与 https 都命中，与 persist 一致；
 ///   * 端口：match 里写了 `host:port` 时**不能**把端口整段删掉 —— `localhost:8080/api`
 ///     删成 `localhost/api` 后会推出 `*localhost/api*`，永远不命中带端口的真实 URL，
-///     规则静默失效。这里只把 `:` 换成 `*`，推导结果仍是原 match 的超集；
+///     规则静默失效（P1-08）。这里只把 `:` 换成 `*`，推导结果仍是原 match 的超集；
 ///   * `*` 是唯一的通配符，其余字符按字面量 —— 与 persist 的 glob 语义相同。
 ///
 /// **逐条独立推导**：某条规则推导失败只让它自己退化成 `*`，不会把其它规则一起拖成 `*`。
@@ -3133,7 +3133,7 @@ function deriveUrlPattern(match) {
   if (!/^[\w\-.~:/?@!$&'%*+,;=]+$/.test(raw)) return fallback;
   // 显式写了端口（`host:8080/api`）：只把 `:` 换成通配符，**不删除端口**。
   // 旧实现 `replace(... ':\\d+' ...)` 把 `:8080` 整段吞掉，推出 `*localhost/api*` ——
-  // 带端口的真实 URL 永远不命中。换成 `*` 后 pattern 仍是原 match 的超集：
+  // 带端口的真实 URL 永远不命中（P1-08）。换成 `*` 后 pattern 仍是原 match 的超集：
   // `*localhost*8080/api*` 既能命中 `http://localhost:8080/api/x`，也不会误命中别的 host。
   const widened = raw.replace(/(^|\/)([A-Za-z0-9._-]+):(\d{1,5})(?=\/|$)/, '$1$2*$3');
   if (widened.includes('*')) {
@@ -3396,11 +3396,11 @@ async function releasePausedRequest(session, requestId, params) {
 /// 开关 Fetch 拦截并维护内存状态。**调用方必须已持有 tab 锁**。
 ///
 /// 这里**不得**调用 persistDebugInterceptState()：它要走状态锁，而 restore 持状态锁时
-/// 会反过来要本 tab 的锁 —— 两条链互相等待就是永久挂死。落盘统一由调用方
+/// 会反过来要本 tab 的锁 —— 两条链互相等待就是永久挂死（P1-2）。落盘统一由调用方
 /// 在 withDebugTabLock 之外完成（见 handleNetIntercept 的 start/rules 分支）。
 async function enableFetchInterception(session, rules) {
   const state = interceptStateOf(session);
-  // 只要动过这个 tab 的拦截状态，就必须让读-改-写快照覆盖它。
+  // 只要动过这个 tab 的拦截状态，就必须让读-改-写快照覆盖它（P1-12）。
   markDebugTabTouched(session.tabId);
   const wantResponseStage = interceptHasResponseStage(rules);
   const patterns = buildFetchPatterns(rules, wantResponseStage);
@@ -3506,14 +3506,14 @@ async function handleNetIntercept(msg, sender) {
     // 这样 `net stop` 之后 `net log` / `status` 还能读到刚才的现场（排障用）。
     // 这与 markInterceptDetached 的注释是同一意图——detach 后要能读 net log。
     const logCount = state ? interceptLogOf(state).length : 0;
-    // Fetch.disable 与 attach/Fetch.enable 同一把 tab 锁，
+    // P2-12：Fetch.disable 与 attach/Fetch.enable 同一把 tab 锁，
     // 防止并发的 start 刚 enable 完就被这条 disable 关掉（而回应里说已 stopped）。
     await withDebugTabLock(tabId, async () => {
       if (session.attached) {
         try {
           await chrome.debugger.sendCommand({ tabId }, 'Fetch.disable', {});
         } catch (e) {
-          // disable 失败意味着可能还有已暂停但无人认领的请求；至少把原因记下来。
+          // disable 失败意味着可能还有已暂停但无人认领的请求；至少把原因记下来（EXT-08）。
           console.warn('[TMWD-FETCH] stop: Fetch.disable 失败:', e && e.message);
         }
       }
@@ -3545,7 +3545,7 @@ async function handleNetIntercept(msg, sender) {
   try {
     const rules = normalizeInterceptRules(msg.rules);
     const state = interceptStateOf(session);
-    // attach + 规则替换 + Fetch.disable/enable 整体串行。
+    // P2-12：attach + 规则替换 + Fetch.disable/enable 整体串行。
     // 否则两条并发的 netIntercept 会互相 Fetch.disable 掉对方刚 enable 的拦截，
     // 最后「浏览器侧只拦一半，内存里却是后一条的规则」。
     let patterns;
@@ -3566,7 +3566,7 @@ async function handleNetIntercept(msg, sender) {
     } catch (e) {
       lockError = e;
     }
-    // 落盘必须在 tab 锁**之外**。persistDebugInterceptState 走状态锁，而
+    // P1-2：落盘必须在 tab 锁**之外**。persistDebugInterceptState 走状态锁，而
     // restoreDebugSessionsLocked 持状态锁时会调 withDebugTabLock —— 在 tab 锁内 await
     // 状态锁就与它形成锁序交叉，daemon 重启 + 重下发 netIntercept 的重合窗口里会挂死。
     // 成功与失败都要写：Fetch.enable 失败时内存状态已被清空，快照必须跟着清，
@@ -3587,7 +3587,7 @@ async function handleNetIntercept(msg, sender) {
   } catch (e) {
     const message = (e && e.message) || String(e);
     // Fetch.enable 失败时 enableFetchInterception 已把状态清空；返回体必须与 status 一致，
-    // 不能再带 rules:N 造成「规则还在」的假象。
+    // 不能再带 rules:N 造成「规则还在」的假象（EXT-05）。
     if (message.startsWith('fetch-enable-failed:')) {
       return {
         ok: false,
@@ -3807,7 +3807,7 @@ function summarizeRequest(item) {
 
 function rememberRequest(session, requestId) {
   if (!session.requests.has(requestId)) session.requestOrder.push(requestId);
-  // 上限来自 daemon 下发的 max_entries（默认 5000），超出丢最旧。
+  // NET-14：上限来自 daemon 下发的 max_entries（默认 5000），超出丢最旧。
   trimRequestBuffer(session);
   let item = session.requests.get(requestId);
   if (!item) {
@@ -3819,7 +3819,7 @@ function rememberRequest(session, requestId) {
 
 function pushLog(session, item) {
   session.logs.push(item);
-  // console 缓冲同样按 max_entries 裁剪。
+  // NET-14：console 缓冲同样按 max_entries 裁剪。
   trimConsoleBuffer(session);
 }
 
@@ -3861,7 +3861,7 @@ async function releaseOrphanFetchRequest(tabId, params) {
   await send('Fetch.continueRequest', { requestId });
 }
 
-// 只在「浏览器侧 enable 之后仍会送达、且我们会入库」的事件上惰性重建会话。
+// 只在「浏览器侧 enable 之后仍会送达、且我们会入库」的事件上惰性重建会话（P1-14）。
 const DEBUG_COLLECTOR_EVENTS = new Set([
   'Network.requestWillBeSent',
   'Network.responseReceived',
@@ -3872,7 +3872,7 @@ const DEBUG_COLLECTOR_EVENTS = new Set([
   'Log.entryAdded'
 ]);
 
-/// 无 session 时惰性重建一个「只采集」会话。
+/// 无 session 时惰性重建一个「只采集」会话（P1-14）。
 /// Network.enable / Runtime.enable 是浏览器侧状态，不随 debugSessions 消失：SW 重启后
 /// 事件照样到达，旧代码逐条 `return`，于是 networkList/consoleList 返回空、status 却报 stopped。
 /// 只在 session 不存在时创建，因此**不会覆盖**已有 session 的拦截规则。
@@ -3883,16 +3883,16 @@ function adoptCollectorSession(tabId, method) {
   else session.console = true;
   markDebugTabTouched(tabId);
   console.log('[TMWD-DEBUG] 无会话但事件到达，惰性重建采集会话:', tabId, method);
-  // 重建出的状态也要落盘，否则下一次 SW 回收又会丢。
+  // 重建出的状态也要落盘，否则下一次 SW 回收又会丢（P1-11 / P1-12）。
   persistDebugInterceptState().catch(() => null);
   return session;
 }
 
-/// 冷启动第一批 Fetch.requestPaused 先等恢复完成，再按规则处置。
+/// P1-13：冷启动第一批 Fetch.requestPaused 先等恢复完成，再按规则处置。
 /// 恢复完成 → 走正常路径，mock/abort 不会被跳过；超时/失败 → 按 orphan 放行，
 /// 宁可放弃一次拦截也不能把请求挂死。
 async function handleFetchPausedAfterRestore(tabId, params) {
-  // 竞速结束后必须清掉兜底 timer，否则每个被暂停的请求都留一个 3s 的闭包。
+  // BG-14：竞速结束后必须清掉兜底 timer，否则每个被暂停的请求都留一个 3s 的闭包。
   let timer = null;
   const outcome = await Promise.race([
     ensureDebugSessionsRestored().then(() => 'restored', () => 'failed'),
@@ -3924,8 +3924,8 @@ function onDebuggerEvent(source, method, params) {
   let session = debugSessions.get(tabId);
   if (!session) {
     // SW 冷启动（或状态已随 tabs.onRemoved 清掉）时没有内存会话：
-    //   * Fetch.requestPaused 必须**先等恢复**再决定 mock/abort/放行；
-    //   * 采集类事件说明浏览器侧 enable 还活着，惰性重建会话后正常入库。
+    //   * Fetch.requestPaused 必须**先等恢复**再决定 mock/abort/放行（P1-13）；
+    //   * 采集类事件说明浏览器侧 enable 还活着，惰性重建会话后正常入库（P1-14）。
     if (method === 'Fetch.requestPaused') {
       handleFetchPausedAfterRestore(tabId, params).catch((e) => {
         console.warn('[TMWD-FETCH] 恢复后处置 requestPaused 异常:', e && e.message);
@@ -4020,7 +4020,7 @@ function applyDebuggerEvent(session, method, params) {
 
 function onDebuggerDetach(source) {
   if (!source.tabId) return;
-  // alarm 清理失败不能变成未处理拒绝（Chrome 会记成扩展错误）。
+  // BG-14：alarm 清理失败不能变成未处理拒绝（Chrome 会记成扩展错误）。
   Promise.resolve(chrome.alarms.clear(debugDetachAlarmName(source.tabId))).catch(() => null);
   const session = debugSessions.get(source.tabId);
   if (session) {
@@ -4054,7 +4054,7 @@ async function handleCloseTab(msg, sender) {
     const tabId = Number(msg.tabId || sender.tab?.id);
     if (!Number.isInteger(tabId) || tabId <= 0) throw new Error('tabId is required');
     const session = debugSessions.get(tabId);
-    // 不再用 session?.attached 当闸门——SW 重启后这个标志可能是 false，
+    // P2-13：不再用 session?.attached 当闸门——SW 重启后这个标志可能是 false，
     // 而浏览器侧仍然 attach（横幅常驻）。detachDebugSession 内部会用 getTargets 复核。
     if (session) await detachDebugSession(session, 'close-tab');
     debugSessions.delete(tabId);
@@ -4110,7 +4110,7 @@ async function handleCaptureVisible(msg) {
 // 于是用「滚一屏 → 截一屏 → OffscreenCanvas 按 y 拼接」绕过调试器。
 const CAPTURE_FULLPAGE_DEFAULT_MAX_HEIGHT = 20000;
 const CAPTURE_FULLPAGE_MAX_SLICES = 40;
-// 整页拼接的内存预算。画布是 width × canvasHeight（设备像素）× 4 字节，
+// BG-05：整页拼接的内存预算。画布是 width × canvasHeight（设备像素）× 4 字节，
 // 4K 屏 + 长页很容易到 200~300MB，MV3 的 SW 会被直接 OOM 杀掉，连滚动位置都来不及恢复。
 // 默认 8000 万像素（约 320MB 上限附近仍偏高，但保持了历史可用范围）；1M..500M 可配。
 const CAPTURE_MAX_PIXELS_DEFAULT = 80000000;
@@ -4136,10 +4136,10 @@ const CAPTURE_FULLPAGE_SETTLE_MS = 120;
 const CAPTURE_VISIBLE_MIN_GAP_MS = 550;
 
 /// 带限流的 captureVisibleTab：保证任意 1 秒内不超过 2 次。
-/// 单张 captureVisibleTab（handleCaptureVisible）与整页拼接**共用**这一个
+/// BG-04：单张 captureVisibleTab（handleCaptureVisible）与整页拼接**共用**这一个
 /// 时间戳，否则「先单张、再整页」连续两次调用会各自认为自己是第一个，
 /// 合起来超过 Chrome 的每秒 2 次硬限流，整页拼接在第 1~2 片就抛 quota 错误。
-/// check-then-set 不是原子的 —— 并发调用会一起读到旧时间戳、算出同一个
+/// P2-12：check-then-set 不是原子的 —— 并发调用会一起读到旧时间戳、算出同一个
 /// waitMs 同时醒来，实际间隔 ≈0ms。改成 promise 链排队：每次调用都排在上一**次
 /// 调用（含 sleep）之后**，串行保证「相邻两次真正发起 capture 的时刻」≥ 550ms。
 /// 链上一步失败不能卡死后续（否则一次 quota 错误会让整页拼接永久停摆）。
@@ -4211,11 +4211,11 @@ async function decodeDataUrlBitmap(dataUrl) {
 /// 按 y 偏移把各片贴到同一张 OffscreenCanvas 上，再编码回 data URL。
 ///
 /// 两处硬约束：
-// *：画布宽度与**纵向比例**都必须以第一片的真实像素为准。captureVisibleTab 的输出
+///   * BG-11：画布宽度与**纵向比例**都必须以第一片的真实像素为准。captureVisibleTab 的输出
 ///     与 innerW/innerH 之间可能因为 dpr 取整、页面缩放（浏览器 zoom）差几个像素，
 ///     用 `y * dpr` 会把每片按错误步长叠上去，整页系统性错位且完全不报错。
 ///     这里用 `realScale = bmp.height / innerH` 反推真实比例，后续每片都校验高度一致。
-// *：画布面积必须有上限，超了抛结构化错误，绝不让 SW 被 OOM 干掉。
+///   * BG-05：画布面积必须有上限，超了抛结构化错误，绝不让 SW 被 OOM 干掉。
 ///
 /// `offsets[i]` 的 offset 是 **CSS 像素**的滚动 y（不是设备像素）。
 async function stitchFullPageSlices(offsets, format, quality, { innerH, coveredCssH, maxHeightPx, maxPixels }) {
@@ -4234,11 +4234,11 @@ async function stitchFullPageSlices(offsets, format, quality, { innerH, coveredC
       if (!canvas) {
         width = bmp.width;
         if (!width || !bmp.height) throw structuredError('capture_empty_slice', '截图分片尺寸为 0');
-        // 首片才是「真实设备像素」的唯一可信来源：反推纵向比例。
+        // 首片才是「真实设备像素」的唯一可信来源：反推纵向比例（BG-11）。
         realScale = innerH > 0 ? bmp.height / innerH : (bmp.height / Math.max(1, coveredCssH));
         if (!Number.isFinite(realScale) || realScale <= 0) realScale = 1;
         canvasHeight = Math.max(1, Math.min(Math.round(coveredCssH * realScale), maxHeightPx || Infinity));
-        // 面积预算（设备像素），在真正分配画布之前判。
+        // BG-05：面积预算（设备像素），在真正分配画布之前判。
         const pixels = width * canvasHeight;
         if (Number.isFinite(maxPixels) && maxPixels > 0 && pixels > maxPixels) {
           throw structuredError(
@@ -4260,7 +4260,7 @@ async function stitchFullPageSlices(offsets, format, quality, { innerH, coveredC
           ctx.fillRect(0, 0, canvas.width, canvas.height);
         }
       } else {
-        // 后续分片的高度必须与首片一致（允许 2px 取整误差）；不一致说明
+        // BG-11：后续分片的高度必须与首片一致（允许 2px 取整误差）；不一致说明
         // dpr/缩放在截图过程中变了，按首片比例继续（至少在视觉上是连续的）并留痕。
         const expected = Math.round(innerH * realScale);
         if (Math.abs(bmp.height - expected) > 2) {
@@ -4337,7 +4337,7 @@ async function handleCaptureFullPage(msg) {
     if (neededSlices > totalSlices) truncated = true;
     const coveredCssH = Math.min(effectiveScrollH, totalSlices * innerH);
     const canvasHeight = Math.max(1, Math.min(Math.round(coveredCssH * dpr), maxHeightPx));
-    // 预算要在「截 40 片之前」就判一次（用 innerW*dpr 估宽）。
+    // BG-05：预算要在「截 40 片之前」就判一次（用 innerW*dpr 估宽）。
     // 否则 4K 长页会先把几十张分片读进内存、最后一步建画布时才 OOM，滚动位置都恢复不了。
     const estWidth = Math.max(1, Math.ceil((Number(measured.innerW) || innerW) * dpr));
     if (estWidth * canvasHeight > maxPixels) {
@@ -4358,7 +4358,7 @@ async function handleCaptureFullPage(msg) {
       if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
         throw structuredError('capture_empty_slice', 'captureVisibleTab 返回空数据（第 ' + (i + 1) + ' 片）');
       }
-      // offset 保持 CSS 像素：真实设备像素比例由拼接阶段按首片反推。
+      // offset 保持 CSS 像素：真实设备像素比例由拼接阶段按首片反推（BG-11）。
       offsets.push({ offset: y, dataUrl });
     }
 
@@ -4409,8 +4409,8 @@ async function handleCaptureFullPage(msg) {
 /// 找出注入到页面里的 chrome-extension:// iframe，反查扩展 id。
 /// 用途：CDP 被拒时直接告诉用户「关掉哪个扩展」，而不是让他去猜。
 /// 这是诊断辅助，任何失败都返回空列表——不能让排查工具本身变成新的故障点。
-/// 失败必须显式降级（degraded + warnings），否则「查不到」会被误读成「没有阻塞扩展」。
-/// 不再调用 chrome.management.get 反查名字（权限已移除），只回 id + src。
+/// BG-15：失败必须显式降级（degraded + warnings），否则「查不到」会被误读成「没有阻塞扩展」。
+/// SEC-09：不再调用 chrome.management.get 反查名字（权限已移除），只回 id + src。
 const BLOCKING_EXTENSION_LIMIT = 10;
 async function handleBlockingExtensions(msg) {
   const warnings = [];
@@ -4519,7 +4519,7 @@ function normalizeOpenUrl(url) {
 async function handleBatch(msg, sender) {
   const R = [];
   const touchedSessions = new Set();
-  // `$N.path` 引用只能**整串精确匹配**时才替换。旧实现是对 JSON 文本做正则替换，
+  // `$N.path` 引用只能**整串精确匹配**时才替换（E1-08）。旧实现是对 JSON 文本做正则替换，
   // 于是 "前$0.url后" 这种普通字符串也会被改写（拼出 "前https://…后"），
   // 而路径取不到时会插入字符串 "undefined"，把参数悄悄换成非法值。
   const REF_RE = /^\$(\d+)\.([\w.]+)$/;
@@ -4548,7 +4548,7 @@ async function handleBatch(msg, sender) {
     for (let index = 0; index < commands.length; index += 1) {
       const c = commands[index] || {};
       if (c.tabId === undefined && msg.tabId !== undefined) c.tabId = msg.tabId;
-      // 每条命令都带 `index`，并且**单条失败只记在这一条上**：
+      // 每条命令都带 `index`，并且**单条失败只记在这一条上**（EXT-19）：
       // 以前 cdp 抛错会直接跳出整个循环，前面的结果一起丢掉，调用方看不出是哪一步坏了。
       try {
         if (c.cmd === 'cookies') {
@@ -4623,7 +4623,7 @@ async function queryScriptableTabs() {
 /// 上报给 daemon 的 tab 列表统一走这里。
 /// streamlit 内部页不是用户可操作的浏览目标：ext_ready 的初始列表与 tabs_update
 /// 必须用同一套过滤，否则 daemon 会先看到它、随后在全量更新里「消失」（等同于被关闭）。
-/// 判定只用 URL 上的 `/_stcore/`（Streamlit 自己的内部端点），不看 title：
+/// 判定只用 URL 上的 `/_stcore/`（Streamlit 自己的内部端点），不看 title（E1-09）：
 /// 标题里带 "streamlit" 的普通网页以前会被整条隐藏，用户看到的就是「标签页开着却查不到」。
 function filterReportableTabs(tabs) {
   return (tabs || []).filter(t => !/\/_stcore\//i.test(String((t && t.url) || '')));
@@ -4659,7 +4659,7 @@ async function injectContentScriptsIntoExistingTabs() {
     try {
       await chrome.scripting.executeScript({
         target: { tabId: tab.id, allFrames: true },
-        // config.js 已删除（TID 全项目无消费者），只注入 content.js。
+        // PG-14：config.js 已删除（TID 全项目无消费者），只注入 content.js。
         files: ['content.js']
       });
     } catch (e) {
@@ -4758,7 +4758,7 @@ function buildExecScript(code, errorHandler) {
     // 序列化失败必须能传到外层（见下面的 return），不能伪装成正常的字符串结果。
     // 用 Symbol 当哨兵，避免与用户真实返回的 {message:...} 对象混淆。
     const __abcSerializeError = Symbol('abcSerializeError');
-    // DOM 节点 / Window / Function / Error 不是 JSON 安全的返回值。
+    // A7：DOM 节点 / Window / Function / Error 不是 JSON 安全的返回值。
     // 以前依赖 JSON.stringify 的隐式行为（元素变 outerHTML、函数直接炸掉），
     // 智能体拿不到 tag/id/class/rect。这里统一换成带 __type 的结构化摘要。
     function __abcDescribe(value) {
@@ -4802,7 +4802,7 @@ function buildExecScript(code, errorHandler) {
       }
       try { return JSON.parse(JSON.stringify(result, function(key, value) { if (typeof value === 'object' && value !== null) { if (value.nodeType === 1 || value.nodeType === 3 || value instanceof Error) return __abcDescribe(value); if (value === window || value === document) return '[Object]'; try { if (value.window === value && value.document) return __abcDescribe(value); } catch(_){} } return value; })); } catch (e) { return { [__abcSerializeError]: true, message: String((e && e.message) || e) }; }
     }
-    // executed 必须在 catch 里可读 —— 决定「脚本抛错」还是「注入本身失败」。
+    // A7/B3：executed 必须在 catch 里可读 —— 决定「脚本抛错」还是「注入本身失败」。
     // 以前声明在 try 块内，catch 看不到。
     let __abcEvalStarted = false;
     try {
@@ -4814,7 +4814,7 @@ function buildExecScript(code, errorHandler) {
       // 末尾没有 return，整个 exec 就会永远得到 null。
       // 只有当 eval 因语句级 return / 顶层 await 报 SyntaxError 时，才退回函数体执行。
       let r;
-      // 只有「编译期失败」才允许换通道。用探针区分：eval 的代码先执行
+      // P0-03：只有「编译期失败」才允许换通道。用探针区分：eval 的代码先执行
       // __abcEvalStarted = true，用户脚本自己 throw new SyntaxError('await ...')
       // 时探针已置位，必须原样上抛，绝不能再跑一次（副作用会翻倍）。
       try {
@@ -4826,7 +4826,7 @@ function buildExecScript(code, errorHandler) {
           // 换函数体通道是安全的。有语句级 return 时按原样当函数体；否则补一个
           // return，不然 await 的结果会被丢掉（返回 undefined）。
           //
-          // **只有构造期**失败才允许换写法重编。旧实现把「构造 + 调用」写在
+          // P1-11：**只有构造期**失败才允许换写法重编。旧实现把「构造 + 调用」写在
           // 同一个 try 里，用户脚本执行期 throw 也会命中 catch → 整段重跑一遍，
           // 点击/写入/insertAdjacentHTML 这类副作用直接翻倍。执行期异常必须原样上抛。
           const hasStatementReturn = /^\s*return\b/m.test(jsCode);
@@ -4849,7 +4849,7 @@ function buildExecScript(code, errorHandler) {
       }
       const processed = smartProcessResult(r);
       // 序列化失败必须报错：以前返回字符串 '[无法序列化: ...]' + 外层 ok:true，
-      // daemon 会把它当成「成功的返回值」，把错误文案写进结果里。
+      // daemon 会把它当成「成功的返回值」，把错误文案写进结果里（EXT-13）。
       if (processed && typeof processed === 'object' && processed[__abcSerializeError]) {
         return { ok: false, error: '结果无法序列化: ' + processed.message };
       }
@@ -4865,7 +4865,7 @@ function buildPageScript(code) {
       const errMsg = e.message || String(e);
       return { ok: false, error: { name: e.name || 'Error', message: errMsg, stack: e.stack || '' },
         csp: errMsg.includes('Refused to evaluate') || errMsg.includes('unsafe-eval') || errMsg.includes('Content Security Policy'),
-        // true = 用户脚本已经开始执行后抛错（副作用可能已发生）；
+        // B3：true = 用户脚本已经开始执行后抛错（副作用可能已发生）；
         // false = 编译期 SyntaxError / CSP 拦截，一行都没执行。
         executed: __abcEvalStarted === true };
   `);
@@ -4913,7 +4913,7 @@ function ensureRestartSeq() {
   return restartSeqPromise;
 }
 
-// 断线→重连窗口内的待发消息。
+// 断线→重连窗口内的待发消息（P2-15）。
 // 旧实现非 OPEN 直接返回 false，而所有调用方都不看返回值：断线期间产生的 tabs_update
 // 就永久丢掉了，daemon 的标签列表会一直停在旧状态。这里改为入队、上限 200 条
 // （超过丢最旧的，只告警一次），新连接 onopen 之后按序 flush。
@@ -4922,7 +4922,7 @@ let wsSendQueue = [];
 let wsSendQueueWarned = false;
 
 function enqueueWsSend(text, kind) {
-  // 命令响应类消息（ack/result/error）**不入队**。队列是为「状态类推送」设计的，
+  // E1-04：命令响应类消息（ack/result/error）**不入队**。队列是为「状态类推送」设计的，
   // 断线期间攒下的响应在重连后补发只会喂给 daemon 一个早已超时、甚至已被新命令复用的 id
   // —— 轻则被当成迟到响应丢弃，重则错配到另一条命令上。
   if (kind === 'result' || kind === 'error' || kind === 'ack') {
@@ -4972,7 +4972,7 @@ function flushWsSendQueue(socket) {
 }
 
 /**
- * 安全发送：只向指定 socket 写；socket 不可用时入待发队列，不再静默丢弃。
+ * 安全发送：只向指定 socket 写；socket 不可用时入待发队列（P2-15），不再静默丢弃。
  *
  * 之前所有发送都读写全局 `ws`：daemon 空闲退出 / 重连时 `onclose` 会把它置 null，
  * 正在执行的命令在 await 之后 `ws.send(...)` 就会抛
@@ -4986,7 +4986,7 @@ function socketSend(socket, payload, kindHint) {
     console.log('[TMWD-WS] payload 无法序列化:', e && e.message);
     return false;
   }
-  // kind 决定断线时能不能入队：对象消息默认用自身 type，
+  // kind 决定断线时能不能入队（E1-04）：对象消息默认用自身 type，
   // 结果类消息的调用点显式传 'result'/'error'，避免依赖 payload 形状。
   const kind = kindHint || (payload && typeof payload === 'object' ? payload.type : null);
   if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -5051,7 +5051,7 @@ function ensureWsHeartbeatAlarm() {
   }
 }
 
-/// 断线 / 主动换代时必须把常驻心跳 alarm 清掉，否则连通性早已消失，
+/// BG-13：断线 / 主动换代时必须把常驻心跳 alarm 清掉，否则连通性早已消失，
 /// 它仍每 30s 把 SW 唤醒一次空转（只做一次 readyState 判断就返回）。
 async function clearWsHeartbeatAlarm() {
   try {
@@ -5127,7 +5127,7 @@ async function handleSelfCheck() {
     out.fetchedBuiltAt = fetched?.builtAt || null;
     out.changed = !!state[SELF_BUILD_KEY] && state[SELF_BUILD_KEY] !== out.fetchedHash;
   } catch (e) {
-    // 自检失败不能伪装成「一切正常」——显式降级并带上原因。
+    // BG-15：自检失败不能伪装成「一切正常」——显式降级并带上原因。
     out.fetchError = (e && e.message) || String(e);
     warnings.push('buildHash: ' + out.fetchError);
   }
@@ -5136,7 +5136,7 @@ async function handleSelfCheck() {
   return { ok: true, data: out };
 }
 
-/// 「现在能不能重载」——自更新与遗留 self-reload alarm 共用。
+/// 「现在能不能重载」——自更新与遗留 self-reload alarm 共用（P1-16）。
 /// MV3 里 chrome.runtime.reload() 会立刻换掉整个 Service Worker：在途的 pageOp /
 /// netIntercept / CDP 命令全被截断，daemon 侧只看到超时，重试还可能重复点击。
 /// 忙的时候每 5s 再来一次，最多 3 次；3 次都忙就放弃这一轮，交给下一分钟的自检
@@ -5195,7 +5195,7 @@ async function checkSelfUpdate({ force = false } = {}) {
     const fetched = await computeOwnBuildHash();
     hash = fetched?.hash ?? null;
   } catch (e) {
-    // 自更新检查失败以前直接 return，用户完全看不到「这轮没查成」。
+    // BG-15：自更新检查失败以前直接 return，用户完全看不到「这轮没查成」。
     console.warn('[TMWD] 自更新检查失败（本轮跳过）:', (e && e.message) || e);
     return;
   }
@@ -5206,7 +5206,7 @@ async function checkSelfUpdate({ force = false } = {}) {
     return;
   }
   if (state[SELF_BUILD_KEY] === hash) return;
-  // 复核 in-flight：算哈希是异步的（fetch + sha256），这段窗口里完全可能
+  // 复核 in-flight（P1-16）：算哈希是异步的（fetch + sha256），这段窗口里完全可能
   // 进来一条 pageOp。必须再判一次，而且要在**写基线之前**判 —— 先把新哈希写进
   // storage 再延后重载的话，下一轮会认为「哈希没变」，这次更新就永久丢了。
   if (reloadBusy()) {
@@ -5256,7 +5256,7 @@ async function loadWsToken() {
   return wsToken;
 }
 
-/// 信任档位：默认 compat = 历史行为，不做任何能力限制。
+/// 信任档位（BG-02）：默认 compat = 历史行为，不做任何能力限制。
 async function loadWsTrustMode() {
   const data = await chrome.storage.local.get({ wsTrustMode: 'compat' });
   const raw = String(data.wsTrustMode || 'compat').trim().toLowerCase();
@@ -5350,14 +5350,14 @@ function describeWsClose(event) {
   return code ? `连接关闭（code ${code}）` : '连接关闭';
 }
 
-/// 上一次真正开始尝试建连的时刻（connectWS 里写）。probe 用它避免重复排期。
+/// 上一次真正开始尝试建连的时刻（connectWS 里写）。probe 用它避免重复排期（EXT-04）。
 let lastConnectAttemptAt = 0;
 /// 单次握手最长等多久。超过就当这条 socket 已经废了（见 keepalive 的三态处理）。
 const WS_CONNECT_TIMEOUT_MS = 15000;
 /// alarms 的硬下限：Chrome 120+ 会把 delayInMinutes/periodInMinutes 抬到 ≥30s，
 /// 传 0.017（~1s）也只会变成 30s。所以 probe 的真实间隔是 30~60s，不是注释里曾宣称的 1s。
 const ALARM_MIN_MINUTES = 0.5;
-/// 心跳的「静默上限」：保活周期 × 2.5。超过这么久**没有任何入站消息**
+/// 心跳的「静默上限」（P2-22）：保活周期 × 2.5。超过这么久**没有任何入站消息**
 /// 就判定这条 socket 已经半开（对端进程已死但 TCP 没发 RST：send 不报错、pong 永远
 /// 不来），主动丢弃重连。旧实现只 ping 不跟踪 pong，半开连接会一直挂着 —— 扩展
 /// 以为自己连着、daemon 侧却早已没有这条连接，命令全部超时。
@@ -5365,7 +5365,7 @@ const WS_KEEPALIVE_STALE_MS = Math.round(ALARM_MIN_MINUTES * 60 * 1000 * 2.5);
 /// 最近一次收到**入站消息**的时刻。daemon 对应用层 ping 会回 pong（src/server/ws.rs
 /// 的 is_app_ping 分支），所以空闲链路也能靠 pong 刷新；其它 result / 通知同样算活。
 let lastPongAt = 0;
-// 最近一次**发出** ping 的时刻，与 lastPongAt 配对算 RTT（：
+/// 最近一次**发出** ping 的时刻，与 lastPongAt 配对算 RTT（BG-12：
 /// 旧实现只 ping 不跟踪 pong，静默判定实际退化成「有没有业务消息」）。
 let lastPingAt = 0;
 /// 最近一次 ping→pong 的往返毫秒数（单次采样，够排障用；不做滑窗统计）。
@@ -5380,7 +5380,7 @@ let wsIdleWarned = false;
 /// restart、或上一次空闲退出），扩展最长要等一分钟才重新出现，CLI 侧的表现就是
 /// 「第一条命令特别慢」甚至「没有可用的浏览器标签页」。
 ///
-/// 【事实修正 】MV3 **不保证**「有未执行的 setTimeout 时 SW 不被回收」：短 timer 只是
+/// 【事实修正 P3】MV3 **不保证**「有未执行的 setTimeout 时 SW 不被回收」：短 timer 只是
 /// 尽力而为的快路径，可能随 SW 回收一起丢失；alarms 才是跨回收失效的保底。
 /// 这里用一个 ~20 秒的退避窗口覆盖「daemon 启动那几秒」，丢了也不影响最终重连。
 let fastRetryTimer = null;
@@ -5430,7 +5430,7 @@ function scheduleKeepalive() {
   chrome.alarms.create('tmwd-ws-keepalive', { delayInMinutes: ALARM_MIN_MINUTES });
 }
 
-/// socket 事件监听器的统一模板：
+/// socket 事件监听器的统一模板（BG-01 / BG-03）：
 ///   1) 首行校验「还是当前 socket」——旧 socket 换代后迟到的 onopen/onmessage
 ///      会把旧帧当成新命令执行（重复执行 / 状态分裂），必须直接丢弃；
 ///   2) 顶层 catch——监听器是 async，任何未被捕获的 rejection 在 MV3 里都可能
@@ -5448,7 +5448,7 @@ function guardSocketHandler(label, socket, handler) {
 
 /// 主动放弃一条 socket：必须先摘掉回调再 close，否则被丢弃的 socket 之后仍可能
 /// 触发 onopen/onmessage，闭包继续用 `ws` 之外的引用发消息 —— 那就是「实际连着
-/// 却发不出响应」的来源。
+/// 却发不出响应」的来源（EXT-07）。
 function discardSocket(socket, reason) {
   if (!socket) return;
   try {
@@ -5465,7 +5465,7 @@ async function isServerAlive() {
   let timer = null;
   try {
     const ctrl = new AbortController();
-    // timer 必须在 finally 里清掉，否则每次探活都留一个 2s 后触发的闭包。
+    // BG-14：timer 必须在 finally 里清掉，否则每次探活都留一个 2s 后触发的闭包。
     timer = setTimeout(() => ctrl.abort(), 2000);
     await fetch(`http://127.0.0.1:${wsPort}`, { signal: ctrl.signal });
     return true; // Got HTTP response → port is listening
@@ -5477,7 +5477,7 @@ async function isServerAlive() {
 }
 
 chrome.alarms?.onAlarm?.addListener?.((alarm) => {
-  // onAlarm 是 async 监听器，任何一步 await 抛错都会变成未处理拒绝
+  // BG-14：onAlarm 是 async 监听器，任何一步 await 抛错都会变成未处理拒绝
   // （表现为这条 alarm 静默失效，probe/keepalive 再也不排期）。统一收敛成日志。
   bgTask('alarm:' + (alarm && alarm.name), () => handleAlarm(alarm));
 });
@@ -5485,14 +5485,14 @@ chrome.alarms?.onAlarm?.addListener?.((alarm) => {
 async function handleAlarm(alarm) {
   if (!alarm || !alarm.name) return;
   if (alarm.name === 'tmwd-self-reload') {
-    // 兼容旧版本残留的 alarm。
-    // 显式 reload 同样不能截断在途命令，交给 reloadWhenIdle 等空闲。
+    // 兼容旧版本残留的 alarm（management.reload 处理器已随 SEC-09 删除）。
+    // 显式 reload 同样不能截断在途命令（P1-16），交给 reloadWhenIdle 等空闲。
     reloadWhenIdle('self-reload');
     return;
   }
   if (alarm.name === SELF_CHECK_ALARM) {
     checkSelfUpdate();
-    // 顺手清理上一代 SW 遗留的「纯 CDP」attach（只 attach、无持久化状态，
+    // P1-16：顺手清理上一代 SW 遗留的「纯 CDP」attach（只 attach、无持久化状态，
     // 恢复路径覆盖不到）。失败只记日志，不能打断自检。
     sweepOrphanDebugSessions().catch((e) => {
       console.log('[TMWD-DEBUG] sweep 失败:', e && e.message);
@@ -5521,7 +5521,7 @@ async function handleAlarm(alarm) {
     return;
   }
   if (alarm.name === 'tmwd-ws-keepalive') {
-    // 三态处理，不能再用「!== OPEN 就算断」：
+    // 三态处理（EXT-07），不能再用「!== OPEN 就算断」：
     //   OPEN(1)       → 真连着：ping + 继续保活；
     //   CONNECTING(0) → 握手还没回来。既不是「断了」也不是「可用」：以前这里直接
     //                   ws=null + detachAllDebugSessions，把这条 socket 变成孤儿
@@ -5533,7 +5533,7 @@ async function handleAlarm(alarm) {
     const socket = ws;
     const readyState = socket ? socket.readyState : WebSocket.CLOSED;
     if (readyState === WebSocket.OPEN) {
-      // 先 ping，再看静默：链路是否活着只由「pong 是否回来」证明。
+      // 先 ping，再看静默（BG-12）：链路是否活着只由「pong 是否回来」证明。
       // 静默超过 2.5 个保活周期 = 连 pong 都没有，高度可疑；但**不能只看静默就 close**：
       // 宿主机被挂起 / daemon 卡在长任务时 pong 会迟到，盲目拆会让所有 CDP 会话
       // （含 Fetch 拦截）空窗。所以静默只「触发复核」：再用一次 HTTP 探活确认进程是否还在。
@@ -5549,7 +5549,7 @@ async function handleAlarm(alarm) {
           discardSocket(socket, 'keepalive-stale');
           ws = null;
           await clearWsHeartbeatAlarm();
-          // 与 keepalive-lost 同口径：只在浏览器侧释放 CDP，持久化规则快照保留。
+          // 与 keepalive-lost 同口径：只在浏览器侧释放 CDP，持久化规则快照保留（EXT-27）。
           await detachAllDebugSessions('keepalive-lost').catch(() => {});
           scheduleProbe();
           scheduleFastReconnect();
@@ -5613,14 +5613,14 @@ async function describeInjectFailure(tabId) {
   }
 }
 
-// --- 命令幂等去重---
+// --- 命令幂等去重（BG-08）---
 // daemon 侧的 60s 回放窗口、HTTP 超时后的重试，都会把同一个 id 再下发一次。
 // 扩展侧没有去重时，click / submit / inject 这类副作用会执行两遍。
 // 登记项：running（已开始）→ done（回放原结果，不再执行）。
 // 上限 256 / TTL 60s；丢弃迟到响应时**不删**登记，正是为了让重试命中 done。
 const WS_COMMAND_TTL_MS = 60000;
 const WS_COMMAND_LIMIT = 256;
-// 重复命中 running 时挂起等原命令终态（而不是立即回 duplicate_inflight）。
+// P2-13：重复命中 running 时挂起等原命令终态（而不是立即回 duplicate_inflight）。
 // 长命令（awaitPromise 可以远超 60s）在 daemon 超时后用同一 id 重试时，
 // 立即拒绝等于把「慢但会成功」变成确定性失败。超时兜底仍回 duplicate_inflight。
 const WS_COMMAND_DUPLICATE_WAIT_MS = 120000;
@@ -5665,7 +5665,7 @@ function wsCommandBegin(id) {
   return { duplicate: false };
 }
 
-/// 挂起等待某条命令的终态。返回 null = 等不到（超时 / 命令没有回包被释放），
+/// 挂起等待某条命令的终态（P2-13）。返回 null = 等不到（超时 / 命令没有回包被释放），
 /// 调用方应回 duplicate_inflight。超时兜底是必须的：原命令可能因为 SW 回收永远不回包。
 function wsCommandWaitForResult(id, timeoutMs) {
   const key = String(id);
@@ -5723,12 +5723,12 @@ function wsCommandReleaseIfRunning(id) {
   }
 }
 
-// 正在执行的 exec 命令 → tabId。取消帧（id 带 #cancel 后缀）按 execId 找到
+// ACT-09：正在执行的 exec 命令 → tabId。取消帧（id 带 #cancel 后缀）按 execId 找到
 // 对应的 tab，提前把只为这条 exec 建立的 debugger attach 释放掉（让 awaitPromise 的
 // Runtime.evaluate 立刻失败），不必等到 daemon 侧超时后干等。
 const wsRunningExecs = new Map();
 
-// （报告方案 C）：strict 档位下「无 token 连接」只放行只读命令。
+// BG-02（报告方案 C）：strict 档位下「无 token 连接」只放行只读命令。
 // `cancel` 不在其中：它会让 debugger attach 提前释放（可被用来打断别人正在跑的诊断），
 // strict 档位下必须和 exec 同等信任级别。
 const WS_READONLY_COMMANDS = new Set([
@@ -5752,7 +5752,7 @@ async function handleWsExec(data, socket = ws) {
     sendWsCommandResponse(socket, data.id, { type: 'error', id: data.id, error: 'No tabId provided' });
     return;
   }
-  // 登记「这条 exec 正在哪个 tab 上跑」，取消帧据此定位要提前释放的 attach。
+  // ACT-09：登记「这条 exec 正在哪个 tab 上跑」，取消帧据此定位要提前释放的 attach。
   const execKey = String(data.id);
   wsRunningExecs.set(execKey, Number(tabId));
   // 极端情况下命令永远不返回会留下登记：按 FIFO 限长，避免 Map 无界增长。
@@ -5781,7 +5781,7 @@ async function handleWsExec(data, socket = ws) {
     try {
       const result = await chrome.scripting.executeScript({
         target: buildScriptTarget(tabId, data),
-        // 同 runUserCodeInTab —— 小写 isolated 不能落 MAIN；exec 默认仍是 MAIN。
+        // P1-07：同 runUserCodeInTab —— 小写 isolated 不能落 MAIN；exec 默认仍是 MAIN。
         world: normalizeWorld(data.world) || 'MAIN',
         func: async (s) => await eval(s),
         args: [buildPageScript(codeText)]
@@ -5798,7 +5798,7 @@ async function handleWsExec(data, socket = ws) {
       res = { ok: false, error: { name: e.name || 'Error', message: injectError, stack: e.stack || '' }, csp: true, executed: false };
     }
     // CDP fallback for CSP-restricted pages.
-    // executed=true 说明脚本已经在页面里跑过（用户自己抛了带 CSP 字样的错误），
+    // B3：executed=true 说明脚本已经在页面里跑过（用户自己抛了带 CSP 字样的错误），
     // 再走 CDP 会二次执行有副作用的脚本，必须排除。
     if (res && !res.ok && res.csp && res.executed !== true && !hasFrameTarget) {
       console.log('[TMWD-WS] CDP fallback for tab', tabId);
@@ -5839,7 +5839,7 @@ async function handleWsExec(data, socket = ws) {
     }
     if (res?.ok) {
       const resultValue = describeValue(res.data ?? null);
-      // 只新增字段，`result` 本身仍是用户脚本的返回值。
+      // A7/B3：只新增字段，`result` 本身仍是用户脚本的返回值。
       sendWsCommandResponse(socket, data.id, {
         type: 'result',
         id: data.id,
@@ -5875,7 +5875,7 @@ async function handleWsExec(data, socket = ws) {
   }
 }
 
-// daemon 在 exec 超时/取消时下发 `{ id: "<exec_id>#cancel", cmd: "cancel", execId, tabId, reason }`。
+/// ACT-09：daemon 在 exec 超时/取消时下发 `{ id: "<exec_id>#cancel", cmd: "cancel", execId, tabId, reason }`。
 /// 语义是「把这条 exec 为它建立的 debugger attach 提前释放」，让挂着的 Runtime.evaluate
 /// 立刻失败，而不是等 daemon 侧的 HTTP 超时结束。
 ///   - 有采集/拦截用途（network/console/Fetch）的 tab **不能**拆：返回 cancelled:false + reason:'in_use'，
@@ -5910,12 +5910,12 @@ async function handleCancelCommand(msg) {
 }
 
 // ---------------------------------------------------------------------------
-// 握手前的对端鉴权
+// 握手前的对端鉴权（BG-02 / 契约 §3.1）
 //
 // daemon 在 upgrade 成功后立刻下发 {"type":"ws_hello",v,nonce,proof,auth_required}，
 // proof = HMAC-SHA256(key=wsToken, msg=nonce + "|" + extension_id) 的小写 hex。
 // 扩展只有在算出同一 proof 之后才发 ext_ready —— 否则「谁绑上了端口谁就是 daemon」，
-// 本机任意进程都能拿全量标签并下发 exec。
+// 本机任意进程都能拿全量标签并下发 exec（BG-02 的完整攻击链）。
 //
 // wsToken 为空时保持历史行为：onopen 立即发 ext_ready，ws_hello 直接忽略（老 daemon
 // 不发这一帧，也不能因此把兼容链路卡死）。
@@ -6031,7 +6031,7 @@ async function handleDaemonAuthHello(socket, data) {
 async function sendExtReady(socket) {
   if (ws !== socket) return;
   // daemon 在 accept 之后就在等 ext_ready：这里任何一步抛错都不能让它永不发出，
-  // 否则 daemon 侧所有命令超时、扩展侧 popup 还显示「已连接」，故障极难定位。
+  // 否则 daemon 侧所有命令超时、扩展侧 popup 还显示「已连接」，故障极难定位（EXT-03）。
   const warnings = wsOpenWarnings;
   wsOpenWarnings = [];
   let tabs = [];
@@ -6062,10 +6062,10 @@ async function sendExtReady(socket) {
     console.log('[TMWD-WS] Sent ext_ready with', tabs.length, 'tabs',
       warnings.length ? ('warnings: ' + warnings.join(' | ')) : '');
   }
-  // ext_ready 必须先发（daemon 靠它建会话表），再按序补发断线期间积累的消息；
+  // P2-15：ext_ready 必须先发（daemon 靠它建会话表），再按序补发断线期间积累的消息；
   // 队列里可能有断线时的旧 tab 快照，所以最后再排一次 tabs_update 保证以最新状态收尾。
   flushWsSendQueue(socket);
-  // 断线时快照被保留（detach 走 keepPersisted），这里补一次恢复，
+  // EXT-27：断线时快照被保留（detach 走 keepPersisted），这里补一次恢复，
   // 兜住「冷启动时 debugger/daemon 还没就绪，首次 restore 失败」的情况。
   ensureDebugSessionsRestoredOnReconnect();
   scheduleTabsUpdate();
@@ -6121,8 +6121,8 @@ async function connectWSInner() {
     wsTrustMode = 'compat';
   }
   if (ws && ws.readyState <= 1) return; // CONNECTING or OPEN
-  // 记录「真正开始尝试建连」的时刻：scheduleProbe 用它避免刚试过又立刻排一轮，
-  // keepalive 用它判断一次握手是否已经等太久（CONNECTING 分支）。
+  // 记录「真正开始尝试建连」的时刻：scheduleProbe 用它避免刚试过又立刻排一轮（EXT-04），
+  // keepalive 用它判断一次握手是否已经等太久（EXT-07 的 CONNECTING 分支）。
   lastConnectAttemptAt = Date.now();
   if (!(await isServerAlive())) {
     console.warn('[TMWD-WS] Server not ready, retrying later:', maskWsUrl(getWsConnectUrl()));
@@ -6147,7 +6147,7 @@ async function connectWSInner() {
     return;
   }
   ws = socket;
-  // keepalive 以前只在 onopen 里排期。socket 卡在 CONNECTING（daemon accept 了
+  // E1-03：keepalive 以前只在 onopen 里排期。socket 卡在 CONNECTING（daemon accept 了
   // 但 upgrade 不回、或中间有代理吞掉握手）时 onopen 永远不来，于是没有任何 alarm 去
   // 判 WS_CONNECT_TIMEOUT_MS 并丢弃这条死 socket，`ws` 会一直挡着后续 connectWS。
   // 拿到 socket 后立刻排期，CONNECTING 分支就在冷启动第一次建连时也可达。
@@ -6159,7 +6159,7 @@ async function connectWSInner() {
   socket.onopen = guardSocketHandler('ws-onopen', socket, async () => {
     console.log('[TMWD-WS] Connected!');
     // 握手成功即视为「对端活着」的起点：否则刚连上、还没收到任何消息时，
-    // lastPongAt 会是上一代连接留下的旧值（或 0），静默判定会立刻误触发。
+    // lastPongAt 会是上一代连接留下的旧值（或 0），静默判定会立刻误触发（P2-22）。
     if (ws === socket) { lastPongAt = Date.now(); wsIdleWarned = false; }
     cancelFastReconnect();
     // 心跳 / 保活 / alarm 与鉴权无关，必须在 onopen 就排期：等 ws_hello 的那几秒里
@@ -6168,7 +6168,7 @@ async function connectWSInner() {
     try { scheduleKeepalive(); } catch (e) { wsOpenWarnings.push('scheduleKeepalive: ' + ((e && e.message) || e)); }
     try { startWsHeartbeat(socket); } catch (e) { wsOpenWarnings.push('wsHeartbeat: ' + ((e && e.message) || e)); }
     try { ensureWsHeartbeatAlarm(); } catch (e) { wsOpenWarnings.push('wsHeartbeatAlarm: ' + ((e && e.message) || e)); }
-    // 契约 §3.1：本地配了 token 时**不得**立即发 ext_ready。任何本机进程都能在
+    // BG-02 / 契约 §3.1：本地配了 token 时**不得**立即发 ext_ready。任何本机进程都能在
     // daemon 未监听的窗口绑定 127.0.0.1:端口；先验 daemon 是否真持有同一 token，
     // 否则对方能直接拿到全量标签并下发 exec（本地提权到完全接管浏览器）。
     if (wsToken) {
@@ -6186,7 +6186,7 @@ async function connectWSInner() {
       return;
     }
     if (!data) return;
-    // 任何入站帧都刷新「对端活着」的时间戳；只认当前 socket，
+    // 任何入站帧都刷新「对端活着」的时间戳（P2-22）；只认当前 socket，
     // 过期 socket 的迟到消息不能给新连接续命（guardSocketHandler 已挡一层）。
     if (ws === socket) { lastPongAt = Date.now(); wsIdleWarned = false; }
     // 契约 §3.1：ws_hello 是握手帧，没有 id，必须在「无 id 直接丢」之前拦下来。
@@ -6195,7 +6195,7 @@ async function connectWSInner() {
       await handleDaemonAuthHello(socket, data);
       return;
     }
-    // 应用层心跳的回应（{type:'pong'}，无 id）。：这是唯一的 RTT 证据，
+    // 应用层心跳的回应（{type:'pong'}，无 id）。BG-12：这是唯一的 RTT 证据，
     // 旧实现把「任何入站消息」当 pong 刷新，链路半开时永远判不出来。
     if (data.type === 'pong') {
       if (lastPingAt) lastPongRttMs = Date.now() - lastPingAt;
@@ -6210,13 +6210,13 @@ async function connectWSInner() {
       sendWsCommandResponse(socket, data.id, { type: 'error', id: data.id, error: 'code 缺失或无效' });
       return;
     }
-    // 同一条命令 id 只执行一次。daemon 侧的 60s 回放窗口 / HTTP 超时重试
+    // BG-08：同一条命令 id 只执行一次。daemon 侧的 60s 回放窗口 / HTTP 超时重试
     // 会把**同一条**命令再下发一次；旧实现没有去重，副作用（点击、提交、注入）会翻倍。
     const ledger = wsCommandBegin(data.id);
     if (ledger.duplicate) {
       const prior = ledger.prior;
       if (prior.state === 'running') {
-        // 不立即回 duplicate_inflight —— 长命令可能还要几十秒才结束，
+        // P2-13：不立即回 duplicate_inflight —— 长命令可能还要几十秒才结束，
         // 直接拒绝会把「慢但会成功」变成确定性失败。挂起等原命令的终态再回放同一条结果；
         // 只有等不到（超时 / 原命令没回包被释放）才退化为 duplicate_inflight。
         // 注意这里**不改登记状态**：原命令仍是 running，它稍后产生的真实结果才是终态。
@@ -6246,7 +6246,7 @@ async function connectWSInner() {
       if (typeof code === 'string') {
         try { const p = JSON.parse(code); if (p && typeof p === 'object') code = p; } catch (_) {}
       }
-      // 报告方案 C：strict 档位下，无 token 的连接视为「对端身份未确认」，
+      // BG-02 / 报告方案 C：strict 档位下，无 token 的连接视为「对端身份未确认」，
       // 只放行只读命令。默认 compat 不做任何拦截（既有部署零变化）。
       const cmdName = (typeof code === 'object' && code && code.cmd) ? String(code.cmd) : (typeof code === 'string' ? 'exec' : '');
       if (!wsTrustAllowsCommand(cmdName)) {
@@ -6300,7 +6300,7 @@ async function connectWSInner() {
     }
   });
   socket.onclose = async (event) => {
-    // ：整个 onclose 都必须用 `ws === socket` 守卫。旧 socket 迟到的 close
+    // P2-14 / BG-03：整个 onclose 都必须用 `ws === socket` 守卫。旧 socket 迟到的 close
     // 曾经也会执行 detachAllDebugSessions('ws-close')，把**新连接**刚重建的
     // Fetch/Network 会话和 attach 全拆掉（表现为「刚连上就丢拦截、横幅又消失」）。
     if (ws !== socket) {
@@ -6310,7 +6310,7 @@ async function connectWSInner() {
     try {
       await onSocketClosed(socket, event);
     } catch (e) {
-      // onclose 里的任何兜底动作（detach / persist / clear alarm）都不允许
+      // BG-01：onclose 里的任何兜底动作（detach / persist / clear alarm）都不允许
       // 把重连调度一起带走 —— 单次异常不能变成「永久断连、只能手动重载扩展」。
       console.warn('[TMWD-WS] onclose 处理异常（已兜底，恢复调度不受影响）:', (e && e.message) || e);
     } finally {
@@ -6325,7 +6325,7 @@ async function connectWSInner() {
   };
 }
 
-/// onclose 的实质处理，每一步各自兜底：任何一步失败都不影响其它步骤，
+/// onclose 的实质处理，每一步各自兜底（BG-01）：任何一步失败都不影响其它步骤，
 /// 真正的恢复调度由调用方的 finally 保证。
 async function onSocketClosed(socket, event) {
   console.log('[TMWD-WS] Disconnected');
@@ -6334,7 +6334,7 @@ async function onSocketClosed(socket, event) {
   // 对一条已关闭的 socket 做鉴权失败处理（重复排一次 probe）。
   clearDaemonAuth();
   forgetDebugRestoreMemo();
-  // 连接没了，常驻心跳 alarm 必须停掉（否则每次唤醒都是空转）。
+  // BG-13：连接没了，常驻心跳 alarm 必须停掉（否则每次唤醒都是空转）。
   try {
     await clearWsHeartbeatAlarm();
   } catch (e) {
@@ -6372,14 +6372,14 @@ async function onSocketClosed(socket, event) {
 
 function reconnectWS() {
   const previous = ws;
-  // 必须走 discardSocket（摘掉 onopen/onmessage/onclose 再 close）。
+  // BG-03：必须走 discardSocket（摘掉 onopen/onmessage/onclose 再 close）。
   // 旧实现只置空 onclose，旧 socket 残留的 onmessage 仍会把迟到帧当新命令执行，
   // 与 onclose 里已有的 `ws !== socket` 守卫形成不对称。
   ws = null;
   // 换代时旧 socket 的 ws_hello 定时器同样作废，否则它会误判新连接鉴权失败。
   clearDaemonAuth();
   if (previous) discardSocket(previous, 'reconnect');
-  // 主动换代时把心跳 / 保活 / probe 的排期一起作废，
+  // BG-13：主动换代时把心跳 / 保活 / probe 的排期一起作废，
   // 旧 socket 的 timer 与 alarm 不该在新连接上继续空转。
   clearWsHeartbeatAlarm().catch(() => null);
   cancelFastReconnect();
@@ -6392,7 +6392,7 @@ function reconnectWS() {
 // 配置变更（token / 端口 / 信任档位）后立即重建连接。
 // 走 storage.onChanged 是刻意的：popup、控制台、未来的 CLI 都写同一个 storage，
 // 只有这里统一响应，才不会出现「某个入口改了配置却不生效」。
-// 以前只监听 wsToken，wsPort 改了必须等下一次 SW 重启才生效。
+// BG-13：以前只监听 wsToken，wsPort 改了必须等下一次 SW 重启才生效。
 chrome.storage?.onChanged?.addListener?.((changes, area) => {
   if (area !== 'local' || !changes) return;
   bgTask('storage.onChanged', () => {
@@ -6469,9 +6469,9 @@ swGlobal?.addEventListener?.('unhandledrejection', (event) => {
 // SW 每次求值都 +1：随 ext_ready 上报，仅供 daemon 做「换代检测」（见上方 RESTART_SEQ 注释）。
 ensureRestartSeq().catch(swallow('restartSeq'));
 // 冷启动恢复：debugSessions 是内存态，但浏览器侧的 Fetch 拦截 / Network / Runtime 采集
-// 仍然生效。恢复由扩展自己完成（单飞 promise，requestPaused 也会 await 它，见），
+// 仍然生效。恢复由扩展自己完成（单飞 promise，requestPaused 也会 await 它，见 P1-13），
 // 必须在 connectWS 之外独立跑，且失败不影响后续启动流程。
-// alarm 唤醒也会重新求值本模块，这里用「本浏览器会话已恢复过」标记避免反复 attach。
+// BG-07：alarm 唤醒也会重新求值本模块，这里用「本浏览器会话已恢复过」标记避免反复 attach。
 ensureDebugSessionsRestoredOnBoot().catch(swallow('restoreDebugSessions'));
 connectWS().catch(swallow('connectWS'));
 syncPersistBoot().catch(swallow('syncPersistBoot'));
@@ -6490,7 +6490,7 @@ chrome.runtime?.onInstalled?.addListener?.(() => {
 
 // Sync tab list on changes
 async function sendTabsUpdate() {
-  // 不再因为「此刻没连上」就 return —— 断线期间的标签变化会随 socketSend 入队，
+  // P2-15：不再因为「此刻没连上」就 return —— 断线期间的标签变化会随 socketSend 入队，
   // 重连后按序补发；onopen 之后还会再排一次，保证最终状态一定是最新的。
   const socket = ws;
   // 与 ext_ready 用同一个过滤函数：两处口径不一致会让 daemon 看到 tab「先出现后消失」。
@@ -6507,7 +6507,7 @@ async function sendTabsUpdate() {
   }));
 }
 // Sync tab list on changes。
-// 这里**不做 setTimeout 去抖**：定时器只在内存里，SW 一被回收这次更新就
+// 这里**不做 setTimeout 去抖**（EXT-22）：定时器只在内存里，SW 一被回收这次更新就
 // 永久丢失，daemon 侧的 tab 列表会一直停在旧状态（表现为「刚打开的标签页看不到」）。
 // tabs 事件本身不密集（一次导航最多 onCreated/onUpdated/onRemoved 几条），用
 // 「同时只跑一个、期间有新事件就在结束后补一次」替代，既不刷屏也不会丢。
@@ -6534,15 +6534,15 @@ function scheduleTabsUpdate() {
 if (chrome.webNavigation?.onCommitted?.addListener) {
   chrome.webNavigation.onCommitted.addListener((details) => {
     if (details.frameId !== 0) return;
-    // 这个监听器整段是异步的（持久注入重放），任何一步抛错都必须兜住，
+    // BG-14：这个监听器整段是异步的（持久注入重放），任何一步抛错都必须兜住，
     // 否则会变成未处理拒绝，且失败点完全不可见。
     bgTask('persistReinject', async () => {
       // boot 脚本已经覆盖 document_start 时不再重复执行，避免 hook 被套两层。
       if (persistBootReady) return;
       // persistBootReady 只是内存标志，SW 冷启动窗口内它是 false，而 boot 脚本可能
-      // 已经在跑 → 这里再重放一次就会执行两遍。用「本次导航」的一次性去重挡住。
+      // 已经在跑 → 这里再重放一次就会执行两遍。用「本次导航」的一次性去重挡住（EXT-10）。
       if (!(await claimPersistInjection(details.tabId, details.frameId, details.url))) return;
-      // 先清过期条目，避免把死配置当成「这页有注入」反复重放。
+      // B1：先清过期条目，避免把死配置当成「这页有注入」反复重放。
       let map = {};
       try {
         const pruned = await pruneExpiredPersistInjections();
@@ -6576,13 +6576,13 @@ chrome.tabs?.onRemoved?.addListener?.((tabId) => {
   // 否则 debugSessions 会为每个关闭过的标签留一份 requests/logs，越积越大。
   chrome.alarms?.clear?.(debugDetachAlarmName(tabId));
   debugSessions.delete(tabId);
-  // 同步删掉持久化条目：tab 已经不在了，restore 只会白试一次（增量写入口）。
+  // 同步删掉持久化条目：tab 已经不在了，restore 只会白试一次（P1-12 的增量写入口）。
   markDebugTabTouched(tabId);
   persistDebugInterceptState().catch(() => null);
   scheduleTabsUpdate();
 });
 chrome.tabs?.onCreated?.addListener?.(() => scheduleTabsUpdate());
-// 切换标签也必须刷新。`tabs[].active` 只由 daemon 侧的快照提供，缺这条监听时
+// P1-12：切换标签也必须刷新。`tabs[].active` 只由 daemon 侧的快照提供，缺这条监听时
 // 用户切到别的标签后 daemon 仍认为旧标签是 active，`atb --tab current` 会打到上一个标签。
 // sendTabsUpdate 每次都是全量快照（含 active 字段），所以不存在「增量不覆盖」的问题。
 chrome.tabs?.onActivated?.addListener?.(() => scheduleTabsUpdate());

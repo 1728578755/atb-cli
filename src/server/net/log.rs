@@ -1,6 +1,6 @@
 use super::*;
 
-/// 单条日志里 `body` / `url` / `headers` 保留的字符上限。
+/// 单条日志里 `body` / `url` / `headers` 保留的字符上限（NET-06）。
 ///
 /// 合并两份日志时，任何一条的响应体都可能是一整页 HTML 或一段 base64，
 /// 不设上限就会让一次 `net log` 的回包达到几十 MB。值域 `256..=1M`，默认 8192。
@@ -74,7 +74,7 @@ pub(crate) async fn merge_net_log(
     timeout: Duration,
 ) -> Value {
     let mut items: Vec<Value> = Vec::new();
-    // CDP 侧取日志失败时不能静默：`sources.cdp=0` 与「确实没有日志」无法区分。
+    // CDP 侧取日志失败时不能静默：`sources.cdp=0` 与「确实没有日志」无法区分（B-12）。
     let mut cdp_error: Option<String> = None;
     let include_page = log_source != "cdp";
     let include_cdp = log_source != "page";
@@ -132,7 +132,7 @@ pub(crate) async fn merge_net_log(
                 .unwrap_or(false)
         });
     }
-    // 统计口径统一：先过滤、再截断，最后按同一份条目集合数 `sources`，
+    // 统计口径统一（NET-06）：先过滤、再截断，最后按同一份条目集合数 `sources`，
     // 保证 `count == sources.page + sources.cdp`。旧实现 `sources` 数的是过滤前的
     // 条目，`count` 数的是过滤后的，于是 `net log --match foo` 会出现
     // `count: 0, sources: {page: 120}` 这种自相矛盾的输出。

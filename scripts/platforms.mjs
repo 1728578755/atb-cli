@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // 平台清单读取器：`scripts/platforms.json` 是唯一真相源，本文件只做「读取 + 派生」，
-// 不持有任何平台数据。
+// 不持有任何平台数据（PKG-17）。
 //
 // 为什么要有这一层：
-//   平台清单此前在多个脚本与 npm/bin/atb.js、
+//   平台清单此前在 sync-optional-deps.mjs、package-platform.mjs、npm/bin/atb.js、
 //   publish.yml 的 matrix、mirror-sync 的 packages 数组里各写一遍，5+ 处手工同步。
 //   漏一处的后果不是报错而是「静默错配」：package.json 有该平台包、matrix 不构建它，
 //   用户 npm 装到的 optionalDependency 永远 404。
@@ -60,7 +60,7 @@ function main(argv) {
     return 0;
   }
   const pkgPath = join(ROOT, 'package.json');
-  const baseName = existsSync(pkgPath) ? JSON.parse(readFileSync(pkgPath, 'utf8')).name : '@g1728578755/atb';
+  const baseName = existsSync(pkgPath) ? JSON.parse(readFileSync(pkgPath, 'utf8')).name : '@sleepinsummer/atb';
   if (argv.includes('--npm-packages')) {
     for (const name of [baseName, ...platformPackageNames(baseName, platforms)]) console.log(name);
     return 0;

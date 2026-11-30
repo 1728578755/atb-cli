@@ -328,7 +328,7 @@ window.__abcChlSeenAt = Date.now();   // 记录「第一次判定为拦截」的
 2. 入口改用
    `Object.defineProperty(window, '__abcChallenge', { value, writable:true, enumerable:false, configurable:true })`：
    `Object.keys(window)` / `for...in` 看不到，`delete window.__abcChallenge` 返回 `true`，
-   `stealth scrub` 不会永远把 `remaining` 报成非空。
+   `stealth scrub` 不会永远把 `remaining` 报成非空（PG-01）。
 3. 入口同时挂一个不可枚举的 `__abcOwn` 标记；`pageOp` 只执行带该标记的实现，
    页面抢先声明同名 `__abcChallenge` 时直接拒绝，不会执行页面提供的实现。
 4. 脚本里**不再写任何其他 `window.*` 全局**，时间戳改由 daemon 侧计；

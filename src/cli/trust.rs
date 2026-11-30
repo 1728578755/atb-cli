@@ -4,11 +4,11 @@ use clap::{Args, Parser, Subcommand};
 
 /// 用户主目录（`~` 展开用）。
 ///
-// 以前是「HOME → USERPROFILE」，与 daemon 的启动 cwd（`dirs::home_dir()`）
+/// CLIC-13：以前是「HOME → USERPROFILE」，与 daemon 的启动 cwd（`dirs::home_dir()`）
 /// 是两套口径。Windows/Git-Bash/WSL 下 `HOME` 常被改成别的目录，于是 `--out ~/x`
 /// 与 daemon 侧解析出的 `~` 指向不同位置。
 ///
-// 现在统一走 `config::home_dir()`（建立的唯一解析入口，内部即
+/// 现在统一走 `config::home_dir()`（ROOT-09 建立的唯一解析入口，内部即
 /// `dirs::home_dir()`）；`ATB_HOME` 只影响**配置目录**，不再影响 `~` 展开。
 pub(crate) fn home_dir() -> Result<PathBuf> {
     config::home_dir().ok_or_else(|| anyhow!("无法定位用户主目录"))
@@ -53,7 +53,7 @@ pub(crate) fn load_ws_trust_json_inner(path: &Path, allow_empty: bool) -> Result
         Ok(text) => text,
         // 文件不存在等于「未配置」，即兼容模式，不要报错。
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(json!({})),
-        // 配置读/解析失败要给稳定 error_code + 可执行修复建议，
+        // CLIC-16：配置读/解析失败要给稳定 error_code + 可执行修复建议，
         // 而不是让 anyhow 冒到 main 变成一句 `Error: ...`。
         Err(err) => {
             return Err(usage_failure(
@@ -159,7 +159,7 @@ pub(crate) fn save_ws_trust_json(path: &Path, value: &Value) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return result;
     }
-    // ：`ws-trust.json` 可能含握手 token，保护级别必须与
+    // CLIC-06 / SEC-02：`ws-trust.json` 可能含握手 token，保护级别必须与
     // `api-token` 对齐。统一复用 `config::restrict_file_and_backup_acl`
     // （Windows：去继承 ACE + 移除宽松 ACE + 只授权当前用户 SID；`.bak` 同样处理），
     // 不再在 CLI 侧维护第二份 icacls 逻辑。
@@ -204,7 +204,13 @@ fn ws_trust_permissions_are_private(path: &Path) -> bool {
 
 #[cfg(windows)]
 fn ws_trust_permissions_are_private(path: &Path) -> bool {
-    let Ok(output) = Command::new("icacls").arg(path).output() else {
+    // daemon 没有控制台：不加 CREATE_NO_WINDOW 时 icacls 会弹一个黑框。
+    // stdout 是 `.output()` 的管道，设置 creation_flags 不影响读取。
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new("icacls");
+    command.arg(path).creation_flags(CREATE_NO_WINDOW);
+    let Ok(output) = command.output() else {
         return false;
     };
     if !output.status.success() {
@@ -339,7 +345,7 @@ pub(crate) fn print_trust_state(
         "extension_ids": ids,
         "token_required": token_required,
         "enforcing": enforcing,
-        // `json!({"path": &Path})` 在非 UTF-8 路径上会 panic（serde 不支持 Path）。
+        // CLIC-14：`json!({"path": &Path})` 在非 UTF-8 路径上会 panic（serde 不支持 Path）。
         // 与其它输出口径一致，统一转成 display 字符串。
         "path": path.display().to_string(),
         "message": message,
@@ -363,7 +369,7 @@ pub(crate) fn print_trust_state(
     Ok(())
 }
 
-// `trust-extension` 的参数互斥/完整性校验。
+/// `trust-extension` 的参数互斥/完整性校验（CLIC-05）。
 ///
 /// 抽出来的原因：以前 `--dry-run` 只校验了 `--remove` 与 `--token` 冲突两项，
 /// 于是 `--list --clear`、`--clear <id>`、空参数在 dry-run 下都返回 `ok:true`，
@@ -416,14 +422,14 @@ fn validate_trust_args(args: &TrustExtensionArgs) -> Result<()> {
 
 pub(crate) fn run_trust_extension(args: TrustExtensionArgs) -> Result<()> {
     let path = ws_trust_path()?;
-    // dry-run 与真实分支共用同一套校验，避免「计划 ok、执行报错」。
+    // CLIC-05：dry-run 与真实分支共用同一套校验，避免「计划 ok、执行报错」。
     validate_trust_args(&args)?;
     // 扩展 ID 的格式校验与分支无关：非法 ID 在 dry-run 下也必须暴露。
     let extension_id = match args.extension_id.as_deref() {
         Some(raw) => Some(normalize_extension_id(raw)?),
         None => None,
     };
-    // `trust-extension --dry-run` 以前会真的改写 ws-trust.json。
+    // `trust-extension --dry-run` 以前会真的改写 ws-trust.json（P1-22）。
     if DRY_RUN.load(Ordering::Relaxed) {
         let action = if args.list {
             "list"
@@ -536,7 +542,7 @@ mod trust_args_tests {
 
     #[test]
     fn validate_rejects_invalid_combinations() {
-        // dry-run 曾经对这些组合返回 ok:true。
+        // CLIC-05：dry-run 曾经对这些组合返回 ok:true。
         assert!(validate_trust_args(&empty_args()).is_err(), "空参数应报错");
 
         let mut list_and_clear = empty_args();

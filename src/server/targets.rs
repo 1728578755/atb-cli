@@ -16,7 +16,7 @@ pub(crate) struct ResolvedTarget {
 /// 目标解析失败：带候选列表，智能体不用再跑一次 tabs 去猜。
 ///
 /// 旧实现只有 code/message/hint：`no_tabs` 一个码背了「桥断 / 真没标签 / 标签属于
-/// 另一 browser / 扩展过旧」四种病因，调用方无法决定重试策略。
+/// 另一 browser / 扩展过旧」四种病因，调用方无法决定重试策略（P1-3）。
 /// 现在补 `retryable` + `retry_after_ms`，与 sessions.rs 的 SessionSelectError 同一契约。
 pub(crate) struct TargetResolveError {
     pub(crate) code: &'static str,
@@ -44,7 +44,7 @@ impl TargetResolveError {
         }
     }
 
-    /// 桥断开类失败：唯一「等一等就能好」的病因（约定 3000ms 后再试）。
+    /// 桥断开类失败：唯一「等一等就能好」的病因（P1-3 约定 3000ms 后再试）。
     pub(crate) fn retryable(
         code: &'static str,
         message: impl Into<String>,
@@ -125,7 +125,7 @@ pub(crate) fn sort_tabs_canonical(tabs: &mut [TabInfo]) {
     });
 }
 
-/// 目标解析结果：解析出的目标 + 被范围过滤掉的「跨 agent」目标数。
+/// 目标解析结果：解析出的目标 + 被范围过滤掉的「跨 agent」目标数（TAB-06）。
 pub(crate) struct ResolvedTargets {
     pub(crate) targets: Vec<ResolvedTarget>,
     /// 因为属于**其它智能体**而被跳过的目标数；`scope:"all"` 时恒为 0。
@@ -145,7 +145,7 @@ fn owned_by_agent(owned: &Option<HashSet<String>>, tab: &TabInfo) -> bool {
 /// 这里是所有多目标命令的唯一入口：解析失败会给出候选标签页，
 /// 成功则在执行任何页面操作之前就把目标固定下来（不会出现「执行了一半才发现目标不存在」）。
 ///
-// `agent_scope`：`All` / `Ids` 是否按 `current_agent()` 的 `agent_opened` 过滤。
+/// `agent_scope`：`All` / `Ids` 是否按 `current_agent()` 的 `agent_opened` 过滤（TAB-06）。
 /// 默认 `true`（`/multi` 不给 scope 时由 `ATB_MULTI_SCOPE` 决定，默认 `agent`）。
 pub(crate) async fn resolve_targets(
     state: &AppState,
@@ -170,7 +170,7 @@ pub(crate) async fn resolve_targets(
     let candidates = || tab_candidates(&tabs, 20);
 
     if tabs.is_empty() {
-        // 旧实现四种病因共用一个 no_tabs：桥断开该等 3 秒重试、过滤错该改
+        // 旧实现四种病因共用一个 no_tabs（P1-3）：桥断开该等 3 秒重试、过滤错该改
         // --browser、真没标签该 open——调用方拿一个码分不出来。现在按快照细分。
         let driver = state.driver.read().await;
         let global_active = driver.sessions.values().filter(|s| s.is_active()).count();
@@ -200,7 +200,7 @@ pub(crate) async fn resolve_targets(
     }
 
     let mut resolved: Vec<ResolvedTarget> = Vec::new();
-    // TA：默认范围是「本 agent 通过 open 登记过的标签」。旧实现不做归属过滤，
+    // TAB-06：默认范围是「本 agent 通过 open 登记过的标签」。旧实现不做归属过滤，
     // `--tab all` 会把别人的标签一起操作（多智能体/多用户共用同一浏览器时串线）。
     let owned: Option<HashSet<String>> = if agent_scope {
         let opened = state.agent_opened.lock().await;
@@ -219,7 +219,7 @@ pub(crate) async fn resolve_targets(
     match spec {
         TargetSpec::Default => {
             // 真实执行路径（`select_tab`）优先用「本智能体的默认目标」，dry-run 也必须
-            // 用同一个，否则报告的目标与真正打的目标不是同一个（CLI 一致性）。
+            // 用同一个，否则报告的目标与真正打的目标不是同一个（P3 CLI 一致性）。
             let agent = current_agent();
             let agent_key = {
                 let defaults = state.agent_defaults.lock().await;
@@ -300,7 +300,7 @@ pub(crate) async fn resolve_targets(
                     .iter()
                     .filter(|tab| tab.tab_id == *id || tab.session_key == *id)
                     .collect();
-                // TA：先按归属过滤，再判 0/1/多。这样「同一个 tab_id 在别的
+                // TAB-06：先按归属过滤，再判 0/1/多。这样「同一个 tab_id 在别的
                 // profile 里也有一份」不会被误报成歧义——不属于本 agent 的那份
                 // 本来就不该被看见。
                 let matches: Vec<&TabInfo> = all_matches
@@ -317,7 +317,7 @@ pub(crate) async fn resolve_targets(
                 match matches.len() {
                     0 => missing.push(id.clone()),
                     // 同一个 tab_id 可能同时属于多个 profile；单目标端点会报歧义，
-                    // `/multi` 以前静默取首个，导致「同一写法、不同目标」（CLI 一致性）。
+                    // `/multi` 以前静默取首个，导致「同一写法、不同目标」（P3 CLI 一致性）。
                     1 => resolved.push(resolved_from_tab(resolved.len(), matches[0])),
                     _ => ambiguous.push(format!(
                         "{id}（{} 个会话：{}）",
@@ -341,7 +341,7 @@ pub(crate) async fn resolve_targets(
             }
             if !missing.is_empty() {
                 // 旧实现一律 target_not_found「找不到标签页」：跨 browser / 扩展重载后
-                // 整批 tab_id 失效时，把「实例下线」说成「id 写错」，误导排障。
+                // 整批 tab_id 失效时，把「实例下线」说成「id 写错」，误导排障（P1-2）。
                 // 现在查全表（含已断开）细分三种病因。
                 let driver = state.driver.read().await;
                 let active_hit = missing.iter().any(|id| {
@@ -473,7 +473,7 @@ pub(crate) async fn resolve_targets(
                 .iter()
                 .filter(|tab| {
                     // `wanted` 已经是小写；`eq_ignore_ascii_case` 只处理 ASCII，
-                    // 非 ASCII 大写标题（CAFÉ / ЗАКАЗ）永远匹配不上。
+                    // 非 ASCII 大写标题（CAFÉ / ЗАКАЗ）永远匹配不上（P3）。
                     // 正确做法：两组都用 `to_lowercase()`（Unicode 感知）比较。
                     tab.group_title
                         .as_deref()
@@ -500,7 +500,7 @@ pub(crate) async fn resolve_targets(
 
     if resolved.is_empty() {
         if skipped_foreign > 0 {
-            // TA：全部目标都被归属过滤掉了——这是「范围」问题，不是「没有标签」，
+            // TAB-06：全部目标都被归属过滤掉了——这是「范围」问题，不是「没有标签」，
             // 直接说清楚并给出逃生口，否则调用方只会反复重试或以为浏览器空了。
             return Err(TargetResolveError::new(
                 "target_scope_empty",
@@ -513,7 +513,7 @@ pub(crate) async fn resolve_targets(
         }
         return Err(TargetResolveError::new(
             // 旧码 no_targets 病因不明；统一为 no_target_tabs（桥/会话没问题，
-            // 只是过滤或解析后没有目标），与 select_tab 路径共用同一语义。
+            // 只是过滤或解析后没有目标），与 select_tab 路径共用同一语义（P1-3）。
             "no_target_tabs",
             "目标解析结果为空",
             "检查 --browser / --profile 过滤条件是否把所有标签页都排除了",
@@ -521,7 +521,7 @@ pub(crate) async fn resolve_targets(
         .with_candidates(candidates()));
     }
     // `--tab @1,@1` / `--tab 111,111` 会把同一个会话解析成两个目标，`/multi` 于是并发
-    // 执行两次同一条命令：提交按钮被点两次、输入被追加两次。
+    // 执行两次同一条命令：提交按钮被点两次、输入被追加两次（P1-09）。
     // 按 session_key 去重，保留首次出现的 index。
     let mut seen: HashSet<String> = HashSet::with_capacity(resolved.len());
     resolved.retain(|target| seen.insert(target.session_key.clone()));

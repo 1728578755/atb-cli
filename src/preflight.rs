@@ -69,7 +69,7 @@ pub enum SelectorKind {
 
 /// 判断一个 `--target` / 选择器字符串该按哪种语法检查。
 ///
-/// 判定顺序按 固定，避免「必然失败的输入被当成合法 CSS 静默放过」：
+/// 判定顺序按 P2-08 固定，避免「必然失败的输入被当成合法 CSS 静默放过」：
 /// 1. 以 `(` 开头、内部含 `//` 或 `/` → 括号包着的 XPath；
 /// 2. 以 `/`、`./`、`.//`、`..` 开头 → 路径式 XPath；
 /// 3. `id("x")` / `name(` / `xpath(` 这类函数式写法 → XPath 函数；
@@ -93,7 +93,7 @@ pub fn selector_kind(selector: &str) -> SelectorKind {
 }
 
 /// `id("x")` / `name(..)` / `xpath(..)` 这些是 XPath 1.0 函数，CSS 里没有对应的
-/// 裸函数写法，所以按 XPath 检查括号。
+/// 裸函数写法，所以按 XPath 检查括号（P2-08）。
 fn is_xpath_function_form(trimmed: &str) -> bool {
     const FUNCTIONS: &[&str] = &[
         "id(",
@@ -188,7 +188,7 @@ fn is_snapshot_ref(text: &str) -> bool {
 
 /// 括号 / 引号配平检查，错误里带行列号。
 ///
-/// **先查引号，再查括号**：`input[name="q` 里看起来是第 6 列的 `[` 没闭合，
+/// **先查引号，再查括号**（P2-09）：`input[name="q` 里看起来是第 6 列的 `[` 没闭合，
 /// 真正的原因是引号把后面整个吞了。先报括号会把用户引向错误的修改方向，多行输入时
 /// 括号分支还不带引号位置。
 fn check_balanced(text: &str, label: &str, pairs: &[(char, char)]) -> Result<(), Problem> {
@@ -356,7 +356,7 @@ pub fn validate_js(code: &str) -> Result<(), Problem> {
         Single,
         Double,
         Template,
-        /// 正则字面量 `/.../flags`：里面的括号、引号都不参与配平。
+        /// 正则字面量 `/.../flags`：里面的括号、引号都不参与配平（P2-11）。
         Regex,
     }
 
@@ -366,7 +366,7 @@ pub fn validate_js(code: &str) -> Result<(), Problem> {
     let mut escaped = false;
     let mut index = 0usize;
     // 未闭合字面量的起始位置：EOF 时的错误必须指回「从哪开始」，只报文件末尾
-    // 对排查长脚本没有帮助。
+    // 对排查长脚本没有帮助（B12 / A12）。
     let mut block_comment_start: Option<usize> = None;
     let mut string_start: Option<(usize, char)> = None;
     let mut template_start: Option<usize> = None;
@@ -374,13 +374,13 @@ pub fn validate_js(code: &str) -> Result<(), Problem> {
     let mut template_expr_depth: Vec<usize> = Vec::new();
     // `/` 是正则开头还是除号，取决于前一个有效 token 是不是「操作数」：
     // `return /[)]/` 是正则，`a / b` 是除号。少了这个状态机，`/[)]/` 会被当成
-    // 除号 + 括号，报「`[` 没有闭合」。
+    // 除号 + 括号，报「`[` 没有闭合」（P2-11）。
     let mut expect_operand = true;
     let mut regex_in_class = false;
     let mut regex_start = 0usize;
     // 前一个有效 token 是不是闭合括号（`}` / `]` / `)`）。闭合括号之后的 `/` 既可能
     // 是除号（`(a+b)/2`），也可能是「语句块结束后新起的正则」（`{a:1}\n/[)]/`），
-    // 需要向前看才能分清。
+    // 需要向前看才能分清（R1-09）。
     let mut last_closed_bracket = false;
 
     while index < chars.len() {
@@ -485,7 +485,7 @@ pub fn validate_js(code: &str) -> Result<(), Problem> {
                 } else if ch == '/' {
                     if expect_operand {
                         // 期待操作数时 `/` 是正则开头（`/[)]/`、`/["']/`、`/a/*2`
-                        // 都是浏览器里合法的 JS）。按除号/块注释解析会误报。
+                        // 都是浏览器里合法的 JS）。按除号/块注释解析会误报（P2-11）。
                         mode = Mode::Regex;
                         regex_in_class = false;
                         regex_start = index;
@@ -493,7 +493,7 @@ pub fn validate_js(code: &str) -> Result<(), Problem> {
                     } else if just_closed && regex_has_terminator(&chars, index + 1) {
                         // `}` / `]` / `)` 之后紧跟 `/`：同一行后面还有未转义的 `/` 时
                         // 按正则处理（`{a:1}\n/[)]/.test(x)`），否则按除号处理
-                        // （`(a+b) / 2`）——两者在浏览器里都合法，必须靠向前看区分。
+                        // （`(a+b) / 2`）——两者在浏览器里都合法，必须靠向前看区分（R1-09）。
                         mode = Mode::Regex;
                         regex_in_class = false;
                         regex_start = index;
@@ -698,9 +698,9 @@ pub fn validate_js(code: &str) -> Result<(), Problem> {
 /// `(` / `{`。也就是「这里能不能是一个完整的正则字面量」。
 ///
 /// 正则字面量不能跨行，所以「同一行没有结尾 `/`」就说明这里更可能是除号
-// （`(a+b) / 2`）。扫描时跳过字符类 `[...]` 和转义字符。
+/// （`(a+b) / 2`）。扫描时跳过字符类 `[...]` 和转义字符（R1-09）。
 ///
-// 括号深度是 的收紧：`count(a) / (total / 100)` 里，`)` 后第一个 `/`
+/// 括号深度是 ROOT-01 的收紧：`count(a) / (total / 100)` 里，`)` 后第一个 `/`
 /// 后面紧跟着未闭合的 `(`，里面的 `/` 不是正则的结尾而是除号；旧实现把它当正则
 /// 起始，最终报「多了一个 `)`」。`{` 同理（`{a:1} / {b:2}`）。字符类里的括号
 /// 不参与深度（`/[(]/` 仍然能正确识别为正则）。
@@ -781,7 +781,7 @@ pub fn validate_open_target(target: &str) -> Result<(), Problem> {
             "invalid_target",
             format!("打开目标 {text:?} 以 - 开头，会被当成命令行参数"),
             // hint 必须是**真能跑通**的写法：之前建议 `atb open -- -draft.html`，但
-            // `--` 之后的参数在这里拿不到，仍然被同一条规则拒绝，形成死循环。
+            // `--` 之后的参数在这里拿不到，仍然被同一条规则拒绝，形成死循环（P2-10）。
             format!("加 ./ 前缀写成相对路径：`atb open ./{text}`；也可以用绝对路径"),
         )
         .with_example("atb open ./-draft.html")
@@ -793,7 +793,7 @@ pub fn validate_open_target(target: &str) -> Result<(), Problem> {
 /// 超时类数值的安全区间（秒）。
 ///
 /// `Duration::from_secs_f64` 遇到 NaN / 负数 / 超大值（例如 `1e300`）会直接 panic，
-/// 所以任何往下传超时的地方都必须先过 `clamp_timeout_seconds`。
+/// 所以任何往下传超时的地方都必须先过 `clamp_timeout_seconds`（P2-06）。
 pub const TIMEOUT_MIN_SECONDS: f64 = 0.1;
 pub const TIMEOUT_MAX_SECONDS: f64 = 3600.0;
 
@@ -801,7 +801,7 @@ pub const TIMEOUT_MAX_SECONDS: f64 = 3600.0;
 ///
 /// 非有限值（NaN/Inf）按最小值处理：宁可立刻超时并报错，也不要让命令静默挂一小时。
 // 旧注释声称 daemon 侧尚未接入，实际 server/state.rs 的 secs() 与 cli/http.rs 的 secs()
-// 都已走本函数，过期的 allow(dead_code) 连同该注释一并删除。
+// 都已走本函数（v8 修复），过期的 allow(dead_code) 连同该注释一并删除。
 pub fn clamp_timeout_seconds(value: f64) -> f64 {
     if !value.is_finite() {
         return TIMEOUT_MIN_SECONDS;
@@ -842,7 +842,7 @@ pub fn validate_existing_file(path: &str) -> Result<(), Problem> {
     Ok(())
 }
 
-/// 数值参数预检：NaN/Inf 报 `invalid_number`，越界报同一错误码。
+/// 数值参数预检：NaN/Inf 报 `invalid_number`，越界报同一错误码（P2-07）。
 ///
 /// 这里必须是**报错**而不是夹到边界：`json!` 会把 NaN 序列化成 `null`，daemon 侧
 /// `Option<f64>` 读到 `None` 后会静默用默认值，用户永远不知道参数被忽略。
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn unclosed_literals_report_start_position() {
-        // EOF 类错误必须指回字面量开始处，而不是只给一句没有位置的文案。
+        // B12 / A12：EOF 类错误必须指回字面量开始处，而不是只给一句没有位置的文案。
         let comment = validate_js("const a = 1;\n/* still open").unwrap_err();
         assert!(comment.message.contains("第 2 行"), "{}", comment.message);
 
@@ -950,7 +950,7 @@ mod tests {
 
     #[test]
     fn js_regex_literals_are_not_comments_or_brackets() {
-        // 三条都是浏览器里合法、但旧状态机会误报的写法。
+        // 三条都是浏览器里合法、但旧状态机会误报的写法（P2-11）。
         for code in ["return /[)]/.test(s)", "/[\"']/", "return /a/*2"] {
             assert!(validate_js(code).is_ok(), "{code}: {:?}", validate_js(code));
         }
@@ -964,7 +964,7 @@ mod tests {
     #[test]
     fn js_regex_after_closing_bracket_is_not_division() {
         // 语句块 / 数组下标结束后新起正则：旧状态机把 `/` 一律当除号，字符类里的
-        // `)` / `}` 于是被当成多余括号，报 invalid_js。
+        // `)` / `}` 于是被当成多余括号，报 invalid_js（R1-09）。
         for code in [
             "{a:1}\n/[)]/.test(x)",
             "if (a) { b(); }\n/[}]/.test(s)",
@@ -976,7 +976,7 @@ mod tests {
         assert!(validate_js("return (a + b) / 2").is_ok());
         assert!(validate_js("const x = (a) / 2; return x;").is_ok());
         assert!(validate_js("x = a / b; /re/.test(s)").is_ok());
-        // 除号后面是括号表达式时，括号里的 `/` 不是正则终止符。
+        // ROOT-01：除号后面是括号表达式时，括号里的 `/` 不是正则终止符。
         assert!(validate_js("return count(a) / (total / 100)").is_ok());
         assert!(validate_js("const ratio = (a + b) / (c / d); return ratio;").is_ok());
         assert!(validate_js("return (a) / ({x: 1}.x / 2)").is_ok());
@@ -1019,7 +1019,7 @@ mod tests {
 
     #[test]
     fn unclosed_quote_is_reported_before_brackets() {
-        // 旧实现会报「第 6 列的 `[` 没有闭合」，把用户引向错误方向。
+        // 旧实现会报「第 6 列的 `[` 没有闭合」，把用户引向错误方向（P2-09）。
         let err = validate_selector("input[name=\"q").unwrap_err();
         assert_eq!(err.code, "invalid_selector");
         assert!(err.message.contains("引号"), "{}", err.message);
@@ -1042,7 +1042,7 @@ mod tests {
     fn leading_dash_target_hint_is_actually_usable() {
         let err = validate_open_target("-draft.html").unwrap_err();
         assert!(err.hint.contains("./-draft.html"), "{}", err.hint);
-        // hint 里给的写法自己必须能通过预检，否则就是死循环。
+        // hint 里给的写法自己必须能通过预检，否则就是死循环（P2-10）。
         assert!(validate_open_target("./-draft.html").is_ok());
     }
 
@@ -1054,7 +1054,7 @@ mod tests {
         assert!(timeout_clamped(f64::NAN));
         assert_eq!(clamp_timeout_seconds(5.0), 5.0);
         assert!(!timeout_clamped(5.0));
-        // 真正构造一次 Duration，确认 clamp 之后不会再 panic。
+        // 真正构造一次 Duration，确认 clamp 之后不会再 panic（P2-06）。
         let _ = std::time::Duration::from_secs_f64(clamp_timeout_seconds(1e300));
     }
 }
@@ -1063,7 +1063,7 @@ mod tests {
 ///
 /// 这些字段在 CLI 侧一定来自 f64 参数，所以 JSON 里出现 `null` 只可能是 NaN/Inf
 /// （`json!` 把非有限浮点序列化成 null）——必须报 `invalid_number`，不能默认放过，
-/// 否则 daemon 的 `Option<f64>` 会读成 None 并静默使用默认值。
+/// 否则 daemon 的 `Option<f64>` 会读成 None 并静默使用默认值（P2-07）。
 const NUMERIC_FIELDS: &[(&str, f64, f64)] = &[
     ("timeout", TIMEOUT_MIN_SECONDS, TIMEOUT_MAX_SECONDS),
     (
@@ -1084,7 +1084,7 @@ const NUMERIC_FIELDS: &[(&str, f64, f64)] = &[
     ("x", 0.0, 100_000.0),
     ("y", 0.0, 100_000.0),
     // 计数 / 字节类的 usize 参数：JSON 里是整数，但同样可能被写成 1e300 / NaN。
-    // 上限取「正常用得到、又不会把内存吃光」的数量级，不要压过合法取值。
+    // 上限取「正常用得到、又不会把内存吃光」的数量级，不要压过合法取值（R1-10）。
     ("limit", 0.0, 1_000_000.0),
     ("max_nodes", 0.0, 1_000_000.0),
     ("max_chars", 0.0, 10_000_000.0),
@@ -1094,7 +1094,7 @@ const NUMERIC_FIELDS: &[(&str, f64, f64)] = &[
 /// 顶层、`params` / `args` 以及 `steps[*]` 里的数值字段都要查。
 ///
 /// 动作类命令把坐标/滚动量放在 `params` 里；batch / run 把每一步的参数放在
-/// `steps[*].args`，只查顶层会漏掉整条管道里的非法超时。
+/// `steps[*].args`，只查顶层会漏掉整条管道里的非法超时（R1-10）。
 fn check_numeric_fields(payload: &Value) -> Result<(), Problem> {
     let mut sources: Vec<&Value> = vec![payload];
     for key in ["params", "args"] {
@@ -1187,7 +1187,7 @@ pub fn preflight_payload(op: &str, payload: &Value) -> Result<(), Problem> {
     };
     // exec 也接受扩展协议 JSON（内部控制帧），但那必须是 daemon 构造的：
     // 只有带 `__atb_internal_cmd:true` 且 cmd 在内部白名单内才跳过 JS 预检。
-    // 用户脚本里自然写出的 `{"cmd":"status"}` 不再被当成控制命令。
+    // 用户脚本里自然写出的 `{"cmd":"status"}` 不再被当成控制命令（NET-17）。
     check_numeric_fields(payload)?;
 
     match op {
@@ -1228,7 +1228,7 @@ pub fn preflight_payload(op: &str, payload: &Value) -> Result<(), Problem> {
             }
         }
         "upload" => {
-            // 与 click/fill 等动作保持同一套 target 预检：upload 的
+            // 与 click/fill 等动作保持同一套 target 预检（ROOT-15）：upload 的
             // `target` 是文件输入框选择器，写错了同样不该先打到 daemon。
             if let Some(target) = selector_field("target") {
                 validate_selector(target)?;
@@ -1268,7 +1268,7 @@ mod payload_tests {
 
     #[test]
     fn exec_payload_accepts_marked_internal_command() {
-        // 只有 daemon 内部构造（显式标记 + 白名单 cmd）才跳过 JS 预检。
+        // 只有 daemon 内部构造（显式标记 + 白名单 cmd）才跳过 JS 预检（NET-17）。
         let payload = json!({
             "script": "{\"__atb_internal_cmd\":true,\"cmd\":\"status\"}"
         });
@@ -1308,7 +1308,7 @@ mod payload_tests {
 
     #[test]
     fn exec_payload_no_preflight_skips_balance_check() {
-        // 逃生口只跳过 JS 配平检查，数值字段等其它预检仍然生效。
+        // A1 / B12：逃生口只跳过 JS 配平检查，数值字段等其它预检仍然生效。
         let payload = json!({ "script": "if (a) { return 1", "no_preflight": true });
         assert!(preflight_payload("exec", &payload).is_ok());
         assert!(js_check_skipped(&payload));
@@ -1363,7 +1363,7 @@ mod payload_tests {
 
     #[test]
     fn nan_timeout_is_rejected_instead_of_null() {
-        // `json!` 把 NaN 序列化成 null，daemon 侧会读成 None 并静默用默认值。
+        // `json!` 把 NaN 序列化成 null，daemon 侧会读成 None 并静默用默认值（P2-07）。
         let payload = json!({ "script": "return 1", "timeout": f64::NAN });
         assert!(payload["timeout"].is_null());
         let err = preflight_payload("exec", &payload).unwrap_err();
@@ -1373,7 +1373,7 @@ mod payload_tests {
 
     #[test]
     fn huge_timeout_is_rejected_before_duration_panic() {
-        // 1e300 能通过 `is_finite && > 0`，随后 `Duration::from_secs_f64` 会 panic。
+        // 1e300 能通过 `is_finite() && > 0`，随后 `Duration::from_secs_f64` 会 panic（P2-06）。
         let payload = json!({ "target": "#a", "timeout": 1e300 });
         let err = preflight_payload("click", &payload).unwrap_err();
         assert_eq!(err.code, "invalid_number");
@@ -1390,7 +1390,7 @@ mod payload_tests {
 
     #[test]
     fn numeric_fields_inside_steps_are_checked() {
-        // batch / run 的每一步参数都在 steps[*].args 里，只查顶层会整条漏掉。
+        // batch / run 的每一步参数都在 steps[*].args 里，只查顶层会整条漏掉（R1-10）。
         let payload = json!({
             "steps": [
                 { "op": "read", "args": { "timeout": 1e300 } }
@@ -1418,7 +1418,7 @@ mod payload_tests {
 
     #[test]
     fn numeric_count_fields_accept_normal_values() {
-        // 上限定太紧会把合法命令挡在门外：常见取值必须通过。
+        // 上限定太紧会把合法命令挡在门外：常见取值必须通过（R1-10）。
         let payload = json!({
             "limit": 5000,
             "max_nodes": 2000,
@@ -1461,7 +1461,7 @@ mod payload_tests {
 
     #[test]
     fn upload_validates_target_selector() {
-        // upload 与 click/fill 一样会对 target 做选择器预检。
+        // upload 与 click/fill 一样会对 target 做选择器预检（ROOT-15）。
         let bad = json!({ "target": "input[name=\"q\"", "files": [] });
         assert_eq!(
             preflight_payload("upload", &bad).unwrap_err().code,

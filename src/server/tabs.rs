@@ -64,7 +64,7 @@ pub(crate) async fn cleanup(
         }));
     }
 
-    // 并发关闭 + 整体截止时间：串行 `for` 单次最长 15s，N≥5 时总耗时
+    // 并发关闭 + 整体截止时间（P1-19）：串行 `for` 单次最长 15s，N≥5 时总耗时
     // 就超过 CLI 的 60s 请求超时——客户端先报失败，daemon 还在一个个关，用户重试
     // 又把已经关掉的会话算成 failed。限流并发（关闭是 IO 等待，4 路够了），
     // 并对整体预算设截止；到点还没回来的条目如实标 timeout。
@@ -74,7 +74,7 @@ pub(crate) async fn cleanup(
     // 截止时间用 tokio 的 Instant：`timeout_at` 不接受 std 的时钟。
     let deadline = tokio::time::Instant::now() + CLEANUP_BUDGET;
     let mut set = tokio::task::JoinSet::new();
-    // 任务 id → session_key。panic 时 `JoinError` 只带任务 id，没有返回值；
+    // P2-6：任务 id → session_key。panic 时 `JoinError` 只带任务 id，没有返回值；
     // 没有这张表就只能把它算成「超时」，hint 文案会误导用户去等一个已经崩掉的关闭。
     let mut task_keys: HashMap<tokio::task::Id, String> = HashMap::new();
     for key in alive.iter().cloned() {
@@ -121,7 +121,7 @@ pub(crate) async fn cleanup(
                 finished.insert(key.clone());
                 failed.push(json!({ "session_key": key, "error": err.to_string() }));
             }
-            // panic 是 bug，不是「还没关完」。归到 `task_panicked`，
+            // P2-6：panic 是 bug，不是「还没关完」。归到 `task_panicked`，
             // 既不进超时列表（用户不该等它），也不进成功计数。
             Err(err) => {
                 eprintln!("cleanup: 关闭任务 panic（task_panicked）: {err}");
@@ -189,7 +189,7 @@ async fn record_cleanup_closed(state: &AppState, session_key: &str) {
     clear_agent_defaults_for(state, session_key).await;
 }
 
-// 记账前置：在**发出 closeTab 之前**就把这条会话从
+/// 记账前置（TAB-12）：在**发出 closeTab 之前**就把这条会话从
 /// 「本工具打开过」和各 agent 的默认目标里摘掉。
 ///
 /// `cleanup` 有整体预算，到点 `drop(set)` 会 abort 在途任务：关闭指令可能已经发出，
@@ -232,7 +232,7 @@ async fn mark_session_closing(state: &AppState, session_key: &str) -> Vec<String
 /// closeTab 明确失败时把归属还回去（记账前置的可回滚面）。
 ///
 /// 不回滚会让「标签还在、但账上已经没有」——下一次 cleanup 再也清不掉它。
-// 任务被 abort 走不到这里，那正是 TA 允许的残留（由快照收敛）。
+/// 任务被 abort 走不到这里，那正是 TAB-12 允许的残留（由快照收敛）。
 async fn restore_session_ownership(state: &AppState, session_key: &str, owners: &[String]) {
     let mut opened = state.agent_opened.lock().await;
     for agent in owners {
@@ -247,7 +247,7 @@ async fn restore_session_ownership(state: &AppState, session_key: &str, owners: 
 pub(crate) async fn close_session_by_key(state: &AppState, session_key: &str) -> Result<()> {
     let physical_tab_id = session_tab_id(state, session_key).await?;
     let physical_tab_number = require_tab_id(&physical_tab_id)?;
-    // TA：先把记账落下，再发关闭指令。
+    // TAB-12：先把记账落下，再发关闭指令。
     let previous_owners = mark_session_closing(state, session_key).await;
     let payload = json!({ "cmd": "closeTab", "tabId": physical_tab_number }).to_string();
     if let Err(err) = execute_page_js(
@@ -284,7 +284,7 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<Value> {
     let active_tabs_count = active_tabs(&state, false).await.len();
     let extension_connected = has_extension_connection(&state).await;
     let mut profile_capabilities = extension_profile_capabilities(&state).await;
-    // 默认目标落在哪个会话 / 哪个浏览器。默认失效或尚未建立时如实给 null。
+    // A2：默认目标落在哪个会话 / 哪个浏览器。默认失效或尚未建立时如实给 null。
     let (default_session_key, default_browser_id, default_profile_id) = {
         let driver = state.driver.read().await;
         let key = driver.default_session_key.clone();
@@ -295,7 +295,7 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<Value> {
             session.map(|session| session.profile_id.clone()),
         )
     };
-    // 让调用方直接看出「默认落在哪个浏览器/profile」。只加字段，
+    // A2：让调用方直接看出「默认落在哪个浏览器/profile」。只加字段，
     // 既有字段与顺序不变（`extension_freshness` 只读 version 相关字段）。
     for profile in profile_capabilities.iter_mut() {
         let is_default = default_browser_id.is_some()
@@ -330,7 +330,7 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<Value> {
     // 信任配置只做「报告」，损坏也不能让 /health 自己失败：
     // 否则用户失去唯一能看到「为什么连不上」的入口。
     let compatibility = compatibility_value(&state).await;
-    // 联动：除了「白名单几条 / 要不要 token」，还必须如实报告**当前档位**
+    // SEC-01 联动：除了「白名单几条 / 要不要 token」，还必须如实报告**当前档位**
     // 与「兼容档的风险」。`atb status` 把这段原样透出，是用户唯一能看见
     // 「任何本机进程都能接管浏览器」的地方；只报数字等于默认放行但不说。
     let ws_trust_mode = crate::settings::ws_trust_mode();
@@ -377,7 +377,7 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<Value> {
         "connection": {
             "extension_connected": extension_connected,
             "active_tabs": active_tabs_count,
-            // 隐式默认落在哪个会话 / 哪个浏览器；没有默认时是 null（不伪造）。
+            // A2：隐式默认落在哪个会话 / 哪个浏览器；没有默认时是 null（不伪造）。
             "default_session_key": default_session_key,
             "default_browser_id": default_browser_id,
             "profiles": profile_capabilities
@@ -387,6 +387,16 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<Value> {
         // 比让用户盯着「没有可用标签页」猜要直接得多。
         "extension_warnings": state.ext_warnings.lock().await.clone(),
         "compatibility": compatibility,
+        // P1-3：daemon 是否独立于调用方存活。`false` 时 CLI 退出后可能被回收
+        // （Windows Job Object 不允许 breakaway），表现是每条命令都冷启动。
+        "daemon": {
+            "persistent": state.daemon_persistent,
+            "hint": if state.daemon_persistent {
+                Value::Null
+            } else {
+                json!("daemon 未脱离调用方的 Job Object，CLI 退出后可能被一起回收（每条命令都会冷启动）；需要常驻时单独运行 atb daemon")
+            }
+        },
         "protocol": crate::protocol::PROTOCOL_VERSION,
         "version": env!("CARGO_PKG_VERSION"),
         "uptime": uptime,
@@ -398,7 +408,7 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<Value> {
         "jobs": {
             "running": jobs_running,
             "total": jobs_total,
-            // 真正的执行并发上限（`ATB_MAX_RUNNING_JOBS` 可调）。
+            // P1-17：真正的执行并发上限（`ATB_MAX_RUNNING_JOBS` 可调）。
             // 和 `total`/`running` 一起给出，才看得出「被拒绝」是不是并发打满了。
             "max_running": crate::settings::max_running_jobs(),
         }
@@ -469,16 +479,16 @@ pub(crate) async fn reload_trust(State(state): State<AppState>) -> Json<Value> {
 pub(crate) struct TabsQueryExt {
     #[serde(flatten)]
     pub(crate) inner: TabsQuery,
-    // 只返回本 agent 通过 `open` 打开的标签页。
+    /// 只返回本 agent 通过 `open` 打开的标签页（P2-5）。
     /// 旧实现 tabs 混着用户自己开的页面，智能体按列表挑清理目标会误伤。
     ///
     /// flatten 路径上的 bool 会以字符串到达（见 dto.rs::de_boolish）。
     #[serde(default, deserialize_with = "de_boolish")]
     pub(crate) mine: bool,
-    // 只保留 URL 含该子串的标签页（大小写不敏感）。。
+    /// 只保留 URL 含该子串的标签页（大小写不敏感）。A4 / B7。
     #[serde(default, alias = "urlContains")]
     pub(crate) url_contains: Option<String>,
-    // 只保留标题含该子串的标签页（大小写不敏感）。。
+    /// 只保留标题含该子串的标签页（大小写不敏感）。A4 / B7。
     #[serde(default, alias = "titleContains")]
     pub(crate) title_contains: Option<String>,
     /// `--url-contains` / `--title-contains` 的简短别名：URL 或标题任一命中即可。
@@ -491,7 +501,7 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
     needle.is_empty() || haystack.to_lowercase().contains(&needle.to_lowercase())
 }
 
-// `/tabs` 的过滤谓词。
+/// `/tabs` 的过滤谓词（A4 / B7）。
 ///
 /// 三个条件同时给时是 **AND** 关系；`filter` 自身是「URL 或标题命中」的 OR。
 /// 放在 daemon 侧、字段映射之前执行，保证 `tabs_total` / `filtered` 与最终
@@ -556,10 +566,14 @@ pub(crate) async fn tabs(
     .await
     {
         Ok(tabs) => {
-            // 过滤在 daemon 侧、字段映射之前完成。`tabs_total` 是过滤前
+            // A4 / B7：过滤在 daemon 侧、字段映射之前完成。`tabs_total` 是过滤前
             // 数量，`filtered` 是 mine + 子串条件叠加后的数量；两者都比对同一份快照，
             // 调用方能直接看出「列表短了是因为过滤还是因为浏览器真的没标签」。
             let tabs_total = tabs.len();
+            // P2-4：默认目标在列表里显式标出来。`atb tabs` 是调用方选目标的
+            // 第一入口，但「不带 --tab 会打到哪个标签」以前只能靠 `status` 或
+            // 记忆推断；`is_default` 让每一行自带答案（只给命中的那条加字段）。
+            let default_key = state.driver.read().await.default_session_key.clone();
             let items: Vec<Value> = tabs
                 .iter()
                 // mine=true 时只留本 agent open 过的；会话没有登记（用户手开的、
@@ -578,7 +592,10 @@ pub(crate) async fn tabs(
                         query.filter.as_deref(),
                     )
                 })
-                .map(|tab| tabs_display_json(tab, query.inner.full))
+                .map(|tab| {
+                    let is_default = default_key.as_deref() == Some(tab.session_key.as_str());
+                    tabs_display_json_with_default(tab, query.inner.full, is_default)
+                })
                 .collect();
             let filtered = items.len();
             let suggest = tabs_large_suggest(filtered);
@@ -657,6 +674,20 @@ pub(crate) async fn tabs(
     }
 }
 
+/// P2-4：`is_default` 只在命中默认目标的那一条上出现（`true`），其余条目不写。
+///
+/// 只增不改：字段名与 `read`/`exec` 的 `resolved_target` 语义一致；不输出
+/// `is_default:false` 是为了让 `tabs --format tsv|jsonl` 的既有行宽/体积不变。
+pub(crate) fn tabs_display_json_with_default(tab: &TabInfo, full: bool, is_default: bool) -> Value {
+    let mut value = tabs_display_json(tab, full);
+    if is_default {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("is_default".to_string(), json!(true));
+        }
+    }
+    value
+}
+
 /// 展示层截断：数据模型里保留完整 URL，输出按需缩短。
 pub(crate) fn tabs_display_json(tab: &TabInfo, full: bool) -> Value {
     let mut value = tabs_display_json_inner(tab, full);
@@ -700,11 +731,11 @@ pub(crate) async fn tabtree(
     touch(&state).await;
     // 只读命令：浏览器没开时用短等待，别再白等 5 秒。
     wait_for_sessions(&state, WAIT_SESSIONS_READ).await;
-    // TA：与 `tabs` 一样先对齐一次快照。旧实现直接读内存表，扩展推送延迟
+    // TAB-13：与 `tabs` 一样先对齐一次快照。旧实现直接读内存表，扩展推送延迟
     // （SW 被节流时可达十几秒）会让 tabtree 显示一棵过期的树；刷新失败就用现有
     // 快照（不阻塞、不报错）。
     let _ = refresh_tabs_via_extension(&state, None, Duration::from_millis(1500)).await;
-    // 与 `tabs` / 选择路径保持同一判据：`--browser Edge` 同时命中
+    // 与 `tabs` / 选择路径保持同一判据（P1-07）：`--browser Edge` 同时命中
     // `Edge` 与 `Edge-Beta` 时报歧义，而不是把两个浏览器并成一棵树。
     if let Some(browser) = query.browser.as_deref() {
         let driver = state.driver.read().await;
@@ -791,7 +822,7 @@ pub(crate) async fn tabtree(
             let mut profile_nodes: Vec<Value> = profiles
                 .into_iter()
                 .map(|(profile_id, mut sessions)| {
-                    // TA：与 `tabs` / `--tab @N` 共用同一判据（数值序，tab id 是
+                    // TAB-09：与 `tabs` / `--tab @N` 共用同一判据（数值序，tab id 是
                     // Chrome 递增整数）。旧实现按字符串排序，`10` 会排在 `9` 前面，
                     // 于是 tabtree 的序号和 tabs 的序号指向不同标签。
                     sessions.sort_by(|a, b| {
@@ -924,7 +955,7 @@ pub(crate) async fn lookup_tab(
         })
         .collect();
     if matches.is_empty() {
-        // 旧实现只说「tab xxx 未连接」：分不清 id 写错 / 标签已关 / 整个浏览器下线。
+        // 旧实现只说「tab xxx 未连接」：分不清 id 写错 / 标签已关 / 整个浏览器下线（P1-2）。
         // 按全表（含已断开）细分，给稳定码与重试策略。
         let stale = driver
             .sessions
@@ -987,7 +1018,7 @@ pub(crate) async fn lookup_browser(
         .filter(|s| s.is_active() && s.browser_id == browser_id)
         .collect();
     if sessions.is_empty() {
-        // 旧实现只说「browser xxx 未连接」：分不清 id 写错还是桥断。
+        // 旧实现只说「browser xxx 未连接」：分不清 id 写错还是桥断（P1-3）。
         // 桥断开是唯一可重试病因，单独给码 + retry_after_ms。
         return Json(if has_live_bridge(&driver) {
             session_error_json(&target_select_error(
@@ -1001,7 +1032,7 @@ pub(crate) async fn lookup_browser(
             )))
         });
     }
-    // 按 profile 归并并查歧义：旧实现直接取 `sessions[0]` 的 profile，
+    // 按 profile 归并并查歧义（P3）：旧实现直接取 `sessions[0]` 的 profile，
     // 却用**全部** profile 的会话数当 `tabs_count`，同一浏览器开多个 profile 时
     // 返回的 profile_id 与实际统计对不上，也不像 `lookup_profile` 那样报歧义。
     let profile_ids: HashSet<String> = sessions.iter().map(|s| s.profile_id.clone()).collect();
@@ -1121,7 +1152,7 @@ pub(crate) async fn set_profile_label(
 /// **`parse_tab_id("")` 返回 `Err`（`session_gone` 语义），不再返回 `Ok(0)`**：
 /// 只有「这条命令根本不需要 tabId」的路径（`exec` 等）才在更上层跳过调用，
 /// 一旦走到这里，空串就说明会话记录已经坏了。旧注释写成「空串返回 Ok(0)」，
-// 与实现相反，照着注释改代码会把 `tabId:0` 发给扩展，错误归因也被带偏。
+/// 与实现相反，照着注释改代码会把 `tabId:0` 发给扩展，错误归因也被带偏（TAB-10）。
 /// 关闭标签时必须落到具体 tabId，所以在入口再拦一次并给 typed `session_gone`。
 pub(crate) fn require_tab_id(raw: &str) -> Result<i64> {
     if raw.trim().is_empty() {
@@ -1186,7 +1217,7 @@ pub(crate) async fn update_profile_label(
                     "会话在命令执行间隙失效（扩展重载或标签关闭）：重新 open 或用 tabs 另选目标",
                 )
             })?;
-        // 查重必须在**副作用之前**：旧实现先让扩展落盘并广播，再在写内存时
+        // 查重必须在**副作用之前**（P3）：旧实现先让扩展落盘并广播，再在写内存时
         // 二次查重；冲突时扩展侧已经挂上同名 label，两个 profile 共享一个 label，
         // 之后 `--profile <label>` 恒报歧义，而且没有任何命令能改回去。
         // `profile_label_lock` 已经把 daemon 侧并发请求串起来，这一次查重就是权威判定。
@@ -1295,7 +1326,7 @@ async fn send_profile_label_to_extension(
             tx,
         },
     );
-    // 队列满 / 连接已断都要翻译成结构化错误（`ws_backpressure` /
+    // CORE-11：队列满 / 连接已断都要翻译成结构化错误（`ws_backpressure` /
     // `ws_disconnected`），而不是像旧实现那样只回一句「连接已断开」。
     if let Err(err) = send_downstream(sender, payload).await {
         state.execs.lock().await.take(&exec_id);
@@ -1335,7 +1366,7 @@ mod regression_tests {
         }
     }
 
-    // TA：`parse_tab_id("")` 的契约是「空串 = 会话已失效」，返回 `Err`。
+    /// TAB-10：`parse_tab_id("")` 的契约是「空串 = 会话已失效」，返回 `Err`。
     /// 这条断言把历史上「注释说 Ok(0)、实现返回 Err」的分歧固化下来：
     /// 只允许在更上层（`exec` 等不需要 tabId 的路径）跳过调用，不允许返回值骗人。
     #[test]
@@ -1352,7 +1383,7 @@ mod regression_tests {
         assert_eq!(typed.code, "session_gone");
     }
 
-    // url / title 子串过滤大小写不敏感；`filter` 命中任一即可。
+    /// A4 / B7：url / title 子串过滤大小写不敏感；`filter` 命中任一即可。
     #[test]
     fn tabs_filters_are_case_insensitive() {
         let tab = sample_tab("https://Example.COM/Docs", "Atb Docs");
@@ -1389,6 +1420,22 @@ mod regression_tests {
             Some("doc"),
             None
         ));
+    }
+
+    /// P2-4：`is_default` 只出现在命中默认目标的那一条上，其余条目不写字段。
+    #[test]
+    fn tabs_display_marks_only_default_tab() {
+        let tab = sample_tab("https://example.com", "Example");
+        let marked = tabs_display_json_with_default(&tab, false, true);
+        assert_eq!(marked["is_default"], json!(true));
+        assert_eq!(marked["tab_id"], json!("7"));
+        let unmarked = tabs_display_json_with_default(&tab, false, false);
+        assert!(
+            unmarked.get("is_default").is_none(),
+            "非默认标签不应出现 is_default（只增不改，不写 false）"
+        );
+        // tabtree 等其它展示路径保持原样：不带默认标记。
+        assert!(tabs_display_json(&tab, false).get("is_default").is_none());
     }
 
     /// 大列表提示只在超过阈值时出现；阈值本身来自 settings 访问器。

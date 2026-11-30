@@ -1,4 +1,4 @@
-// e2e 前置条件与 CI 接入守卫。
+// e2e 前置条件与 CI 接入守卫（TST-07 / TST-09）。
 //
 // scripts/e2e.mjs 是顶层 await 的入口脚本，直接 import 会把整套 e2e 跑起来；
 // 所以这里做源码级契约断言：锁定「扩展未连接 → 退出 2」「stale → 退出 2」
@@ -37,7 +37,7 @@ function sliceFn(text, name) {
   return null;
 }
 
-test('preflight 把「扩展未连接」收紧为硬失败', () => {
+test('preflight 把「扩展未连接」收紧为硬失败（TST-09）', () => {
   const body = sliceFn(stripComments(E2E), 'preflight');
   assert.ok(body, '应能定位 preflight()');
   // 旧实现是 `!connected && activeTabs === 0`：只要残留 active_tabs>0 就放行。
@@ -46,7 +46,7 @@ test('preflight 把「扩展未连接」收紧为硬失败', () => {
   assert.match(body, /activeTabs/, 'active_tabs 仍应出现在报错 detail 里');
 });
 
-test('preflight 校验扩展 stale 与 API 端口占用', () => {
+test('preflight 校验扩展 stale 与 API 端口占用（TST-09）', () => {
   const body = sliceFn(E2E, 'preflight');
   assert.match(body, /extensionStale\s*!==\s*false/, 'stale 不是明确的 false 就应拒绝');
   assert.match(body, /return\s+2;/, 'stale 分支必须退出 2');
@@ -55,14 +55,14 @@ test('preflight 校验扩展 stale 与 API 端口占用', () => {
   assert.match(body, /portState\s*!==\s*'open'/, '端口不可连必须判失败');
 });
 
-test('e2e 场景清单完整', () => {
+test('e2e 场景清单完整（TST-07）', () => {
   for (const name of ['basic-flow', 'find-redaction', 'screenshot', 'spa-wait', 'scrape', 'download']) {
     assert.match(E2E, new RegExp(`name:\\s*'${name.replace('-', '\\-')}'`), `缺少场景 ${name}`);
   }
   assert.match(E2E, /SMOKE_NAMES/, 'CI 用 smoke 子集必须有显式白名单');
 });
 
-test('CI 的 e2e-live job 真正执行 scripts/e2e.mjs', () => {
+test('CI 的 e2e-live job 真正执行 scripts/e2e.mjs（TST-07）', () => {
   assert.match(CI, /^\s{2}e2e-live:/m, 'ci.yml 应有 e2e-live job');
   const job = CI.slice(CI.indexOf('e2e-live:'));
   assert.match(job, /node scripts\/e2e\.mjs/, 'job 内必须执行 e2e.mjs');

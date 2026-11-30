@@ -24,7 +24,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const HOST: &str = "127.0.0.1";
-// API 端口只有一个真相：`config::CLI_API_PORT`。
+/// API 端口只有一个真相：`config::CLI_API_PORT`（CLIC-15）。
 /// 以前这里的字面量与 config 各自维护，改端口时容易只改一处。
 pub(crate) const PORT: u16 = config::CLI_API_PORT;
 
@@ -36,7 +36,7 @@ static FAILURE_EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 static DRY_RUN: AtomicBool = AtomicBool::new(false);
 /// 调用方身份：多智能体同时使用时隔离默认标签页与清理范围。
 static AGENT_ID: OnceLock<String> = OnceLock::new();
-/// `--idempotency-key`：进程内缓存，`request` 统一加进请求头，
+/// `--idempotency-key`（V8-03）：进程内缓存，`request()` 统一加进请求头，
 /// daemon 侧对同 key 的 POST 在 60s 内回放首次响应，保证动作只执行一次。
 static IDEMPOTENCY_KEY: OnceLock<String> = OnceLock::new();
 /// HTTP 头名必须和 daemon 侧一致。
@@ -45,7 +45,7 @@ const EXIT_FAILURE: i32 = 1;
 /// 参数 / 预检错误：命令本身写错了，改命令就能解决，和「执行失败」分开。
 const EXIT_USAGE: i32 = 2;
 const EXIT_JOB_TIMEOUT: i32 = 3;
-/// 4 = 结果未知：POST 已发出但响应没回来，动作可能已执行。
+/// 4 = 结果未知（V8-03）：POST 已发出但响应没回来，动作可能已执行。
 /// 和 1（明确失败，可重试）分开，智能体不应盲目重试动作类命令。
 const EXIT_UNKNOWN: i32 = 4;
 
@@ -180,7 +180,7 @@ pub fn run() -> Result<()> {
     }
 }
 
-/// 解析命令行，并把 clap 的错误也纳入输出契约。
+/// 解析命令行，并把 clap 的错误也纳入输出契约（P1-21）。
 ///
 /// 旧实现直接 `Cli::parse()`：clap 会把纯文本错误打到 stderr 并自己 `process::exit(2)`，
 /// 智能体的 JSON 解析器拿到的是一段人读文本，退出码也绕过了 `exit_code()`。
@@ -213,7 +213,7 @@ fn parse_cli() -> Result<Option<Cli>> {
 /// `--dry-run` 只有真正实现了「只出计划」的命令才支持。
 /// 以前全局限定在这十几条命令上是**静默无效**的：`atb net mock ... --dry-run` 照样
 /// 装上 mock 规则、`atb download --dry-run` 照样开始下载——flag 的承诺是「不做动作」，
-/// 静默照做比报错更危险。这里在分发前统一判定，返回退出码 2。
+/// 静默照做比报错更危险（L1-01）。这里在分发前统一判定，返回退出码 2。
 /// `install-skill` 已改为真正支持 dry-run（见 `cmd_io::install_skill`），不在此列。
 fn reject_dry_run_if_unsupported(command: &CommandKind) -> Result<()> {
     if !DRY_RUN.load(Ordering::Relaxed) {
@@ -241,7 +241,7 @@ fn reject_dry_run_if_unsupported(command: &CommandKind) -> Result<()> {
             _ => return Ok(()),
         },
         CommandKind::Download(_) => "download",
-        // `broadcast --dry-run` 已由 `cmd_io::run_broadcast` 实现本地计划
+        // CMD-01：`broadcast --dry-run` 已由 `cmd_io::run_broadcast` 实现本地计划
         // （只解析 op/args 并输出将要广播的内容，不拉 daemon、不碰页面），
         // 不能再在这里 exit 2 把它的 dry-run 挡掉。
         CommandKind::ProfileLabel(_) => "profile-label",
@@ -260,7 +260,7 @@ fn reject_dry_run_if_unsupported(command: &CommandKind) -> Result<()> {
 /// `--async` 只在一部分命令上实现了后台任务。
 ///
 /// 其余命令以前会**静默忽略**这个全局 flag（照常同步跑、也不返回 job_id），
-/// 调用方以为拿到了 job_id 却读不到。这里统一按用法错误拒绝。
+/// 调用方以为拿到了 job_id 却读不到（L1-03）。这里统一按用法错误拒绝。
 /// 清单与 `cmd_*` 里各 handler 的实现保持一致：真正支持 --async 的（scan/fill/click…）
 /// 不在清单内，行为不变。
 fn reject_async_if_unsupported(command: &CommandKind, is_async: bool) -> Result<()> {
@@ -278,7 +278,7 @@ fn reject_async_if_unsupported(command: &CommandKind, is_async: bool) -> Result<
         CommandKind::Logs(_) => "logs",
         // net 各子动作都没有 job 实现，统一在分发层拒绝。
         CommandKind::Net(_) => "net",
-        // 这两条命令既不接收也不实现 --async。以前落到 `_ => Ok(())`，
+        // CLIC-04：这两条命令既不接收也不实现 --async。以前落到 `_ => Ok(())`，
         // 全局 flag 被静默吞掉：调用方以为拿到了 job_id，实际拿到的是同步结果。
         CommandKind::InstallSkill(_) => "install-skill",
         CommandKind::TrustExtension(_) => "trust-extension",
@@ -297,7 +297,7 @@ fn reject_async_if_unsupported(command: &CommandKind, is_async: bool) -> Result<
 /// 本次调用的退出码（0 成功 / 1 执行失败 / 2 用法错误 / 3 job 超时 / 4 结果未知）。
 ///
 /// `ATB_EXIT0`（旧名 `AGENT_BROWSER_CLI_EXIT0`）保留兼容：以前只要**设置了**就恒 0，
-/// 于是 `ATB_EXIT0=0` / `ATB_EXIT0=` 也被当成开启。现在要求 trim 后是 `1` 或 `true`。
+/// 于是 `ATB_EXIT0=0` / `ATB_EXIT0=` 也被当成开启（P1-03）。现在要求 trim 后是 `1` 或 `true`。
 pub fn exit_code() -> i32 {
     let code = FAILURE_EXIT_CODE.load(Ordering::Relaxed);
     if code != 0 && exit0_compat() {

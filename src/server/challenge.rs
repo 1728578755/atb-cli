@@ -14,7 +14,7 @@ pub(crate) struct ChallengeRequest {
     pub(crate) focus_after: Option<f64>,
     /// 兼容字段：旧调用方只认识 `focus`。含义按 action 分叉：
     /// `action=focus` 时等价于 `focus_allow_system`，等待路径里等价于
-    // `focus_on_need_human`。新调用方应使用下面两个显式字段。
+    /// `focus_on_need_human`。新调用方应使用下面两个显式字段（CHL-18）。
     #[serde(default)]
     pub(crate) focus: Option<bool>,
     /// `action=focus`：是否允许抢占系统焦点（false = 只切标签、不抢前台窗口）。
@@ -32,7 +32,7 @@ pub(crate) struct ChallengeRequest {
     pub(crate) point: Option<[f64; 2]>,
     /// 页面侧「判定清除需要稳定多久」（毫秒，`confirmMs`）。None 表示不下发，
     /// 保留页面默认 250ms。挑战页刚导航提交时是空白文档，确认窗口太短会把
-    /// 「还没渲染出挑战」当成「已经放行」。
+    /// 「还没渲染出挑战」当成「已经放行」（X-15）。
     #[serde(default, alias = "confirmMs")]
     pub(crate) confirm_ms: Option<f64>,
     #[serde(alias = "switchTabId")]
@@ -64,7 +64,7 @@ pub(crate) async fn stealth_page(
     Json(req): Json<StealthRequest>,
 ) -> Json<Value> {
     touch(&state).await;
-    // 外层 ok 跟随内层结论。旧的 `json_result` 会把 `{ok:false}`
+    // CHL-16：外层 ok 跟随内层结论。旧的 `json_result` 会把 `{ok:false}`
     // 包成 `{"ok":true,"result":{"ok":false}}`，调用方只看顶层就以为成功。
     Json(json_result_with_inner_ok(stealth_value(&state, req).await))
 }
@@ -168,7 +168,7 @@ pub(crate) async fn stealth_value(state: &AppState, req: StealthRequest) -> Resu
     }
     // 页面脚本判定失败（scrub 仍有残留 / audit 自身报错）时压成 ok:false，
     // 由 `json_result_with_inner_ok` 反映到外层 ok，CLI 才会给非 0 退出码。
-    // 以前这里分成「进函数就 return Err」与「函数尾部再插一次 ok」两段，
+    // CHL-16：以前这里分成「进函数就 return Err」与「函数尾部再插一次 ok」两段，
     // 尾部那段永远执行不到（死代码），注释还声称它负责收尾。现在只在尾部统一收尾。
     if payload.get("ok").and_then(Value::as_bool) == Some(false) {
         object.insert("ok".to_string(), json!(false));
@@ -243,7 +243,7 @@ pub(crate) fn challenge_click_point(frame: &ChallengeFrame) -> (f64, f64) {
 
 /// 把「接近点」的局部坐标映射成屏幕坐标，越界时**沿接近方向缩短**而不是 clamp。
 ///
-/// 接近点用的是负局部坐标（从组件外侧滑入，见 `challenge_click_widget` 的
+/// P2-9：接近点用的是负局部坐标（从组件外侧滑入，见 `challenge_click_widget` 的
 /// 说明），仿射变换后完全可能是负屏幕坐标 —— 挑战 iframe 贴着视口左缘/上缘时尤其
 /// 常见。负坐标直接发 CDP 会被部分版本静默拒绝（`mouseenter` 丢失，表现成
 /// 「点了没反应」），而简单 clamp 到 0 会把三个接近点压到同一条边上，
@@ -280,7 +280,7 @@ fn approach_screen_point(
 /// 起点必须在组件外：Turnstile 靠 mouseenter（跨越边界那一下）把勾选框从
 /// 「静态渲染」切到「可交互」。起点放在组件内部时，页面照样会进入「正在验证」，
 /// 但服务端始终不给结果 —— 这是实测出来的差别。因此中途点用负的局部坐标，
-/// 经仿射映射后落在组件外侧；越界（屏幕坐标为负）时沿接近方向缩短起点，
+/// 经仿射映射后落在组件外侧；越界（屏幕坐标为负）时沿接近方向缩短起点（P2-9），
 /// **不做 clamp**：clamp 会把轨迹压到视口边缘，等于取消「从外滑入」。
 /// 最终落点仍然走 `to_screen_clamped`（判据不变）。
 ///
@@ -288,7 +288,7 @@ fn approach_screen_point(
 /// 是一次「凭空出现」的点击；现在改为从组件左外侧水平滑到目标。
 ///
 /// `diag` 只接收「落点被 clamp」「接近点被缩短」这类几何异常，成功路径不产生噪音
-// 。
+/// （CHL-17）。
 pub(crate) async fn challenge_click_widget(
     state: &AppState,
     session_key: &str,
@@ -329,7 +329,7 @@ pub(crate) async fn challenge_click_widget(
                 "screen": { "x": ax.round(), "y": ay.round() },
             }));
         }
-        // 扩展回 `{ok:false}` 时必须停下 —— 鼠标没进到组件里，
+        // P1-12：扩展回 `{ok:false}` 时必须停下 —— 鼠标没进到组件里，
         // 后面的按下/抬起只会点在一个不存在的光标位置上。
         cdp_call(
             state,
@@ -402,7 +402,7 @@ pub(crate) fn default_solve_ms(budget: Duration) -> u64 {
     budget.as_millis() as u64
 }
 
-// 同一窗口的 `tabs switch` 冷却窗口。
+/// 同一窗口的 `tabs switch` 冷却窗口（CHL-05）。
 ///
 /// 多标签并发求解时，每个求解器都无条件把标签切到前台会互相抢 active tab：
 /// A 切过去、B 又切走，两边的定时器都被 Chrome 节流，最后一起超时。
@@ -414,7 +414,7 @@ fn activate_cooldowns() -> &'static std::sync::Mutex<HashMap<String, Instant>> {
     TABLE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
-// 把目标标签切成 active 的**唯一入口**。
+/// 把目标标签切成 active 的**唯一入口**（CHL-05）。
 ///
 /// - `allow_focus=false` 且标签已经是 active：什么也不做（旧实现每次求解都切，
 ///   把别人的 active tab 抢走）；
@@ -484,7 +484,7 @@ pub(crate) async fn challenge_activate_tab(
 
 /// 硬拦截（"Sorry, you have been blocked"）的统一结论。
 ///
-// 进循环前的预探与等待循环里的每一片都用同一份构造，避免两处字段漂移。
+/// 进循环前的预探与等待循环里的每一片都用同一份构造，避免两处字段漂移（CHL-09）。
 fn challenge_blocked_verdict(
     session_key: &str,
     action: &str,
@@ -511,7 +511,7 @@ fn challenge_blocked_verdict(
     })
 }
 
-// 探测不可用时的统一结论。
+/// 探测不可用时的统一结论（CHL-09 的「连续不可用」出口）。
 fn challenge_probe_failed_verdict(
     session_key: &str,
     action: &str,
@@ -551,7 +551,7 @@ pub(crate) const FRAME_CALL_TIMEOUT: Duration = Duration::from_secs(6);
 /// `challenge_page_call` 的 eval 兜底在页面脚本没有返回值时给的是 `Value::Null`，
 /// 而 Null 上 `blocking` / `interactive` / `token_ready` 全是 `None` → 一律按 `false`
 /// 处理。于是 `!blocking && !interactive` 恒成立、`token_ready || !detected` 恒成立，
-/// 「扩展失联 + 页面禁 eval」就被说成「没有挑战、已通过」。
+/// 「扩展失联 + 页面禁 eval」就被说成「没有挑战、已通过」（P0-05）。
 /// 只有带 `detected`（或 `blocking`）布尔字段的载荷才算探测成功 —— 这是
 /// page_challenge.js 的 status 一定会写的两个字段。
 pub(crate) fn challenge_status_usable(status: &Value) -> bool {
@@ -564,7 +564,7 @@ pub(crate) fn challenge_status_usable(status: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// 把调用方给的确认时长（毫秒）塞进页面 op 参数。
+/// 把调用方给的确认时长（毫秒）塞进页面 op 参数（X-15）。
 ///
 /// 键名固定为 `confirmMs`（`page_challenge.js` 读的就是它，缺省 250ms）。
 /// `None` 时**不下发**该键：老页面脚本不认识它，多一个字段只会增加载荷。
@@ -602,7 +602,7 @@ pub(crate) async fn challenge_auto_solve(
     let started = Instant::now();
     // `budget` 是硬截止：每一轮探测前都按它算「还剩多少」，单次查询的超时也必须
     // 用剩余量截断。旧实现每次固定 6s(几何) + 8s(status)，只想在循环头判
-    // `elapsed < budget` —— 最后一轮可以轻松越过 --timeout（预算越界）。
+    // `elapsed < budget` —— 最后一轮可以轻松越过 --timeout（P3 预算越界）。
     let deadline = started + budget;
     let mut clicks = 0u32;
     let mut tried: Vec<Value> = Vec::new();
@@ -613,7 +613,7 @@ pub(crate) async fn challenge_auto_solve(
     let mut last_click_at: Option<Instant> = None;
     // 点击已被接收的证据：widget-removed / widget-replaced / verifying。
     let mut accepted: Option<&'static str> = None;
-    // 页面上可能同时有两个（甚至更多）验证码组件（站点自己的检测框 +
+    // B-07：页面上可能同时有两个（甚至更多）验证码组件（站点自己的检测框 +
     // 真正的组件，或两套验证码）。旧实现只点 `frames.first()`：第一个点不动时
     // 整段预算都耗在它身上，等大的第二个组件永远轮不到。
     // 现在按面积序（`challenge_frames` 已排好）取前 3 个可用组件**轮转**点击，
@@ -627,13 +627,13 @@ pub(crate) async fn challenge_auto_solve(
     let mut frame_attempts: Vec<Value> = Vec::new();
     // 几何诊断只在第一轮收一次：后面每轮都补会让 diag 膨胀几十倍。
     let mut took_frame_diag = false;
-    // 「查询失败」诊断也只记一次。
+    // 「查询失败」诊断也只记一次（P1-12）。
     let mut noted_frames_query_failed = false;
 
     // 后台标签的定时器会被 Chrome 节流到分钟级，Turnstile 的轮询/上报要跑几十秒。
     // 失败必须留诊断：切不过去时挑战永远等不到结果，而返回里只会出现
-    // 「click-no-effect / 超时」，调用方无从知道真正原因。
-    // 只在「确实被拦且该 tab 非 active」时才切，且同窗口带冷却。
+    // 「click-no-effect / 超时」，调用方无从知道真正原因（C1-08）。
+    // CHL-05：只在「确实被拦且该 tab 非 active」时才切，且同窗口带冷却。
     challenge_activate_tab(state, session_key, false, &mut diag).await;
 
     // 页面侧 status 要注入一段脚本、还要扫正文，比 CDP 查询重得多；
@@ -642,7 +642,7 @@ pub(crate) async fn challenge_auto_solve(
     let mut next_status_at = Instant::now();
     // `--frame` 下挑战在子框架里，而 challenge_frames 只走主文档的 pierce DOM：
     // 它给出的坐标是主框架元素的位置，点下去可能命中同位置的另一个元素。
-    // 这种场景只在该框架内做状态判定，绝不派发主框架坐标的点击。
+    // 这种场景只在该框架内做状态判定，绝不派发主框架坐标的点击（P3）。
     let frame_scoped = frame_id.is_some();
     if frame_scoped {
         diag.push(json!({ "step": "frame", "error": "frame-scope-unsupported" }));
@@ -653,11 +653,11 @@ pub(crate) async fn challenge_auto_solve(
             break;
         }
         // ① 页面自己的元素结论优先：拿到 token 或已经离开挑战页，立刻收工。
-        // 以前同一条件连写两个 `if status_now`（第二个纯冗余），合并成一个。
+        // CHL-18：以前同一条件连写两个 `if status_now`（第二个纯冗余），合并成一个。
         let status_now = Instant::now() >= next_status_at;
         if status_now {
             next_status_at = Instant::now() + STATUS_INTERVAL;
-            // `Ok` 不等于「探测过」。`challenge_page_call` 在页面脚本没有返回值时
+            // C1-02：`Ok` 不等于「探测过」。`challenge_page_call` 在页面脚本没有返回值时
             // 给 `Value::Null`，Null 上 token_ready / detected 全是 None（按 false 处理），
             // 于是 `token_ready || !detected` 恒真 —— 旧实现在这里直接返回 solved:true，
             // 把「扩展失联 / 空载荷」报成「挑战已通过」。守卫与 challenge_click.rs 的
@@ -695,7 +695,7 @@ pub(crate) async fn challenge_auto_solve(
                 }
                 // 「点击被接收」的证据必须建立在我们**确实点过**之上：页面自己进入
                 // 「正在验证」时把它算成 accepted，会让求解器一次都不点就停手，
-                // 然后耗完预算报 solved:false。
+                // 然后耗完预算报 solved:false（P3）。
                 if clicks > 0
                     && status.get("verifying").and_then(Value::as_bool) == Some(true)
                     && accepted.is_none()
@@ -718,7 +718,7 @@ pub(crate) async fn challenge_auto_solve(
         if left.is_zero() {
             break;
         }
-        // 几何探测的 deadline 就是整段求解的 deadline，不再单独给 6s
+        // CHL-02：几何探测的 deadline 就是整段求解的 deadline，不再单独给 6s
         // 让每个 iframe 复用同一份额度。
         let (frames, mut frame_diag, frames_query_failed) =
             challenge_frames(state, session_key, deadline).await;
@@ -728,9 +728,9 @@ pub(crate) async fn challenge_auto_solve(
         }
         // 状态机（组件签名 / 替换 / 尺寸 / 确认窗口）始终以**面积最大**的那个
         // 组件为准：它是主挑战，页面刷新、被摘掉、进入 verifying 都先体现在它身上。
-        // 点击目标则按 ⑥ 的轮转在前 3 个候选之间轮换。
+        // 点击目标则按 ⑥ 的轮转在前 3 个候选之间轮换（B-07）。
         let Some(frame) = frames.first() else {
-            // 查询失败 ≠ 组件被摘掉。CDP 附不上 / DOM 域不可用时会返回空集合，
+            // P1-12：查询失败 ≠ 组件被摘掉。CDP 附不上 / DOM 域不可用时会返回空集合，
             // 那不是「点击被接收」的证据，只是这一轮没拿到几何 —— 继续下一轮，
             // 绝不能据此设 accepted（否则求解器立刻停手，等一个永不到来的结论）。
             if frames_query_failed {
@@ -742,7 +742,7 @@ pub(crate) async fn challenge_auto_solve(
                 continue;
             }
             // 组件消失只有在「我们点过」之后才算点击被接收：一次没点就出现/消失
-            // 是 CF 自己在刷新组件，当成证据会直接停手。
+            // 是 CF 自己在刷新组件，当成证据会直接停手（P3）。
             if clicks > 0 && saw_widget && accepted.is_none() {
                 accepted = Some("widget-removed");
             }
@@ -750,7 +750,7 @@ pub(crate) async fn challenge_auto_solve(
             continue;
         };
         saw_widget = true;
-        // 签名必须能识别「同 URL 重载的新组件」。只用 URL 时页面把 iframe
+        // CHL-13：签名必须能识别「同 URL 重载的新组件」。只用 URL 时页面把 iframe
         // 重新加载一次，签名不变，求解器会把它当成同一次点击的后续验证状态。
         let signature = challenge_frame_signature(frame);
         let replaced = widget_url.as_ref().is_some_and(|prev| prev != &signature);
@@ -800,7 +800,7 @@ pub(crate) async fn challenge_auto_solve(
             break;
         }
         // 剩余预算不够走完一次「滑入 → 按下 → 抬起」（4×35ms + 80ms 的节奏），
-        // 就别起这个头：半截的点击拿不到结论，只会把最后一点预算烧掉。
+        // 就别起这个头：半截的点击拿不到结论，只会把最后一点预算烧掉（B-07）。
         if left < Duration::from_millis(300) {
             break;
         }
@@ -853,7 +853,7 @@ pub(crate) async fn challenge_auto_solve(
         tokio::time::sleep(CHALLENGE_POLL).await;
     }
 
-    // 所有候选都没能推进时，把每个组件的失败原因交回去。只说
+    // B-07：所有候选都没能推进时，把每个组件的失败原因交回去。只说
     // 「点了没反应」的话，调用方无从知道是哪个组件、卡在哪一步。
     if accepted.is_none() && saw_widget {
         for label in &clicked_frames {
@@ -945,7 +945,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     .await?;
 
     if action == "focus" {
-        // `focus` 在旧的单一字段里同时承担「允许抢系统焦点」与
+        // CHL-18：`focus` 在旧的单一字段里同时承担「允许抢系统焦点」与
         // 「need_human 时自动聚焦」两种语义。这里只取前者，兼容旧字段。
         let allow_focus = req.focus_allow_system.or(req.focus).unwrap_or(true);
         let reply = extension_control(
@@ -969,7 +969,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     // 只想看「组件在哪、该点哪个坐标」：给智能体自己点的兜底入口。
     // 返回的所有数据都来自元素（CDP 的 pierce DOM / OOPIF 目标），不含任何猜测。
     if action == "widget" {
-        // 几何探测用独立 deadline（widget 是一次性查询，没有外层预算）。
+        // CHL-02：几何探测用独立 deadline（widget 是一次性查询，没有外层预算）。
         let deadline = Instant::now() + FRAME_CALL_TIMEOUT;
         let (frames, mut diag, frames_query_failed) =
             challenge_frames(state, &session_key, deadline).await;
@@ -978,7 +978,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
             .iter()
             .map(|frame| {
                 let (lx, ly) = challenge_click_point(frame);
-                // 给出去的坐标同样要 clamp，否则调用方原样回传
+                // CHL-17：给出去的坐标同样要 clamp，否则调用方原样回传
                 // `--at` 时会把负值送进 CDP。
                 let ((sx, sy), clamped) = frame.to_screen_clamped(lx, ly);
                 if clamped {
@@ -1010,7 +1010,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
         //
         // `--frame` 下这套几何探测仍然只看主文档：它给出的坐标是主框架元素的位置，
         // 与调用方指定的子框架无关。必须说清楚，否则调用方拿着这些坐标点击就可能
-        // 打到同位置的另一个元素。
+        // 打到同位置的另一个元素（P3）。
         let frame_note = req.frame_id.is_some();
         return Ok(json!({
             "tab_id": tab_id_of_session(&session_key),
@@ -1020,7 +1020,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
             "found": !widgets.is_empty(),
             "count": widgets.len(),
             "present": present,
-            // 查询本身失败时不能读成「页面上没有组件」。带独立标记 + error_code，
+            // P1-12：查询本身失败时不能读成「页面上没有组件」。带独立标记 + error_code，
             // 调用方据此知道该修 CDP 通道，而不是判「组件已消失」。
             "frames_query_failed": frames_query_failed,
             "error_code": if frames_query_failed { json!("frames_query_failed") } else { Value::Null },
@@ -1042,7 +1042,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
 
     // 一次性坐标点击：自动求解失败后，调用方拿着 `challenge widget` 给的坐标自己点。
     if let Some([raw_x, raw_y]) = req.point {
-        // 整条链（点一次 + 复查一次）共享同一个 deadline，硬上限取
+        // CHL-03：整条链（点一次 + 复查一次）共享同一个 deadline，硬上限取
         // `--timeout` 与 ATB_CHALLENGE_CLICK_TIMEOUT_SEC（默认 8s）的较小值。
         // 旧实现把「点」与「查」各给 total/2，但点击内部 6 次 CDP 各用这份额度，
         // 扩展挂死时最坏 6×per_call + per_call，`--timeout` 完全失效。
@@ -1060,7 +1060,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
         let clicked = challenge_click_at(state, &session_key, x, y, deadline).await;
         // 取证失败时不能给 `cleared:true`：`Value::Null` 上 token_ready 与 detected
         // 都是 false，旧的 `token_ready || !detected` 恒为真，于是「点了 + 探测不到」
-        // 被说成「挑战已通过」。这里把探测结果单独收起来。
+        // 被说成「挑战已通过」（P0-05 机制 B）。这里把探测结果单独收起来。
         let status_budget = deadline.saturating_duration_since(Instant::now());
         let (status, status_error, probed) = if status_budget < Duration::from_millis(50) {
             (Value::Null, json!(CLICK_TIMEOUT_CODE), false)
@@ -1128,7 +1128,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     // solve 是「主动求解 + 被动等待 + 转人工」的接力。
     let one_shot = action == "auto" || action == "click";
     let is_solve = action == "solve" || one_shot;
-    // 总预算先落到 deadline 上，**前置等待也算在里面**。旧实现先固定等
+    // CHL-10：总预算先落到 deadline 上，**前置等待也算在里面**。旧实现先固定等
     // 2.5s、再起算 deadline，等于让 `--timeout` 白送 2.5s。
     let timeout = req
         .timeout
@@ -1171,7 +1171,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     }
 
     if action == "status" || action == "detect" {
-        // `Ok` 不等于「探测过」。空载荷 / 扩展失联时必须给
+        // CHL-01：`Ok` 不等于「探测过」。空载荷 / 扩展失联时必须给
         // `ok:false + challenge_probe_failed`，否则 `challenge status` 会把
         // 「根本没探到」报成「识别成功、没有挑战」。
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1227,7 +1227,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     }
 
     let focus_after = req.focus_after.unwrap_or(8.0).max(0.0);
-    // 等待路径只关心「need_human 时要不要自动聚焦」，不再复用
+    // CHL-18：等待路径只关心「need_human 时要不要自动聚焦」，不再复用
     // `focus` 的「允许抢系统焦点」语义。旧字段继续兼容；env 提供全局缺省。
     let focus_on_need_human = req
         .focus_on_need_human
@@ -1248,7 +1248,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     let mut last = Value::Null;
     let reload_after = req.reload_after.unwrap_or(0.0).max(0.0);
     let mut reloaded = false;
-    // reload 失败的原因：与 `reloaded` 一起交回去，别让「没重载成功」
+    // reload 失败的原因（C1-04）：与 `reloaded` 一起交回去，别让「没重载成功」
     // 沉默地变成一个纯超时。
     let mut reload_error: Option<String> = None;
 
@@ -1261,7 +1261,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     // 页面脚本没有返回值时给 `Value::Null`，Null 上 blocking / interactive /
     // token_ready 全按 false 处理 ⇒ `!blocking && (token_ready || !interactive)`
     // 恒成立 ⇒ 直接返回 passed:true / via:"no-challenge"。扩展失联 + 页面禁 eval
-    // 这种最需要人工介入的场景反而被告知「挑战已通过」（机制 C）。
+    // 这种最需要人工介入的场景反而被告知「挑战已通过」（P0-05 机制 C）。
     let mut probe_error: Option<String> = None;
     {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1297,7 +1297,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
                 // turnstile iframe，此刻 `detected:false, blocking:false,
                 // interactive:false` 是**假阴性**。旧实现据此直接返回
                 // `passed:true, via:"no-challenge"`，等于对一张正在变成拦截页的
-                // 文档说「没有挑战、已通过」。pending 时跳过所有早退，
+                // 文档说「没有挑战、已通过」（B-03）。pending 时跳过所有早退，
                 // 交给下面的 auto_solve / 等待循环继续观察。
                 let pending = status
                     .get("pending")
@@ -1342,7 +1342,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
         }
     }
     // 前置等待的执行错误单独交回：它不是「页面还在加载」，
-    // 但也够不上判「挑战探测失败」，所以只作为诊断字段出现。
+    // 但也够不上判「挑战探测失败」，所以只作为诊断字段出现（CHL-10）。
 
     // 主动求解：Turnstile 勾选框这类「必须真点」的挑战，光等永远不会过。
     // 预算取总超时的一半（上限 30s），剩下的时间留给被动等待兜底——
@@ -1350,11 +1350,11 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     // 主动求解的结论要一直带着：后面接被动等待时，超时结果里也要能回答
     // 「到底点没点、点到哪一步」。
     // 预算必须从**真正的 deadline** 算：写死 timeout/2 再让 auto_solve 用自己的
-    // 计时器，等于把外层 deadline 推后到 auto_solve 返回之后才生效。
+    // 计时器，等于把外层 deadline 推后到 auto_solve 返回之后才生效（P3）。
     let mut solve_summary = Value::Null;
     if is_solve {
         // 探测不到状态时，solve/auto/click 一律不给 passed:true：没有证据就没有结论，
-        // 把原因交回去让人处理，比一句「已通过」有用得多。
+        // 把原因交回去让人处理，比一句「已通过」有用得多（P0-05）。
         if let Some(reason) = probe_error.clone() {
             return Ok(challenge_probe_failed_verdict(
                 &session_key,
@@ -1404,21 +1404,18 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
     // 「已经拦了多久」只能由 daemon 记：页面脚本刻意不写 `window.*`（那会留下自动化
     // 指纹，实测注入过之后 CF 会卡在「正在验证」），所以 `stalledMs` 必须由这里下发。
     // 旧实现从不传，页面侧 `stalled` 恒 false，`turnstile_not_rendered` 的快速失败
-    // 与归因整条链路都是死代码，`--challenge-timeout` 只能被完整耗光。
+    // 与归因整条链路都是死代码，`--challenge-timeout` 只能被完整耗光（B-05）。
     let mut first_blocking_at: Option<Instant> = None;
-    // 连续拿不到可用载荷的次数。偶尔一次扩展抖动不该收手，
+    // CHL-09：连续拿不到可用载荷的次数。偶尔一次扩展抖动不该收手，
     // 但连续两次说明探测通道确实坏了，继续等只会把 --timeout 耗完。
     let mut unusable_slices: u32 = 0;
     let mut activation_diag: Vec<Value> = Vec::new();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        // 只用 deadline 判终止：每片最多 3.5s（再留 0.5s 给 CDP 回包），
+        // 只用 deadline 判终止：每片至少 1ms、最多 3.5s（再留 0.5s 给 CDP 回包），
         // 剩余时间必然收敛。旧实现写死 `injections >= 80`（= 最多 320s），
         // 把 --timeout 600 静默截断成 320s，而且超时后既不说明原因也不报错。
-        //
-        // 余量不足一次往返（< 60ms，低于派发守卫的 50ms）时直接收尾：再派发只会撞上「预算在派发前
-        // 已用尽」的通道错误，把上一片拿到的有效载荷换成一条无信息的错误。
-        if remaining < Duration::from_millis(60) {
+        if remaining.is_zero() {
             break;
         }
         // 给页面侧留一点余量：`timeoutMs` 用满 4s 时，回包正好撞上 CDP 超时。
@@ -1446,7 +1443,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
                         .max(1)
                 },
             }),
-            // 确认窗口由调用方决定；None 不下发，页面沿用默认 250ms。
+            // X-15：确认窗口由调用方决定；None 不下发，页面沿用默认 250ms。
             req.confirm_ms,
         );
         match challenge_page_call(
@@ -1454,7 +1451,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
             &session_key,
             opts,
             req.frame_id,
-            // 单次调用超时按 deadline 截断，绝不再加固定 4s 尾巴。
+            // CHL-10：单次调用超时按 deadline 截断，绝不再加固定 4s 尾巴。
             remaining.min(Duration::from_secs(4)),
         )
         .await
@@ -1482,7 +1479,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
                     // wait 的目标是离开挑战页。旧实现只在 `is_solve` 时写 `passed`，
                     // 而 CLI 对 `action=="wait"` 只读 `/result/passed`、不回落
                     // `/result/cleared`，于是**成功清除被判成 challenge_timeout**
-                    // （退出码 1）——功能是好的，报告说它坏了。
+                    // （退出码 1）——功能是好的，报告说它坏了（B-25）。
                     result["passed"] = json!(true);
                     result["via"] = json!(via);
                     if let Some(reason) = &reload_error {
@@ -1494,7 +1491,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
                     }
                     return Ok(result);
                 }
-                // 每一片都要重新确认「这次到底探到没有」。空载荷上
+                // CHL-09：每一片都要重新确认「这次到底探到没有」。空载荷上
                 // `detected` 恒 false，旧实现会把 hard-block 之后的探测失败当成
                 // 「已恢复」，或者反过来一直等到超时。
                 if !challenge_status_usable(&payload) {
@@ -1544,7 +1541,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
                 last = payload;
                 if need_human && !focused && focus_on_need_human {
                     // 超时前没自动过：把标签页带到前台，人处理完继续等。
-                    // 走统一入口，避免同窗口多个求解器互相抢 active tab。
+                    // CHL-05：走统一入口，避免同窗口多个求解器互相抢 active tab。
                     challenge_activate_tab(state, &session_key, true, &mut activation_diag).await;
                     focused = true;
                     continue;
@@ -1555,7 +1552,7 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
                     && reload_after > 0.0
                     && started.elapsed().as_secs_f64() >= reload_after
                 {
-                    // `reloaded` 必须在**调用成功之后**才置位。旧实现先置 true
+                    // C1-04：`reloaded` 必须在**调用成功之后**才置位。旧实现先置 true
                     // 再 `let _ =` 丢掉错误：reload 失败（CDP 不可用 / 页面禁止 eval）
                     // 时输出里照样是 `reloaded:true`，调用方会以为「已经重载过一次，
                     // 还是没通过」，据此下「这站过不去」的错误结论。
@@ -1615,16 +1612,16 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
         "challenge": last,
     });
     // 进循环前那次探测失败时，超时结论里必须带上原因：否则调用方只看到
-    // 「等了 N 秒没清」，无从判断是挑战没过还是根本探测不到。
+    // 「等了 N 秒没清」，无从判断是挑战没过还是根本探测不到（P0-05）。
     if let Some(reason) = probe_error {
         result["status_error"] = json!(reason);
         result["blocking"] = json!(true);
     }
-    // reload 失败要能被看见（`reloaded` 此时恒为 false）。
+    // C1-04：reload 失败要能被看见（`reloaded` 此时恒为 false）。
     if let Some(reason) = reload_error {
         result["reload_error"] = json!(reason);
     }
-    // 前置等待的执行错误不再沉默（只有真正失败才会写）。
+    // CHL-10：前置等待的执行错误不再沉默（只有真正失败才会写）。
     if let Some(reason) = pre_wait_error {
         result["pre_wait_error"] = json!(reason);
     }
@@ -1685,7 +1682,7 @@ pub(crate) async fn stealth_page_call(
 ///
 /// 只认两类：扩展不认识这个 op（版本过旧），或连接已经断了。除此之外的错误
 /// （exec_timeout、上下文销毁、页面脚本自身报错）都应该如实返回或重试——
-/// 退到 MAIN world 会留下站点可读的注入痕迹。
+/// 退到 MAIN world 会留下站点可读的注入痕迹（B-04）。
 fn is_extension_channel_unavailable(message: &str) -> bool {
     const MARKERS: &[&str] = &[
         "unknown cmd",
@@ -1725,7 +1722,7 @@ pub(crate) async fn challenge_page_call(
         // 只有「扩展根本不支持这个 op / 连不上」才退回 eval。以前是**任何** Err 都退，
         // 于是 exec_timeout（挑战页导航期间是常态）、执行上下文被销毁、扩展抖动
         // 全都会把整轮等待变成 MAIN world 注入 —— 而注入痕迹站点读得到，实测会让
-        // CF 卡在「正在验证」再也放行不了。超时应当重试扩展通道，
+        // CF 卡在「正在验证」再也放行不了（B-04）。超时应当重试扩展通道，
         // 不该换一条更危险的通道。
         Err(err) if is_extension_channel_unavailable(&err.to_string()) => {
             eprintln!("challenge: 扩展通道不可用（{err}），退回 eval 读取挑战状态");

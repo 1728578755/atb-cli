@@ -1,6 +1,6 @@
 use super::*;
 
-/// 页面内容是否被 `page_data::truncate_output`（`html::smart_truncate`）截断。
+/// 页面内容是否被 `page_data::truncate_output`（`html::smart_truncate`）截断（NET-16）。
 ///
 /// `get_html` 的三条降级路径与主路径现在都统一走 `truncate_output`，截断时会在末尾
 /// 追加 `" [TRUNCATED]"`。这里以**标记**为口径，不用字节数去猜：
@@ -72,7 +72,7 @@ pub(crate) async fn scan_page(
                 .unwrap_or_default()
                 .to_string();
             // 快通道由页面侧 `page_read` 按 maxChars 截断并自带 `truncated` 标记；
-            // 保险起见再认一次末尾标记，两条口径取并集。
+            // 保险起见再认一次末尾标记（NET-16），两条口径取并集。
             let truncated = page.get("truncated").and_then(Value::as_bool) == Some(true)
                 || content_is_truncated(&text);
             result["content"] = json!(text);
@@ -95,7 +95,7 @@ pub(crate) async fn scan_page(
             )
             .await
             .map_err(|_| timeout_error())??;
-            // `get_html` 现在所有返回点都会按 maxchars 截断并追加标记，
+            // NET-16：`get_html` 现在所有返回点都会按 maxchars 截断并追加标记，
             // 这里按标记回报真实值（旧实现固定 false / 干脆没有这个字段）。
             let truncated = content_is_truncated(&content);
             result["content"] = Value::String(content);
@@ -107,7 +107,7 @@ pub(crate) async fn scan_page(
     Ok(result)
 }
 
-/// 单次观察保留的样本条数上限。
+/// 单次观察保留的样本条数上限（NET-05）。
 ///
 /// 计数是无界的（`changed` / `added` …），但**样本数组**必须有上限：旧实现把每条
 /// `MutationRecord` 原样 push 进数组，长观察（几十分钟的 SPA）会一直涨到标签页 OOM。
@@ -125,7 +125,7 @@ pub(crate) fn wrap_with_mutation_watch(script: &str) -> String {
     format!(
         r#"(async () => {{
   const __abcSource = {source};
-  // 只保留计数与少量样本：回调里直接累加，绝不把 MutationRecord 原样
+  // 只保留计数与少量样本（NET-05）：回调里直接累加，绝不把 MutationRecord 原样
   // 存进数组——长观察会把标签页内存吃干净。samples 只留前 N 条用于诊断，
   // 其余条数进 overflow，保证输出口径不丢。
   const __abcSampleLimit = {sample_limit};
@@ -169,7 +169,7 @@ pub(crate) fn wrap_with_mutation_watch(script: &str) -> String {
   try {{
     const __abcAsync = Object.getPrototypeOf(async function () {{}}).constructor;
     const trimmed = String(__abcSource || '').trim();
-    // 先编译、后执行：通道选择只看编译结果，不看运行期异常。
+    // 先编译、后执行（P0-03）：通道选择只看编译结果，不看运行期异常。
     // 旧实现「eval 抛 SyntaxError 且消息含 return/await 就 AsyncFunction 重跑」会把整段脚本
     // 执行两次（POST、点击等副作用翻倍），用户自己 throw 的 SyntaxError 也会触发。
     let __abcCompilesAsPlain = !/^return\b/.test(trimmed);
@@ -180,7 +180,7 @@ pub(crate) fn wrap_with_mutation_watch(script: &str) -> String {
       __abcResult = await (new __abcAsync(trimmed))();
     }} else {{
       try {{
-        // ：用户代码**直接** eval，不加任何前缀。
+        // ACT-13 / P2-7：用户代码**直接** eval，不加任何前缀。
         // 旧实现 `eval('__abcStarted = true;\n' + trimmed)` 让首行 `"use strict"` 不再是
         // 指令序言（整段退化成非严格模式），行号也整体 +1；monitor 这条路径当时漏改了。
         const __abcValue = eval(trimmed);
@@ -251,7 +251,7 @@ pub(crate) fn monitor_start_script(monitor_id: &str) -> String {
 const ID = {monitor_id};
 const prev = window[KEY];
 if (prev && prev.observer) {{ try {{ prev.observer.disconnect(); }} catch (_) {{}} }}
-// 计数在回调里累加、样本只留前 N 条：不保留任何 MutationRecord，
+// 计数在回调里累加、样本只留前 N 条（NET-05）：不保留任何 MutationRecord，
 // 观察多久都只占 O(1) 内存。
 const LIMIT = {sample_limit};
 const state = {{ changed: 0, added: 0, removed: 0, attributes: 0, text: 0, samples: [], overflow: 0 }};
@@ -310,7 +310,7 @@ if (entry.id !== ID) return {{ status: 'superseded' }};
 window[KEY] = null;
 const state = entry.state || {{ changed: 0, added: 0, removed: 0, attributes: 0, text: 0, samples: [], overflow: 0 }};
 if (entry.observer) {{
-  // 还没跑回调的尾部记录也要计入。
+  // 还没跑回调的尾部记录也要计入（NET-05：回调负责累加，这里不再遍历原始记录）。
   if (typeof entry.consume === 'function') {{
     try {{ entry.consume(entry.observer.takeRecords()); }} catch (_) {{}}
   }}

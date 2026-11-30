@@ -12,18 +12,18 @@
 //   node scripts/sync-version.mjs --deps              # 只对齐 optionalDependencies + package-lock.json
 //   node scripts/sync-version.mjs --cargo native/Cargo.toml
 //
-// 文档里哪些字符串算「版本」由 scripts/version-docs.json 集中维护：
+// 文档里哪些字符串算「版本」由 scripts/version-docs.json 集中维护（PKG-04）：
 // 之前只认 README 的两种固定句式，README 表格行、AI_INSTALL、SECURITY、PRIVACY、
 // FEATURE_STATUS、BEST_PRACTICES、skills/** 的版本串完全无守卫，实测已漂移到 5.2.5。
 //
-// 两条防线：
+// 两条防线（D19 / P2-19）：
 //   1. 规则层面：每条 pattern 必须至少命中一次，0 命中即失败（以前只打 stderr 提示、
 //      --check 照样 exit 0，规则可以从半失效烂到全失效）；
 //   2. 兜底层面：sweep.files 里出现的任何 x.y.z 都必须等于当前 CLI/扩展版本，或在
 //      sweep.allow / allowByFile 显式登记。README 标题里的版本号就是靠这条覆盖的。
 //
 // 写入模式是事务式的：任何一步失败（含结尾复核发现的 package-lock 漂移）都会把**所有**
-// 改过的文件按原内容写回，不会留下半成品。
+// 改过的文件按原内容写回（P1-19 / PKG-10），不会留下半成品。
 //
 // 用法/退出码不变：0 一致或已写入；1 不一致、规则失效或出现未登记版本串（CI 直接失败）。
 
@@ -53,7 +53,7 @@ function parseArgs(argv) {
       process.exit(0);
     } else throw new Error(`未知参数: ${current}`);
   }
-  // 不指定范围时两条线一起处理：CI 只跑一条命令，不会漏掉扩展版本。
+  // 不指定范围时两条线一起处理：CI 只跑一条命令，不会漏掉扩展版本（PKG-05）。
   if (!args.cli && !args.ext) {
     args.cli = true;
     args.ext = true;
@@ -160,12 +160,12 @@ function scanDocs(root, entries, target) {
       })
       .join('\n');
 
-    // 守卫空转是这一批缺陷的通病：一条都匹配不上时必须报错，
+    // 守卫空转是这一批缺陷的通病（TST-01 同源）：一条都匹配不上时必须报错，
     // 不能让「文档改了措辞」静默变成「版本永远一致」。
     if (entryFound.length === 0) {
       problems.push(`${entry.file} 里没有任何可校验的版本串（规则失效，见 scripts/version-docs.json）`);
     }
-    // ：单条规则 0 命中同样是失守。以前只打一行 stderr 注意、--check 仍 exit 0，
+    // D19 / P2-19：单条规则 0 命中同样是失守。以前只打一行 stderr 注意、--check 仍 exit 0，
     // 规则可以从「半失效」烂到「全失效」才被拦住。
     for (let p = 0; p < patterns.length; p += 1) {
       if (hits[p] === 0) {
@@ -185,7 +185,7 @@ function scanDocs(root, entries, target) {
   return { problems, changes, found };
 }
 
-// 兜底扫描：规则清单之外出现的任何 `x.y.z` 都必须有归属。
+/// 兜底扫描（D19）：规则清单之外出现的任何 `x.y.z` 都必须有归属。
 ///
 /// 为什么规则清单不够：README / README_EN 的章节标题「### 0.7.2 / 扩展 5.4.2 的新增能力」
 /// 从来没有任何 pattern 覆盖，升版本后它会安静地停在旧号上——`--check` 全绿，用户看到两个版本。
@@ -251,15 +251,15 @@ function compareList(actual, expected) {
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
-// package-lock 的一致性校验：npm ci 在 version 漂移时会直接 EUSAGE。
+/// package-lock 的一致性校验：npm ci 在 version 漂移时会直接 EUSAGE（v5 PKG-02）。
 ///
-// v6 P3 只比版本号； 起连平台条目的 os/cpu/resolved 一起比——这几个字段错了
+/// v6 P3 只比版本号；PKG-09 起连平台条目的 os/cpu/resolved 一起比——这几个字段错了
 /// npm 会「安装成功」但把错误的架构装进来（或直接跳过该 optional 依赖），
 /// 用户要等到运行时 native binary not found 才发现。
 function checkLock(root, pkg, platforms, registry) {
   const lockPath = join(root, 'package-lock.json');
   if (!existsSync(lockPath)) {
-    // 缺失不是「没问题」。发布门禁只跑 --check，这里静默放行等于门禁不存在。
+    // PKG-08：缺失不是「没问题」。发布门禁只跑 --check，这里静默放行等于门禁不存在。
     return ['package-lock.json 不存在：npm ci 与可选依赖解析都会失败（先 `npm install --package-lock-only`）'];
   }
   const version = pkg.version;
@@ -337,14 +337,14 @@ function checkLock(root, pkg, platforms, registry) {
 }
 
 /// Cargo.lock 也要跟着 package.json 走：`cargo build --locked` 以 lock 为准，
-// 漏改会让下游构建直接失败。
+/// 漏改会让下游构建直接失败（v6 P3）。
 ///
 /// `sourceLabel` 只影响报错措辞：写入前的自检比较的是「lock vs 当前 Cargo.toml」，
-// 说成「≠ package.json」会把人引向错误的文件。
+/// 说成「≠ package.json」会把人引向错误的文件（P1-19）。
 function checkCargoLock(cargoPath, packageName, version, sourceLabel = 'package.json') {
   const lockPath = join(dirname(cargoPath), 'Cargo.lock');
   if (!existsSync(lockPath)) {
-    // --check 下静默放行等于没有门禁。
+    // PKG-08：--check 下静默放行等于没有门禁。
     return [`${lockPath} 不存在：cargo build --locked 会直接失败，先执行 cargo generate-lockfile`];
   }
   const text = readFileSync(lockPath, 'utf8');
@@ -399,7 +399,7 @@ function refreshCargoLock(cargoPath, packageName, version) {
 }
 
 // ---------------------------------------------------------------------------
-// 写入：optionalDependencies + package-lock.json
+// 写入：optionalDependencies + package-lock.json（PKG-11：与版本同步同一套事务）
 // ---------------------------------------------------------------------------
 
 /// 计算对齐后的 package.json / package-lock.json 文本；不落盘，由调用方统一提交/回滚。
@@ -524,7 +524,7 @@ function main() {
     extFound.push(...extScan.found);
   }
 
-  // 兜底扫描：规则清单之外的版本串必须有归属。只在 --check 分支里算问题；
+  // 兜底扫描（D19）：规则清单之外的版本串必须有归属。只在 --check 分支里算问题；
   // 写入模式在改完规则命中的版本串之后再扫一遍（否则两个改动会互相覆盖）。
   const sweepTarget = {
     cli: packageVersion,
@@ -613,7 +613,7 @@ function main() {
       }
     }
 
-    // optionalDependencies + package-lock 与版本同一次事务。
+    // optionalDependencies + package-lock 与版本同一次事务（PKG-11）。
     const lock = existsSync(lockPath) ? JSON.parse(readFileSync(lockPath, 'utf8')) : null;
     const { nextPkg, nextLock } = planOptionalDeps(pkg, lock, packageVersion, platforms, registry);
     if (writeTracked(pkgPath, `${JSON.stringify(nextPkg, null, 2)}\n`)) {
@@ -660,7 +660,7 @@ function main() {
   }
 
   // 规则命中改写完之后再跑兜底扫描：此时磁盘上是新内容，旧版本号可以安全地一并改掉，
-  // 两轮改动不会互相覆盖。
+  // 两轮改动不会互相覆盖（D19）。
   const sweepWrite = scanSweep(root, docRules.sweep, sweepTarget);
   for (const change of sweepWrite.changes) {
     const path = join(root, change.file);
@@ -670,8 +670,8 @@ function main() {
     }
   }
 
-  // 结尾复核用**写完之后**的状态：前面的 problems 是写入前算的。
-  // 这里必须也走 rollback：否则「Cargo.toml 升了、package-lock 漂了」会留下
+  // 结尾复核用**写完之后**的状态：前面的 problems 是写入前算的（P1-19）。
+  // 这里必须也走 rollback（PKG-10）：否则「Cargo.toml 升了、package-lock 漂了」会留下
   // 一个既不能用 `npm ci` 也不能用 `cargo build --locked` 的半成品工作区。
   const remainingProblems = [];
   if (args.cli) {

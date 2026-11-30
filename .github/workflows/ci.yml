@@ -22,10 +22,10 @@ jobs:
       # 等于把静态检查降级成"日志里的建议"。本地已清零，所以可以卡死。
       - run: cargo clippy --all-targets --all-features -- -D warnings
       # `--locked` 是发布链路的真实条件：锁文件与 Cargo.toml 不同步时，这里的
-      # check/test 会先于 release 构建失败，不用等到发版才炸。
+      # check/test 会先于 release 构建失败，不用等到发版才炸（P2-23）。
       - run: cargo check --all-targets --locked
       - run: cargo test --all-targets --all-features --locked
-      # ：`npm run build` 等价于 check-lock + `cargo build --release --locked`，
+      # PKG-16：`npm run build` 等价于 check-lock + `cargo build --release --locked`，
       # 而这条命令以前从未在 CI 执行过 —— 编译通过但 release profile 链接失败
       # （LTO/panic=abort 等差异）会一直留到发版才暴露。
       - name: Release build（与 npm run build 的 cargo 部分一致）
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # ：以前只 node --check background/content/popup 三个入口，options.js 与
+      # P2-21：以前只 node --check background/content/popup 三个入口，options.js 与
       # ui/*.js 完全没人解析——options.js 一个语法错误就让管理页白屏，而 CI 还是全绿。
       # 现在扫全量：新增脚本自动纳入，不需要回来改 YAML。
       - name: 全量语法校验（assets/atb_bridge 下所有 .js）
@@ -67,7 +67,7 @@ jobs:
           node-version: 24
 
       # package.json 与 package-lock.json 必须同步：lock 版本漂移、平台条目缺 version
-      # 都会让下游的 `npm ci` 直接 EUSAGE 失败（v5 ）。这里只 dry-run，不装依赖。
+      # 都会让下游的 `npm ci` 直接 EUSAGE 失败（v5 PKG-02）。这里只 dry-run，不装依赖。
       # --ignore-scripts 是必需的：dry-run 仍会执行 lifecycle script，而 postinstall 在
       # 没装原生二进制时会 exit 1（平台包在 CI 机器上本来就装不上），那是安装检查不是锁校验。
       - name: lock 与 package.json 一致性（npm ci --dry-run）
@@ -75,12 +75,12 @@ jobs:
 
       # 版本号以 package.json（CLI）与 assets/atb_bridge/manifest.json（扩展）为真相源：
       # Cargo.toml / Cargo.lock / package-lock.json / 两份 README / AI_INSTALL / SECURITY /
-      # PRIVACY / FEATURE_STATUS / BEST_PRACTICES / skills/** 都要一致。
+      # PRIVACY / FEATURE_STATUS / BEST_PRACTICES / skills/** 都要一致（PKG-04 / PKG-05）。
       - name: 版本一致性（sync-version --check）
         run: node scripts/sync-version.mjs --check
 
       # 锁文件门禁：Cargo.lock / package-lock.json 的版本、依赖集合与依赖版本、
-      # 平台包条目的 os/cpu/resolved/integrity 必须和清单一致。
+      # 平台包条目的 os/cpu/resolved/integrity 必须和清单一致（PKG-09）。
       # 这一步与 `npm run build` 里的前置检查同一份脚本，本地能过、CI 也能过。
       - name: 锁文件一致性（check-lock）
         run: npm run check:lock
@@ -95,29 +95,29 @@ jobs:
       # 排除项靠文件名表达：`live_*`（要真浏览器）、`*_bench`（压测）、`mock_extension`
       # （在 e2e job 里跑自检）都不是 `*.test.mjs`，天然不会进来。
       #
-      # 用 `npm test` 而不是内联命令：本地 `npm test` 与 CI 必须是同一条。
+      # 用 `npm test` 而不是内联命令：本地 `npm test` 与 CI 必须是同一条（PKG-16）。
       # 各文件守的是什么（改对应模块时请先看这一行）：
-      # asset_parity assets/page_*.js 与 ops/ 副本逐字节一致 + 文档里的扩展版本 = manifest
-      # npm_wrapper npm/bin/atb.js 的兜底错误分支不抛 ReferenceError
-      # page_net_contract hook 的 routes 是计数、routes_list 才是数组（ 上游契约）
-      # page_net_fixes URL 解析、字面量匹配、规则优先级、旁路捕获、net fetch 不自我欺骗
-      # net_response_rewrite 读不到原始响应体时不得用空 body 顶替（ 数据丢失型假成功）
-      # net_routes_idempotent net routes 是只读命令，不得把整份 config 当 cdp 规则下发
-      # extension_net_intercept 网络拦截（CDP Fetch 域）
-      # extension_csp_policy CSP 策略 + 可选 API 加载
-      # fetch_pause_invariant Fetch 暂停后必须续传，否则页面请求永久挂起
-      # cli_contract 退出码是唯一的机器可读信号
-      # challenge_detect 挑战识别判据（TOKEN_SELECTORS / detect 分支）
-      # stealth_audit 反检测审计的评分与 scope 归属
+      #   asset_parity             assets/page_*.js 与 ops/ 副本逐字节一致 + 文档里的扩展版本 = manifest
+      #   npm_wrapper              npm/bin/atb.js 的兜底错误分支不抛 ReferenceError
+      #   page_net_contract        hook 的 routes 是计数、routes_list 才是数组（BUG-08 上游契约）
+      #   page_net_fixes           URL 解析、字面量匹配、规则优先级、旁路捕获、net fetch 不自我欺骗
+      #   net_response_rewrite     读不到原始响应体时不得用空 body 顶替（N3-03 数据丢失型假成功）
+      #   net_routes_idempotent    net routes 是只读命令，不得把整份 config 当 cdp 规则下发（N-01）
+      #   extension_net_intercept  网络拦截（CDP Fetch 域）
+      #   extension_csp_policy     CSP 策略 + 可选 API 加载
+      #   fetch_pause_invariant    Fetch 暂停后必须续传，否则页面请求永久挂起（N-03）
+      #   cli_contract             退出码是唯一的机器可读信号（BUG-05 / BUG-06 / N-09）
+      #   challenge_detect         挑战识别判据（TOKEN_SELECTORS / detect 分支）
+      #   stealth_audit            反检测审计的评分与 scope 归属
       - name: 页面脚本与接口契约回归（npm test）
         run: npm test
 
-      # ：以前写成「脚本存在才跑」，脚本改名/被删就静默放行 —— 门禁失效没人知道。
+      # PKG-06：以前写成「脚本存在才跑」，脚本改名/被删就静默放行 —— 门禁失效没人知道。
       # 现在无条件执行；脚本缺失本身就是错误。
       - name: 扩展资源同步校验（主副本 vs ops）
         run: npm run check:extension
 
-  # ：Windows 是 5 个发布平台之一，历史事故（反斜杠、exe 占用、盘符相对路径）
+  # P2-22：Windows 是 5 个发布平台之一，历史事故（反斜杠、exe 占用、盘符相对路径）
   # 大多只在 Windows 上复现，而 JS 面此前零覆盖。这里跑与 ubuntu 同一批纯 JS 检查；
   # 浏览器相关的 e2e-live 仍只在 Linux 跑（Windows runner 装 unpacked 扩展不可靠）。
   node-tests-windows:
@@ -166,17 +166,13 @@ jobs:
       - name: 自检（内部串行，脚本自带端口体检与 finally 清理）
         run: node tests/mock_extension.mjs --self-test
 
-  # 真链路 E2E：scripts/e2e.mjs 的六个场景此前从未在 CI 执行，
+  # 真链路 E2E（TST-07 / PKG-14）：scripts/e2e.mjs 的六个场景此前从未在 CI 执行，
   # 只有本地手跑。这里在 Linux 上用 xvfb 起真 Chrome + 真扩展，跑 smoke（3 个核心场景）。
   # 不在 Windows/macOS 上跑：Windows 没有 xvfb 等价物，macOS runner 装 unpacked 扩展同样不可靠。
   e2e-live:
     name: E2E live（真 Chrome + 真扩展）
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # 依赖 runner 上 Chrome 对 `--load-extension` 的行为：品牌版 Chrome 收紧该开关时，
-    # 扩展根本不会加载，失败原因在环境而不在代码。真链路仍由本地/发布前手动跑，
-    # 这里失败只告警，不把整条 CI 标红。
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

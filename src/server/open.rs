@@ -6,7 +6,7 @@ pub(crate) async fn open_tab(
 ) -> Json<Value> {
     touch(&state).await;
     let wait_for = req.wait_for.clone();
-    // 等待预算在 CLI 已算进 HTTP 超时，这里必须读同一个字段；
+    // CMD-14：等待预算在 CLI 已算进 HTTP 超时，这里必须读同一个字段；
     // 没有该字段（旧 CLI）时回落到 `readiness_timeout`。
     let wait_for_timeout = req.wait_for_timeout;
     if req.warm {
@@ -16,7 +16,7 @@ pub(crate) async fn open_tab(
     let started = Instant::now();
     if extra_targets.len() > 1 {
         let mut value = open_many(&state, req, wait_for, wait_for_timeout).await;
-        // 统一返回：多 URL 的旧字段（tabs/count/failed/elapsed_ms）原样保留，
+        // P2-1 统一返回：多 URL 的旧字段（tabs/count/failed/elapsed_ms）原样保留，
         // 额外补一份顶层 targets（url/tab_id/ok/error/ready/elapsed_ms）。
         // 旧脚本继续读 tabs 不受影响；新调用方单/多 URL 只认 targets 一套解析。
         if let Some(object) = value.as_object_mut() {
@@ -33,13 +33,13 @@ pub(crate) async fn open_tab(
                         "ok": entry.get("ok").cloned().unwrap_or(Value::Null),
                         "error": entry.get("error").cloned().unwrap_or(Value::Null),
                         "ready": entry.get("ready").cloned().unwrap_or(Value::Null),
-                        // 两条路径的 targets 形状保持一致（单 URL 那条也带这两个字段）。
+                        // S1-04：两条路径的 targets 形状保持一致（单 URL 那条也带这两个字段）。
                         "refresh_error": entry.get("refresh_error").cloned().unwrap_or(Value::Null),
                         "refresh_error_code": entry
                             .get("refresh_error_code")
                             .cloned()
                             .unwrap_or(Value::Null),
-                        // `--wait-for none` / 特殊页面自动跳过的标记。
+                        // B11：`--wait-for none` / 特殊页面自动跳过的标记。
                         "wait_for_skipped": entry
                             .get("wait_for_skipped")
                             .cloned()
@@ -58,7 +58,7 @@ pub(crate) async fn open_tab(
         single.url = Some(target);
     }
     let result = open_single(&state, single, true, wait_for.as_deref(), wait_for_timeout).await;
-    // 统一返回：单 URL 旧形状 {"ok":true,"result":{...}} 的所有字段不动，
+    // P2-1 统一返回：单 URL 旧形状 {"ok":true,"result":{...}} 的所有字段不动，
     // 顶层补 count=1 与 targets=[...]。以前单/多 URL 是两套 JSON 形状，调用方
     // 必须先数 targets 长度再选解析器；现在两边的 targets 字段结构一致。
     let entry = result.get("result").cloned().unwrap_or(Value::Null);
@@ -75,14 +75,14 @@ pub(crate) async fn open_tab(
             .or_else(|| result.get("error").cloned())
             .unwrap_or(Value::Null),
         "ready": entry.get("ready").cloned().unwrap_or(json!(false)),
-        // 标签已开但会话没注册上时，`open_single` 会把刷新失败原因写进 result，
+        // S1-04：标签已开但会话没注册上时，`open_single` 会把刷新失败原因写进 result，
         // 这里透传到统一的 targets 形状（多 URL 走 open_many 的条目，两条路径字段一致）。
         "refresh_error": entry.get("refresh_error").cloned().unwrap_or(Value::Null),
         "refresh_error_code": entry
             .get("refresh_error_code")
             .cloned()
             .unwrap_or(Value::Null),
-        // `--wait-for none` / 特殊页面自动跳过等待的标记也透传到统一形状。
+        // B11：`--wait-for none` / 特殊页面自动跳过等待的标记也透传到统一形状。
         "wait_for_skipped": entry.get("wait_for_skipped").cloned().unwrap_or(Value::Null),
         "elapsed_ms": started.elapsed().as_millis() as u64,
     }]);
@@ -94,7 +94,7 @@ pub(crate) async fn open_tab(
     Json(value)
 }
 
-/// --warm：扩展 service worker 空闲约 30 秒就会被 Chrome 挂起，冷启动的
+/// P2-6 --warm：扩展 service worker 空闲约 30 秒就会被 Chrome 挂起，冷启动的
 /// 第一条 open 要先等 SW 被消息唤醒，动辄多花几秒甚至撞超时。这里在真正打开
 /// 之前先发一次轻量请求（拉 tabs 列表）把它叫醒；失败重试一次，仍失败也照常
 /// 打开——warm 只是加速手段，不能因为 ping 失败把 open 拒之门外。
@@ -118,7 +118,7 @@ async fn warm_up_extension(state: &AppState) {
 /// 否则下一条命令找不到新标签；批量打开时交给 `open_many` 收尾统一拉一次，
 /// 否则 N 个并发打开会各自排队刷新，把并发收益吃掉。
 ///
-// `wait_for`： 的 `--wait-for` 条件（dom-quiet / selector: / text:；
+/// `wait_for`：P2-2 的 `--wait-for` 条件（dom-quiet / selector: / text:；
 /// `networkidle` 作为 dom-quiet 的兼容别名）。
 /// 打开并注册会话成功后继续等条件满足；条件未满足时该目标 ok:false，
 /// error_code 取真实病因（wait_for_timeout / invalid_wait_for / extension_unavailable），
@@ -130,7 +130,7 @@ pub(crate) async fn open_single(
     wait_for: Option<&str>,
     wait_for_timeout: Option<f64>,
 ) -> Value {
-    // TA：清理失效默认是「为了让本次 open 能选中执行者会话」的前置动作，属于
+    // TAB-08：清理失效默认是「为了让本次 open 能选中执行者会话」的前置动作，属于
     // 有副作用的状态改写。旧实现清理后所有 early-return（目标解析失败 / 就绪超时 /
     // 扩展报错）都不回滚，用户只是想让 open 失败一次，默认目标却被永久清掉了。
     // 现在把原值快照下来，只有 open 真正成功才保留清理结果。
@@ -161,8 +161,8 @@ async fn open_single_inner(
     // 只在前台打开时主动切到该标签（不抢系统焦点），--background 仍保持后台语义。
     let open_active = req.active;
     // 默认标签被关掉后 `open` 仍必须可用：先清掉本调用方已失效的默认目标，
-    // 否则 select_tab 会按 报 target_lost（e2e 的 cleanup → open 序列会卡住）。
-    // 清理的快照/回滚由外层 `open_single` 负责。
+    // 否则 select_tab 会按 P1-02 报 target_lost（e2e 的 cleanup → open 序列会卡住）。
+    // 清理的快照/回滚由外层 `open_single` 负责（TAB-08）。
     let target = match resolve_request_target(req.target.as_deref(), req.url.as_deref()) {
         Ok(target) => target,
         Err(err) => return open_target_error_json(err),
@@ -198,7 +198,7 @@ async fn open_single_inner(
             Ok(value) => value,
             Err(err) => {
                 // 查询失败 ≠ 扩展太旧。超时/断连报成 `extension_upgrade_required`
-                // 会让用户去重装扩展，而真正要做的是刷新标签或等扩展重连（状态机组）。
+                // 会让用户去重装扩展，而真正要做的是刷新标签或等扩展重连（P3 状态机组）。
                 let message = err.to_string();
                 let transient = [
                     "超时",
@@ -282,7 +282,7 @@ async fn open_single_inner(
             let message = err.to_string();
             let special = crate::open_target::special_page_scheme(&resolved.navigation_url);
             let mut failure = json!({ "ok": false, "error": message });
-            // 特殊页面的失败要能直接告诉调用方「下一步做什么」。
+            // B9 / B11：特殊页面的失败要能直接告诉调用方「下一步做什么」。
             if special == Some("chrome-extension") {
                 failure["error_code"] = json!("extension_page_open_failed");
                 failure["hint"] = json!(
@@ -360,7 +360,7 @@ async fn open_single_inner(
     }
     if !ready && refresh_ready {
         if let Some(key) = expected_session_key.as_deref() {
-            // 刷新失败以前被 `let _ =` 整段吞掉，`ready:false` 没有任何原因可查
+            // S1-04：刷新失败以前被 `let _ =` 整段吞掉，`ready:false` 没有任何原因可查
             // （调用方只能看到「标签打开了但不可操作」，分不清扩展断连还是刷新超时）。
             // 这里保留最后一次失败文本，三次都失败后挂到该 target 上；`ok` 语义不变。
             let mut last_refresh_error: Option<String> = None;
@@ -408,7 +408,7 @@ async fn open_single_inner(
                 let mut defaults = state.agent_defaults.lock().await;
                 let entry = defaults.entry(agent.clone()).or_default();
                 entry.preferred_key = Some(key.clone());
-                // 记下 owner：只有这个智能体能命中"待生效会话"，
+                // 记下 owner（P1-10）：只有这个智能体能命中"待生效会话"，
                 // 否则 A 打开后还没注册的标签会被 B 的第一条命令抢走并写成 B 的默认。
                 entry.preferred_owner = Some(agent.clone());
             }
@@ -418,7 +418,7 @@ async fn open_single_inner(
                     driver.default_session_key = Some(key);
                     driver.clear_preferred_default_session();
                 } else {
-                    // 记「待生效目标」必须同时写时间戳（6h TTL 的起点）。
+                    // A2：记「待生效目标」必须同时写时间戳（6h TTL 的起点）。
                     driver.set_preferred_default_session(key);
                 }
             }
@@ -426,7 +426,7 @@ async fn open_single_inner(
     }
     if let Some(object) = result.as_object_mut() {
         object.insert("ready".to_string(), json!(ready));
-        // TA：回显当前隔离档位。`legacy` 下具名 agent 仍会回退到全局默认，
+        // TAB-07：回显当前隔离档位。`legacy` 下具名 agent 仍会回退到全局默认，
         // 调用方只有看到这个字段才知道「没有自己默认目标时可能落到别人的标签」。
         object.insert("isolation".to_string(), json!(session_isolation_label()));
     }
@@ -451,11 +451,11 @@ async fn open_single_inner(
             }
         }
     }
-    // --wait-for 条件等待。放在挑战处理之后：挑战页放行后站点往往还要
+    // P2-2：--wait-for 条件等待。放在挑战处理之后：挑战页放行后站点往往还要
     // 跳转到真实页面，先等挑战再等条件才符合「打开后内容可用」的直觉。
     // 不带 --wait-for 时这段完全不执行，输出与旧版逐字节一致。
     //
-    // `--wait-for none|off|skip` 跳过等待；chrome:// / edge:// /
+    // B11：`--wait-for none|off|skip` 跳过等待；chrome:// / edge:// /
     // chrome-extension:// / about: / devtools:// 在未显式给条件时也自动跳过，
     // 显式给条件时用 ATB_OPEN_SPECIAL_WAIT_SEC（默认 3s）而不是 --timeout。
     let special_page = crate::open_target::is_special_page(&resolved.navigation_url);
@@ -528,7 +528,7 @@ async fn open_single_inner(
     if !ok {
         // 旧实现单 URL 打开失败也只在 result 里带信息；wait_for 未满足按同样的
         // 约定补顶层 error/error_code，智能体不用下钻一层就能判断失败原因。
-        // error_code 必须是内层的真实病因（invalid_wait_for /
+        // P2-12：error_code 必须是内层的真实病因（invalid_wait_for /
         // extension_unavailable / wait_for_timeout），不能一律写成超时 ——
         // 否则「条件拼错」会被当成「等得不够久」，调用方只会加大 --timeout 白等。
         response["error_code"] = wait_outcome
@@ -546,7 +546,7 @@ async fn open_single_inner(
     response
 }
 
-// `--wait-for` 的规范化结果。
+/// `--wait-for` 的规范化结果（B11）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum WaitForPlan {
     /// `none` / `off` / `skip`：跳过等待，只要标签创建成功。
@@ -572,13 +572,13 @@ fn normalize_wait_for(raw: Option<&str>) -> Option<WaitForPlan> {
     }
 }
 
-// `--wait-for` 的实际等待预算（秒）。
+/// CMD-14：`--wait-for` 的实际等待预算（秒）。
 ///
 /// 优先用 CLI 下发的 `wait_for_timeout`——CLI 已经按同一个值扩了 HTTP 超时，
 /// 服务端若仍用旧口径（`readiness_timeout`），就会出现「服务端还在等、CLI 先断开」。
 /// 夹到 `[0.5, settings::wait_max_total_sec()]`；没有该字段（旧 CLI / 直接打 API）
 /// 时：普通页面回落到 `readiness_timeout`（旧行为），特殊页面回落到
-// `ATB_OPEN_SPECIAL_WAIT_SEC`。
+/// `ATB_OPEN_SPECIAL_WAIT_SEC`（默认 3s，B11：不能用 --timeout 的 10s）。
 /// 非有限值视为未提供。
 fn effective_wait_for_timeout(
     wait_for: Option<&str>,
@@ -620,7 +620,7 @@ fn js_string_literal(value: &str) -> String {
     out
 }
 
-/// `--wait-for` 一次等待的结论。
+/// `--wait-for` 一次等待的结论（P2-12）。
 ///
 /// 旧实现把「条件写错」「扩展通道坏了」「真的等超时」全压成 `wait_for_timeout`：
 /// 调用方看到超时会加大 --timeout 重试，而真正的原因（条件拼错 / CDP 附不上）
@@ -635,12 +635,12 @@ enum WaitOutcome {
     Extension(String),
 }
 
-// --wait-for 的条件等待。
+/// P2-2：--wait-for 的条件等待。
 ///
 /// selector/text 复用 exec.rs 的 wait_for_js_condition_with_target（daemon 侧
 /// 轮询注入，后台标签不受 Chrome 定时器节流影响），只调用不修改。
 ///
-/// `networkidle` / `dom-quiet` 走**同一套近似实现**：
+/// `networkidle` / `dom-quiet` 走**同一套近似实现**（P1-18）：
 /// 页面内 Promise 等「readyState=complete 且 resource 条目数稳定 1s 以上、
 /// 且连续 3 个 200ms 采样都没有变化」。它**不是** CDP 的「在途请求计数」，
 /// 只是「看起来安静了」，所以对外只承诺 `dom-quiet` 这个语义；
@@ -650,7 +650,7 @@ async fn run_wait_for(state: &AppState, session_key: &str, cond: &str, timeout: 
     // cond 在 CLI 侧已校验过前缀；这里仍按前缀分发，直接打 daemon API 的
     // 调用方拼错时明确报 invalid_wait_for，而不是装作「永远等不到」。
     let outcome = match cond {
-        // `dom-quiet` 是这套实现的真实语义（DOM / resource 安静下来）。
+        // P1-18：`dom-quiet` 是这套实现的真实语义（DOM / resource 安静下来）。
         "dom-quiet" => wait_dom_quiet(state, session_key, timeout).await,
         // 兼容旧名字：实现已经是「稳定采样」，仍然只是近似，不代表 CDP 在途计数为 0。
         "networkidle" => wait_dom_quiet(state, session_key, timeout).await,
@@ -711,7 +711,7 @@ async fn run_wait_for(state: &AppState, session_key: &str, cond: &str, timeout: 
         }),
     };
     if let Some(object) = value.as_object_mut() {
-        // 把「实际等了多久」与「本次预算」一起回显。CLI 与服务端现在
+        // CMD-14：把「实际等了多久」与「本次预算」一起回显。CLI 与服务端现在
         // 用同一个 `wait_for_timeout` 算超时，这里回显预算便于核对两侧是否一致。
         object.insert("waited_ms".to_string(), json!(elapsed_ms));
         object.insert("timeout_sec".to_string(), json!(timeout));
@@ -719,7 +719,7 @@ async fn run_wait_for(state: &AppState, session_key: &str, cond: &str, timeout: 
     value
 }
 
-/// selector / text 条件：复用 daemon 侧轮询等待，并按错误形态分类。
+/// selector / text 条件：复用 daemon 侧轮询等待，并按错误形态分类（P2-12）。
 async fn wait_for_condition_js(
     state: &AppState,
     session_key: &str,
@@ -778,7 +778,7 @@ fn is_navigation_context_error(message: &str) -> bool {
 }
 
 /// 近似 network idle：resource 计数稳定 + DOM 稳定 + 至少 1s 且连续 3 个
-/// 200ms 采样无变化。
+/// 200ms 采样无变化（P1-18）。
 ///
 /// 明确它**不是**「所有请求都已完成」：`performance.getEntriesByType('resource')`
 /// 只覆盖页面可观测的资源加载，WebSocket / 长轮询 / 在途 XHR 都不在计数里。
@@ -891,7 +891,7 @@ async fn run_dom_quiet_once(state: &AppState, session_key: &str, budget: Duratio
 /// 与「CLI 起 N 个线程各发一次请求」相比，这里只占一个 HTTP 往返，
 /// 也避免 N 个请求各自去争同一把会话锁。
 ///
-/// `wait_for`： 的 `--wait-for` 条件，逐个目标在 `open_single` 里等待；
+/// `wait_for`：P2-2 的 `--wait-for` 条件，逐个目标在 `open_single` 里等待；
 /// 某个目标等不到只把该目标标成 ok:false + wait_for_timeout，其余目标照常。
 pub(crate) async fn open_many(
     state: &AppState,
@@ -913,11 +913,11 @@ pub(crate) async fn open_many(
         let permits = semaphore.clone();
         // task-local 不随 `spawn` 继承：不套 `with_agent` 的话，这批并发打开的标签
         // 会全部记到 `"default"` 名下——默认目标写到别人的 agent 上，`cleanup` 也
-        // 收不到自己开的页面。`multi.rs` / `run.rs` 都是这么包的。
+        // 收不到自己开的页面（X-13）。`multi.rs` / `run.rs` 都是这么包的。
         let agent = current_agent();
         let wait_for = wait_for.clone();
         set.spawn(with_agent(agent, async move {
-            // `acquire_owned.await.ok` 会把 Err 吞成 None，然后**没有许可也照常
+            // S1-05：`acquire_owned().await.ok()` 会把 Err 吞成 None，然后**没有许可也照常
             // 打开**——并发上限直接失效（一批几十个目标同时压浏览器）。这里改成显式
             // 失败：该目标标记 `concurrency_closed`，绝不无许可继续执行。
             let _permit = match permits.acquire_owned().await {
@@ -973,7 +973,7 @@ pub(crate) async fn open_many(
         })
         .collect();
     let mut active_keys: HashSet<String> = HashSet::new();
-    // 收尾刷新失败以前被 `let _ =` 吞掉，落单的目标只剩 `ready:false`，
+    // S1-04：收尾刷新失败以前被 `let _ =` 吞掉，落单的目标只剩 `ready:false`，
     // 没有任何原因可查。这里保留最后一次失败文本/归类，挂到仍未就绪的条目与顶层。
     let mut last_refresh_error: Option<String> = None;
     for attempt in 0..3 {
@@ -1026,7 +1026,7 @@ pub(crate) async fn open_many(
             .as_deref()
             .map(|key| active_keys.contains(key))
             .unwrap_or(false);
-        // --wait-for 的结果并入本条目。旧实现 ready 只代表「标签可操作」，
+        // P2-2：--wait-for 的结果并入本条目。旧实现 ready 只代表「标签可操作」，
         // 带条件时必须以条件是否满足为准；等不到只挂这一条（ok:false +
         // wait_for_timeout），其它目标照常返回——不整体失败。
         let wait_info = result.get("wait_for").cloned().unwrap_or(Value::Null);
@@ -1034,7 +1034,7 @@ pub(crate) async fn open_many(
             .get("matched")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        // `--wait-for none` / 特殊页面自动跳过时，ready 只要求标签创建成功
+        // B11：`--wait-for none` / 特殊页面自动跳过时，ready 只要求标签创建成功
         // （不再要求页面条件满足，也没有条件可等）。
         let wait_skipped = result.get("wait_for_skipped").cloned();
         let tab_created = result
@@ -1064,7 +1064,7 @@ pub(crate) async fn open_many(
         if wait_info.is_object() {
             entry["wait_for"] = wait_info.clone();
         } else if wait_info.is_string() {
-            // `--wait-for none` 的跳过标记（字符串）也随条目返回。
+            // B11：`--wait-for none` 的跳过标记（字符串）也随条目返回。
             entry["wait_for"] = wait_info.clone();
         }
         if let Some(skipped) = wait_skipped {
@@ -1073,7 +1073,7 @@ pub(crate) async fn open_many(
         if !ok {
             if !wait_matched {
                 // 条件未满足：错误信息以 wait_for 的为准（里面写了是哪个条件、等多久），
-                // error_code 也用内层的真实病因（：invalid_wait_for /
+                // error_code 也用内层的真实病因（P2-12：invalid_wait_for /
                 // extension_unavailable / wait_for_timeout 不能一律压成超时）。
                 entry["error"] = wait_info
                     .get("error")
@@ -1091,7 +1091,7 @@ pub(crate) async fn open_many(
                 }
             }
         }
-        // 这一条没就绪、并且收尾刷新确实失败过时，把失败原因挂到该条目上
+        // S1-04：这一条没就绪、并且收尾刷新确实失败过时，把失败原因挂到该条目上
         // （每条一个 `refresh_error`，`ok`/`error` 语义不变）。
         let refresh_message = if ready {
             None
@@ -1125,7 +1125,7 @@ pub(crate) async fn open_many(
     })
 }
 
-/// 收尾刷新失败的归类：`ready:false` 必须能说明是「等超时」还是「扩展不可用」。
+/// 收尾刷新失败的归类（S1-04）：`ready:false` 必须能说明是「等超时」还是「扩展不可用」。
 ///
 /// 不能靠错误类型区分——`refresh_tabs_via_extension` 的失败全部是 `anyhow` 文本
 /// （超时分支自己拼的中文、扩展侧回包的英文……），所以只能按文本归类，
@@ -1154,7 +1154,7 @@ pub(crate) fn refresh_error_code(message: &str) -> &'static str {
     "refresh_failed"
 }
 
-// TA：`open` 可以直接交给浏览器的特殊 scheme。
+/// TAB-11：`open` 可以直接交给浏览器的特殊 scheme。
 ///
 /// `resolve_open_target` 只放行 http/https/file，`about:blank`、`chrome://settings`、
 /// `data:`、`view-source:` 一律报 `unsupported_scheme`——但浏览器本身都能打开它们，
@@ -1218,7 +1218,7 @@ pub(crate) fn open_target_error_json(err: OpenTargetError) -> Value {
         "error_code": err.code,
         "details": err.details,
     });
-    // 特殊 scheme 的错误自带可执行 hint（手动打开 + atb tabs 选择），
+    // B9 / B11：特殊 scheme 的错误自带可执行 hint（手动打开 + atb tabs 选择），
     // 提升到顶层让 CLI / 智能体不用下钻 details 就能看到。
     if let Some(hint) = hint.filter(|value| !value.is_null()) {
         payload["hint"] = hint;
@@ -1377,7 +1377,7 @@ pub(crate) fn derive_session_key(
     executor_session_key: &str,
     opened_tab_id: &str,
 ) -> Option<String> {
-    // TA：解析侧必须用 `splitn(3, ...)`（而不是 `split`）才能兼容旧值——
+    // TAB-04：解析侧必须用 `splitn(3, ...)`（而不是 `split`）才能兼容旧值——
     // 旧版本可能把含 `:` 的 browser_id/profile_id 原样拼进来，多切一刀就会把
     // tabId 当成 profile 的一部分。分量再做一次白名单净化，保证拼出来的新 key
     // 与 `apply_tabs_snapshot` 侧的净化规则一致。
@@ -1399,7 +1399,7 @@ pub(crate) fn derive_session_key(
 mod regression_tests {
     use super::*;
 
-    // TA：`about:` / `chrome:` / `data:` / `view-source:` 原样交给扩展，
+    /// TAB-11：`about:` / `chrome:` / `data:` / `view-source:` 原样交给扩展，
     /// 不做 URL 归一化（`chrome://` 一旦被改写成 http 就再也打不开）。
     #[test]
     fn special_schemes_are_passed_through_unmodified() {
@@ -1427,7 +1427,7 @@ mod regression_tests {
         );
     }
 
-    // TA：身份分量只留 `[A-Za-z0-9._-]`，空值补 `unknown`。
+    /// TAB-04：身份分量只留 `[A-Za-z0-9._-]`，空值补 `unknown`。
     /// 含 `:` 的值必须被替换掉，否则 `session_key` 的分段解析会错位。
     #[test]
     fn identity_components_are_sanitized() {
@@ -1441,7 +1441,7 @@ mod regression_tests {
         assert!(!sanitize_identity_component("a:b").contains(':'));
     }
 
-    // `--wait-for none|off|skip`（大小写不敏感）解析为「跳过等待」。
+    /// B11：`--wait-for none|off|skip`（大小写不敏感）解析为「跳过等待」。
     #[test]
     fn wait_for_none_variants_are_skip() {
         for raw in ["none", "off", "skip", " NONE ", "Skip"] {
@@ -1459,7 +1459,7 @@ mod regression_tests {
         );
     }
 
-    // 特殊页面的等待预算优先用 `--wait-for-timeout`，否则用
+    /// B11：特殊页面的等待预算优先用 `--wait-for-timeout`，否则用
     /// `ATB_OPEN_SPECIAL_WAIT_SEC`（而不是 --timeout / readiness_timeout）。
     #[test]
     fn special_page_wait_budget_prefers_explicit_then_special_default() {

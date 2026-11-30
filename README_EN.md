@@ -7,11 +7,11 @@ A browser CLI for agents: a Rust daemon plus a Chrome MV3 extension bridge that 
 Tab scanning · Page reading · JS execution · Click and fill · User scripts · Screenshots / PDF · Cookies · Network capture · CDP · Multi-agent isolation
 
 <p>
-  <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
+  <a href="https://github.com/sleepinginsummer/atb"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
-  <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.0-orange" alt="release v0.8.0"></a>
-  <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
+  <a href="https://github.com/sleepinginsummer/atb"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
+  <a href="https://github.com/sleepinginsummer/atb/releases"><img src="https://img.shields.io/badge/release-v0.8.1-orange" alt="release v0.8.1"></a>
+  <a href="https://github.com/sleepinginsummer/atb/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
 [Quick start](#quick-start) · [Install](#install) · [Capability map](#capability-map) · [Versions](#versions-and-compatibility) · [Security](#security-and-privacy) · [Docs](#documentation-map)
@@ -34,7 +34,7 @@ The daemon stays resident; it exits after 300 idle seconds by default, but never
 
 ```bash
 # 1. Install the CLI — Node >= 18
-npm i -g @g1728578755/atb
+npm i -g @sleepinsummer/atb
 
 # 2. Load the extension: chrome://extensions → Developer mode → Load unpacked
 #    pick the directory where chrome-extensions.zip was extracted (manifest.json sits directly inside);
@@ -85,11 +85,11 @@ It does not replace a test framework: for isolated environments and hundreds of 
 ### npm
 
 ```bash
-npm i -g @g1728578755/atb
+npm i -g @sleepinsummer/atb
 atb status
 ```
 
-Prebuilt binaries come from `optionalDependencies` per platform, so no Rust toolchain is required. Write `atb` in new scripts.
+Prebuilt binaries come from `optionalDependencies` per platform, so no Rust toolchain is required. npm also ships an `atb2` alias pointing at the same wrapper; write `atb` in new scripts.
 
 ### Build from source
 
@@ -102,7 +102,7 @@ Point `ATB_BIN` at the built binary to avoid mixing it with a global install.
 
 ### Load the extension
 
-1. Download `chrome-extensions.zip` from the [latest Release](https://github.com/1728578755/atb-cli/releases/latest) and extract it into a fixed directory (the zip root is the extension itself, with `manifest.json` directly inside), or use `assets/atb_bridge` from the repo.
+1. Download `chrome-extensions.zip` from the [latest Release](https://github.com/sleepinginsummer/atb/releases/latest) and extract it into a fixed directory (the zip root is the extension itself, with `manifest.json` directly inside), or use `assets/atb_bridge` from the repo.
 2. Open `chrome://extensions` (Edge: `edge://extensions`), enable developer mode, click "Load unpacked", and select the directory that directly contains `manifest.json`.
 3. Keep at least one normal web page tab open — not only `about:blank` or `chrome://` pages.
 4. **This release requires extension 5.5.0.** After you replace the extension directory the daemon asks the extension to reload on the next handshake; if the daemon is not running, click "Reload" on the extension page yourself — copying files without reloading keeps the old code running in pages.
@@ -157,7 +157,7 @@ Resolution order: `--agent` → `ATB_AGENT` → terminal session id (`WT_SESSION
 
 Three versions must line up: the CLI ↔ daemon API protocol (currently **5**), the extension message protocol (currently **4**), and the extension file version (currently **5.5.0**). The `compatibility` field of `atb status` reports expected and actual values, with `fixes[]` when they disagree.
 
-### New in 0.8.0 / extension 5.5.0
+### New in 0.8.1 / extension 5.5.0
 
 Top-level commands grew from 55 to **61**: `focus`, `use`, `env`, `extensions`, `measure` and `userscript` are new.
 
@@ -405,7 +405,7 @@ atb logs --tail 100
 | `4` | Outcome unknown | The action may have run; resend with the same `--idempotency-key` |
 | `130` | Job cancelled | `job wait` observed `cancelled` |
 
-Error codes added in 0.8.0 (all carry a `hint`):
+Error codes added in 0.8.1 (all carry a `hint`):
 
 | error_code | Meaning | What to do |
 | --- | --- | --- |
@@ -419,18 +419,20 @@ Error codes added in 0.8.0 (all carry a `hint`):
 | `cdp_required` | `--require-cdp` was set but CDP is unavailable | Drop the flag, or disable the extension blocking the debugger |
 | `invalid_encoding` | The script file is not UTF-8 | Convert it to UTF-8, or pass it via `--file -` on stdin |
 | `script_file_too_large` | The script file exceeds the limit | Split it across multiple `--file` flags, or raise `ATB_SCRIPT_FILE_MAX_MB` |
+| `login_required` | A `scrape` target redirected to a login page | Do not retry; use a browser profile that is already signed in (`--browser` / `--profile`), or sign in manually and rerun |
+| `out_write_failed` | `exec --out` could not write the file | Check the absolute path in the error; retry with a writable directory, and do not blindly rerun side-effecting scripts |
 
 ## Versions and compatibility
 
 | Item | Value |
 | --- | --- |
-| CLI / daemon | `0.8.0` |
+| CLI / daemon | `0.8.1` |
 | CLI ↔ daemon API protocol | `5` |
 | Extension message protocol | `4` |
 | Extension file version | `5.5.0` |
 | Minimum Chrome | `120` |
 
-- Current version: `0.8.0`
+- Current version: `0.8.1`
 - Companion extension: `5.5.0` (display name `ATB`)
 
 ```bash
@@ -466,7 +468,7 @@ atb install-skill                # real dir ~/.agents/skills/atb; symlinks into 
 
 `18767` is the CLI HTTP API port: fixed, not configurable, and never usable as the extension port. `ATB_EXIT0=1` restores the old always-zero `status` exit code — set it only if a script depends on that.
 
-Upgrading the CLI: `npm i -g @g1728578755/atb@latest`, then update the extension files as described in "Load the extension". Full history in [CHANGELOG.md](./CHANGELOG.md); an AI-driven upgrade flow in [AI_INSTALL.md](./AI_INSTALL.md).
+Upgrading the CLI: `npm i -g @sleepinsummer/atb@latest`, then update the extension files as described in "Load the extension". Full history in [CHANGELOG.md](./CHANGELOG.md); an AI-driven upgrade flow in [AI_INSTALL.md](./AI_INSTALL.md).
 
 ## Environment variables
 
@@ -656,6 +658,7 @@ What it explicitly cannot do:
 | Edge load failures | [docs/EDGE_TROUBLESHOOTING.md](./docs/EDGE_TROUBLESHOOTING.md) | Extension load errors, one by one |
 | Feature status | [docs/FEATURE_STATUS.md](./docs/FEATURE_STATUS.md) | Shipped / next / performance and boundaries |
 | Release history | [CHANGELOG.md](./CHANGELOG.md) | Change summaries since 0.4.0 |
+| Revision notes | [docs/REVISION_NOTES_v10.md](./docs/REVISION_NOTES_v10.md) · [docs/REVISION_NOTES_v12.md](./docs/REVISION_NOTES_v12.md) | Corrections to earlier review conclusions and the final wording; v12 documentation design-deviation audit and fix log |
 | Historical record | [docs/CHANGELOG_ARCHIVE.md](./docs/CHANGELOG_ARCHIVE.md) | 0.3.7 and earlier, plus pre-refactor detail |
 | Contributing | [CONTRIBUTING.md](./CONTRIBUTING.md) | Layers, test matrix, contracts you cannot break |
 | Community norms | [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) | Expected behaviour, reporting channel |
@@ -673,4 +676,4 @@ The browser control capability was extracted and adapted from the Web toolchain 
 
 ## License
 
-MIT License, Copyright (c) 2026 1728578755 / sleepinginsummer / lsdefine. See [LICENSE](./LICENSE).
+MIT License, Copyright (c) 2026 sleepinginsummer. See [LICENSE](./LICENSE).

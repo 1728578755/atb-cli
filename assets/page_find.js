@@ -1,7 +1,7 @@
 // 元素查找：按 CSS 选择器或可见文本定位，返回可操作信息（含简短 CSS 路径）。
 // 不点击、不修改，供智能体先"看清有哪些元素"再动手。
 //
-// ---- shadow DOM / iframe 边界----
+// ---- shadow DOM / iframe 边界（v10 审阅 PG-02）----
 // 遍历口径：本文件把 **open** shadow root 一起扫进来（spec.shadowDom = auto|off，
 // 默认 auto）。closed shadow root 在页面 JS 里完全不可达（host.shadowRoot === null），
 // 只能靠 CDP 的 pierce 查询，回包用 shadow_mode / shadow_skipped 如实标注，
@@ -15,7 +15,7 @@
 // iframe：跨文档穿透不在本脚本能力内（需要逐 frame 注入或 CDP），
 // 回包用 frame_count + scope:"main-frame-only" 标明「还有内容没扫」，不静默假成功。
 //
-// CSS 路径必须**能唯一定位**：
+// CSS 路径必须**能唯一定位**（v5 审阅 JS-01）：
 // 只按 depth <= 4 往上走、且只有撞上 id 才停，会得到一个相对选择器
 // （`div.body > ul > li:nth-of-type(2) > a`），它在文档任何同构位置都成立，
 // 而 querySelector 返回文档序第一个匹配 —— 快照 @e37 指向第 3 张卡片的按钮，
@@ -25,7 +25,7 @@
 // 唯一性判定必须在**元素所属的 root** 内做：shadow 里的 `button.ok` 在主文档里
 // 可能同名，用 document 的计数去判会把相对路径误判成全局唯一。
 
-// ---- 入口挂载----
+// ---- 入口挂载（v11 审阅 P1-03 / v12 P1-3）----
 // 本文件在扩展通道上是**每次调用前重新注入**的（background.js 的 handlePageOp：
 // `executeScript({files:[...]})` → invoke），同一个 world 里会被执行很多次。
 // classic script 顶层的 const/let 会进入该 world 的全局词法环境并跨脚本持久，
@@ -184,7 +184,7 @@ function __abcCssPath(el) {
 }
 
 // 命名前缀与 page_action.js 的选择器保持一致：两份脚本注入同一个 world，
-// 同名全局会被后注入者覆盖。语义相同也各留一份、各叫各的名。
+// 同名全局会被后注入者覆盖（v5 审阅 JS-15）。语义相同也各留一份、各叫各的名。
 function __abcFindVisible(el) {
   if (!el || el.nodeType !== 1) return false;
   const rect = el.getBoundingClientRect();
@@ -195,10 +195,10 @@ function __abcFindVisible(el) {
 }
 
 /// `text=` 定位读文本的口径：小页面用 innerText（准），超大页面退 textContent
-/// （不触发布局）。阈值与 page_wait.js / page_action.js 对齐。
+/// （不触发布局）。阈值与 page_wait.js / page_action.js 对齐（v5 审阅 JS-22）。
 const __ABC_FIND_TEXT_INNER_LIMIT = 20000;
 
-/// 口令类字段的值一律不返回明文。
+/// 口令类字段的值一律不返回明文（v5 审阅 JS-10）。
 /// read/find/snapshot 都会把输入框的值带回 daemon → CLI 输出 → agent 上下文 →
 /// 日志文件。用户 fill 过登录表单后再 read（LLM 代理的标准工作流）就会把
 /// 明文口令写进对话历史，属于必须堵住的泄漏面。
@@ -218,7 +218,7 @@ function __abcMaskValue(el, value) {
 }
 
 /// 派生文本（placeholder / aria-label / 输入框的无障碍名）的掩码口径。
-/// find / read / snapshot 三处必须一致：
+/// find / read / snapshot 三处必须一致（v10 审阅 PG-17）：
 /// 空值保持 null（调用方据此判断"字段没写"），secret 字段的非空值一律 '•••'。
 function __abcMaskDerived(el, value) {
   const raw = value === undefined || value === null ? '' : String(value);
@@ -252,7 +252,7 @@ function __abcFind(spec) {
   let candidates = [];
 
   // 非法 selector / xpath 会抛 DOMException，旧实现让它直接冒到通道层：
-  // 调用方只能看到 "pageOp failed"，分不清是选择器写错了还是注入失败。
+  // 调用方只能看到 "pageOp failed"，分不清是选择器写错了还是注入失败（P2-18）。
   // 口径与 page_read.js / page_wait.js 的 `invalid selector:` 保持一致。
   try {
     if (spec.selector) {
@@ -326,7 +326,7 @@ function __abcFind(spec) {
     matched += 1;
     if (items.length >= limit) continue;
     const rect = el.getBoundingClientRect();
-    // 派生文本与默认属性同样算敏感面：
+    // 派生文本与默认属性同样算敏感面（P1-08）：
     // 密码框 innerText 为空，旧写法 `el.innerText || el.value` 会正好回退到明文
     // value，等于把 __abcMaskValue 白做了；aria-label / placeholder 也常被站点
     // 写成"请输入密码/卡号后四位"，同样是半明文。secret 字段一律按 '•••' 处理。

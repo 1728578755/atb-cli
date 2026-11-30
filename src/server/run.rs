@@ -33,7 +33,7 @@ pub(crate) struct JobRecord {
     pub(crate) started_at: Option<f64>,
     pub(crate) finished_at: Option<f64>,
     pub(crate) elapsed_ms: u64,
-    // 最近一次「任务状态发生变化」的 epoch 毫秒。
+    /// 最近一次「任务状态发生变化」的 epoch 毫秒（A5 / B4）。
     ///
     /// 单条后台 op 没有细粒度进度通道，所以心跳只在开始 / 取消 / 结束时更新；
     /// `stalled` 只表示「距上次状态变化超过阈值」，不是「页面无响应」的判定。
@@ -54,7 +54,7 @@ pub(crate) fn epoch_millis() -> u64 {
 
 /// `ATB_JOB_STALL_SEC`：心跳超过该秒数未更新时把 running 任务标记为 stalled。
 ///
-/// `ATB_*` 统一经 `settings.rs` 访问器读取；默认 60 秒。
+/// v10 契约 §12.12：`ATB_*` 统一经 `settings.rs` 访问器读取；默认 60 秒。
 pub(crate) fn job_stall_sec() -> u64 {
     crate::settings::job_stall_sec()
 }
@@ -82,7 +82,7 @@ impl JobRecord {
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "elapsed_ms": self.elapsed_ms,
-            // 只增字段。last_heartbeat 用 epoch 毫秒，heartbeat_age_ms
+            // A5 / B4：只增字段。last_heartbeat 用 epoch 毫秒，heartbeat_age_ms
             // 由 daemon 计算，调用方不必自己拿本地时钟做差（可能有时区/时钟漂移）。
             "last_heartbeat": self.last_heartbeat_ms,
             "heartbeat_age_ms": heartbeat_age_ms,
@@ -98,7 +98,7 @@ impl JobRecord {
         })
     }
 
-    /// 这条任务是否已经被关机清理判死。
+    /// 这条任务是否已经被关机清理判死（S1-07）。
     ///
     /// `cleanup_on_shutdown` 把仍在 Running 的任务写成 `Failed` + `daemon_shutdown`；
     /// 任务协程晚一步醒来时，结果已经没人会读（会话与扩展侧状态都清过了），
@@ -119,11 +119,11 @@ impl JobRecord {
 #[derive(Default)]
 pub(crate) struct JobStore {
     pub(crate) jobs: HashMap<String, JobRecord>,
-    /// 强制淘汰存根：硬上限淘汰只打 eprintln 时，调用方拿到的 `job_not_found`
+    /// 强制淘汰存根（D-05）：硬上限淘汰只打 eprintln 时，调用方拿到的 `job_not_found`
     /// 看起来像 id 写错，会去改一条本来正确的命令。留存根后 `job get/wait` 能拿到
     /// 稳定的 `job_evicted` 语义。存根不含业务结果，只是「这个 id 被 daemon 丢了」的回执。
     pub(crate) evicted: HashMap<String, JobEvictStub>,
-    /// 运行中任务的 abort 句柄：`job_id -> AbortHandle`。
+    /// 运行中任务的 abort 句柄（P1-17）：`job_id -> AbortHandle`。
     ///
     /// 硬上限淘汰 Running 时，旧实现只是把记录从表里删掉、日志里写「任务继续执行」——
     /// 于是被淘汰的任务既不可查询，又继续占着标签、浏览器与并发额度，直到它自己跑完
@@ -171,7 +171,7 @@ pub(crate) const JOB_STORE_SOFT_LIMIT: usize = 100;
 ///
 /// 旧实现只在 `len >= 100` 时从 `values()` 里随便删 20 条（HashMap 无序），
 /// 可能删掉刚完成、正等 `job wait` 的新任务，陈旧结果反而留着；
-/// 且 >=100 条全 Running 时一条也删不掉，insert 照常 → 表没有上界。
+/// 且 >=100 条全 Running 时一条也删不掉，insert 照常 → 表没有上界（C-05）。
 pub(crate) const JOB_STORE_HARD_LIMIT: usize = 500;
 /// 一次常规淘汰的批量大小。
 pub(crate) const JOB_EVICT_BATCH: usize = 20;
@@ -182,7 +182,7 @@ impl JobStore {
     /// 排序键固定为 `finished_at.unwrap_or(created_at)` 升序（同值按 id 字典序），
     /// 保证「先完成、最旧」的先走，而不是取决于 HashMap 的迭代顺序。
     /// 已结束的都删完了还到硬上限时，只能强制淘汰最旧的 Running——**先 abort 再删**
-    // 。被淘汰的 id 会留
+    /// （P1-17；旧实现只删记录，任务继续占着标签与并发额度）。被淘汰的 id 会留
     /// `job_evicted` 存根（见 `record_eviction`），这是表有界的代价，必须显式打日志。
     pub(crate) fn evict_for_insert(&mut self) {
         if self.jobs.len() < JOB_STORE_SOFT_LIMIT {
@@ -227,7 +227,7 @@ impl JobStore {
             if self.jobs.len() < JOB_STORE_HARD_LIMIT {
                 break;
             }
-            // 淘汰 Running 必须真的 abort。只删记录的话，任务仍在后台跑：
+            // P1-17：淘汰 Running 必须真的 abort。只删记录的话，任务仍在后台跑：
             // 标签被它占着、浏览器还在执行、并发额度也被耗掉，而调用方查不到任何痕迹。
             match self.aborts.remove(&id) {
                 Some(handle) => {
@@ -241,13 +241,13 @@ impl JobStore {
             }
             self.jobs.remove(&id);
             // 旧实现只打 eprintln：调用方随后 `job get/wait` 只会拿到 job_not_found，
-            // 看起来像 id 写错，于是去改一条本来正确的命令。留一条
+            // 看起来像 id 写错，于是去改一条本来正确的命令（D-05）。留一条
             // `job_evicted` 存根，把「daemon 侧丢弃」和「id 不存在」区分开。
             self.record_eviction(id, epoch_secs());
             forced += 1;
         }
         if forced > 0 {
-            // 消息里的「结果不可再查询」已按 存根语义更新：结果确实拿不回来，
+            // 消息里的「结果不可再查询」已按 D-05 存根语义更新：结果确实拿不回来，
             // 但 `job get/wait <id>` 会命中存根、明确报 job_evicted，不再是 job_not_found。
             eprintln!(
                 "job: 任务表达到硬上限 {JOB_STORE_HARD_LIMIT}，已强制淘汰并 abort {forced} 条最旧的 running 任务（查询将返回 job_evicted）"
@@ -317,7 +317,7 @@ pub(crate) async fn run_steps(
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match outcome {
             // 请求成功不等于业务成功：`wait` 未命中、页面脚本 ok:false 都会以 Ok 回来。
-            // 只看 Result 会把「等了但没等到」记成 ok:true。
+            // 只看 Result 会把「等了但没等到」记成 ok:true（P0-03）。
             Ok(value) => {
                 let inner_ok = value.get("ok").and_then(Value::as_bool).unwrap_or(true);
                 results.push(json!({
@@ -369,8 +369,6 @@ pub(crate) async fn batch_steps(
     Json(req): Json<BatchRequest>,
 ) -> Json<Value> {
     touch(&state).await;
-    // `/batch` 并发执行，不按步中断；该字段只为兼容 CLI 统一的步骤文件。
-    let _ = req.stop_on_error;
     if req.steps.is_empty() {
         return Json(json!({
             "ok": false,
@@ -389,7 +387,7 @@ pub(crate) async fn batch_steps(
         let permits = semaphore.clone();
         let agent = agent.clone();
         set.spawn(with_agent(agent, async move {
-            // 拿不到许可时不能「无许可继续执行」——那会让 `concurrency` 形同虚设，
+            // S1-05：拿不到许可时不能「无许可继续执行」——那会让 `concurrency` 形同虚设，
             // 几十个步骤一起压浏览器。`.ok()` 把 Err 吞成 None 的旧写法在这里改成显式失败。
             let _guard = match permits.acquire_owned().await {
                 Ok(permit) => permit,
@@ -447,7 +445,7 @@ pub(crate) async fn batch_steps(
                     *slot = Some(entry);
                 }
             }
-            // JoinError 以前直接丢弃（`Err(_) => panicked += 1`），只剩一个
+            // S1-06：JoinError 以前直接丢弃（`Err(_) => panicked += 1`），只剩一个
             // 计数、没有原因。带上 `err` 才能区分「任务 panic」与「运行时取消任务」。
             // 注意 index 随任务一起返回，JoinError 本身不带 index——任务 panic 时
             // 拿不到它，所以日志里只能给错误文本，由 responses 的缺项定位是哪一步。
@@ -504,7 +502,7 @@ pub(crate) async fn job_submit(
     };
     {
         let mut store = state.jobs.lock().await;
-        // 先限「真正的执行并发」。超限直接拒绝，不 spawn：
+        // P1-17：先限「真正的执行并发」。超限直接拒绝，不 spawn：
         // 无限 spawn 只会把所有任务一起拖慢，最终全部超时，比明确拒绝更难排查。
         let running = store
             .jobs
@@ -557,7 +555,7 @@ pub(crate) async fn job_submit(
         };
         let mut store = task_state.jobs.lock().await;
         match store.jobs.get_mut(&task_id) {
-            // 关机清理已经把这条任务写成 Failed + daemon_shutdown，这里的
+            // S1-07：关机清理已经把这条任务写成 Failed + daemon_shutdown，这里的
             // 结果不再覆盖它（连同 finished_at/elapsed_ms 一起保留清理时的快照）。
             Some(job) if job.is_aborted_by_shutdown() => {
                 eprintln!(
@@ -570,7 +568,7 @@ pub(crate) async fn job_submit(
                 job.elapsed_ms = elapsed_ms;
                 job.last_heartbeat_ms = epoch_millis();
                 // 只有「仍在 Running」才允许 cancel 改写终态：cancel 落在任务刚完成的
-                // 窗口里时结果已经产生，判成 Cancelled 会把结果整个丢掉。
+                // 窗口里时结果已经产生，判成 Cancelled 会把结果整个丢掉（C-04）。
                 if job.status.is_running() && cancelled {
                     job.status = JobStatus::Cancelled;
                     job.error =
@@ -585,7 +583,7 @@ pub(crate) async fn job_submit(
                                 .map(str::to_string);
                             job.result = Some(value);
                             // `--async wait` 超时以 Ok(ok:false) 返回；以前一律记 Succeeded，
-                            // `job wait` 于是报成功（同族）。
+                            // `job wait` 于是报成功（P0-03 同族）。
                             if inner_ok {
                                 job.status = JobStatus::Succeeded;
                             } else {
@@ -609,7 +607,7 @@ pub(crate) async fn job_submit(
                     }
                 }
             }
-            // 残留：任务表硬上限强制淘汰过这条任务时，`get_mut` 返回 None 后旧实现
+            // D-05 残留：任务表硬上限强制淘汰过这条任务时，`get_mut` 返回 None 后旧实现
             // 静默丢弃结果——调用方只看到 job_evicted，不知道命令到底跑完没有。
             None => {
                 eprintln!(
@@ -621,7 +619,7 @@ pub(crate) async fn job_submit(
         store.aborts.remove(&task_id);
     }));
 
-    // 登记 abort 句柄。放在 spawn 之后、同一把锁内复查状态：
+    // 登记 abort 句柄（P1-17）。放在 spawn 之后、同一把锁内复查状态：
     // 任务可能在 spawn 后瞬间完成并 remove 掉自己的句柄，若不看状态就插入，
     // 这条句柄会永久留在 `aborts` 里。
     {
@@ -651,7 +649,7 @@ pub(crate) async fn job_get(
     match store.jobs.get(&job_id) {
         Some(job) => Json(json!({ "ok": true, "job": job.to_json() })),
         // 被硬上限强制淘汰的任务：不能回落到 job_not_found（那会被当成 id 写错，
-        // 引导调用方去改一条本来正确的命令）。给出稳定的 job_evicted 语义。
+        // 引导调用方去改一条本来正确的命令，D-05）。给出稳定的 job_evicted 语义。
         None if store.evicted.contains_key(&job_id) => Json(json!({
             "ok": false,
             "error": format!("job {job_id} 因任务表达到硬上限被强制淘汰"),
@@ -704,7 +702,7 @@ pub(crate) async fn job_cancel(
         }));
     };
     // 只有 Running 的任务才真正接受取消：已结束的任务再 cancel 不能把终态
-    // 覆盖成 Cancelled（结果已经产生，丢了就再也拿不回来）。
+    // 覆盖成 Cancelled（结果已经产生，丢了就再也拿不回来，C-04）。
     // 对终态任务保持幂等：仍返回 ok:true，但明确 cancel_requested:false。
     let running = job.status.is_running();
     if running {
@@ -800,7 +798,7 @@ pub(crate) async fn run_job(
 mod heartbeat_tests {
     use super::*;
 
-    // 只有 running 且心跳年龄 **超过** 阈值才算 stalled。
+    /// A5 / B4：只有 running 且心跳年龄 **超过** 阈值才算 stalled。
     #[test]
     fn stalled_only_for_running_jobs_over_threshold() {
         // 60s 阈值，心跳 61s 前 = stalled。

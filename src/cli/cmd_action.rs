@@ -36,7 +36,7 @@ pub(crate) fn run_action_command(op: &str, args: ActionArgs, is_async: bool) -> 
         "profile": args.profile,
         "timeout": args.timeout,
     });
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan(op, &payload, is_async)? {
         return Ok(());
     }
@@ -63,7 +63,7 @@ pub(crate) fn run_action_command(op: &str, args: ActionArgs, is_async: bool) -> 
 pub(crate) fn parse_point(raw: &str) -> Result<[f64; 2]> {
     let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
     // `--at 1,2,3` 以前静默忽略第三段；`inf`/`nan` 能通过 `>= 0.0` 校验，
-    // 随后被 `json!` 序列化成 null 下发。
+    // 随后被 `json!` 序列化成 null 下发（P2-34）。
     if parts.len() != 2 {
         return Err(usage_err!(
             "--at 需要正好两个数字（x,y），当前给了 {} 段：{raw}",
@@ -101,12 +101,12 @@ pub(crate) fn cmd_wait(args: WaitArgs, is_async: bool) -> Result<()> {
         "switch_tab_id": args.tab,
         "browser": args.browser,
         "profile": args.profile,
-        // 0 = 用户写了不带值的 --dom-stable / --network-idle，由 daemon
+        // A10：0 = 用户写了不带值的 --dom-stable / --network-idle，由 daemon
         // 按 ATB_WAIT_DOM_STABLE_MS / ATB_SCREENSHOT_NETWORK_IDLE_MS 取默认值。
         "dom_stable": args.dom_stable,
         "network_idle": args.network_idle,
     });
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan("wait", &payload, is_async)? {
         return Ok(());
     }
@@ -169,7 +169,7 @@ fn challenge_plan(action: &str, args: &ChallengeArgs, point: Option<[f64; 2]>) -
 pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
     reject_async_if_set("challenge", is_async)?;
     let action = args.action.to_lowercase();
-    // action 是字符串枚举：拼错以前会一路发到 daemon，回来一个页面级错误。
+    // action 是字符串枚举：拼错以前会一路发到 daemon，回来一个页面级错误（L1-14）。
     // `detect` 是 daemon 侧 `status` 的历史别名，保留兼容。
     if !matches!(
         action.as_str(),
@@ -183,7 +183,7 @@ pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
     }
     // 坐标是纯本地解析（不碰 daemon），dry-run 也要照常校验。
     //
-    // v11：`--at` 以前对所有 action 生效，`challenge status --at 1,2`
+    // v11 P1-05：`--at` 以前对所有 action 生效，`challenge status --at 1,2`
     // 会在识别阶段意外点一次鼠标（坐标点击是不可撤销的副作用）。只有 click
     // 需要坐标；其它 action 带了就直接判用法错误，而不是静默忽略。
     if args.at.is_some() && action != "click" {
@@ -196,7 +196,7 @@ pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
     let point = args.at.as_deref().map(parse_point).transpose()?;
     if DRY_RUN.load(Ordering::Relaxed) {
         // dry-run 的承诺是「什么动作都不做」：目标标签页解析需要 daemon 往返，
-        // 这里跳过，并把「实际会怎么选目标」写进 plan。
+        // 这里跳过，并把「实际会怎么选目标」写进 plan（L1-01）。
         let would = challenge_plan(&action, &args, point);
         print_json(json!({
             "ok": true,
@@ -240,7 +240,7 @@ pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
     if args.reload_after > 0.0 {
         payload["reload_after"] = json!(args.reload_after);
     }
-    // 数值预检：`--timeout nan` 会被 `json!` 序列化成 null 静默丢掉，
+    // 数值预检（L1-02）：`--timeout nan` 会被 `json!` 序列化成 null 静默丢掉，
     // 服务端于是按默认值执行——调用方以为限了 5s，实际等了 30s。
     if let Err(problem) = preflight::preflight_payload("challenge", &payload) {
         return usage_error(&problem);
@@ -254,7 +254,7 @@ pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
     // auto / click 是一次性主动求解，预算就是 --timeout，不能再按 30s 掐断。
     let long_running = matches!(action.as_str(), "wait" | "solve" | "auto" | "click");
     let http_timeout = if long_running {
-        // 统一「业务超时 + slack」，不再各命令各写一个魔法余量。
+        // CMD-06：统一「业务超时 + slack」，不再各命令各写一个魔法余量。
         http_budget(effective_timeout + 5.0)
     } else {
         http_budget(30.0)
@@ -265,9 +265,9 @@ pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
     if long_running && value.get("ok").and_then(Value::as_bool) == Some(true) {
         // `passed` 是 wait/solve 的主判据，`cleared` 是兜底：wait 的目标就是
         // 「离开挑战页」，而 daemon 曾经只在 solve 分支写 `passed`，于是成功清除
-        // 被判成 challenge_timeout。
+        // 被判成 challenge_timeout（B-25）。
         //
-        // v11：click 是「派发一次点击」，它不是等待类动作 —— daemon 的 click
+        // v11 P1-05：click 是「派发一次点击」，它不是等待类动作 —— daemon 的 click
         // 分支只回 `clicked` + `cleared`，没有 `passed`。旧实现用 passed/cleared
         // 判 click，点击成功后 `cleared` 仍为 false（页面不可能一次点击就通过），
         // 于是把成功改写成 challenge_timeout。现在 click 只看 `clicked`，
@@ -334,7 +334,7 @@ pub(crate) fn cmd_stealth(args: StealthArgs, is_async: bool) -> Result<()> {
         ));
     }
     if DRY_RUN.load(Ordering::Relaxed) {
-        // 目标解析需要 daemon 往返，dry-run 跳过，只把将要执行的动作说清楚。
+        // 目标解析需要 daemon 往返，dry-run 跳过，只把将要执行的动作说清楚（L1-01）。
         let would = match action.as_str() {
             "audit" => "审计当前页可被站点读到的自动化信号（POST /stealth action=audit）",
             "status" => "查询本工具在目标页上的痕迹状态（POST /stealth action=status）",

@@ -16,7 +16,7 @@
 //   node scripts/deploy-extension.mjs --dry-run
 //
 // 目标目录没有默认值：写死本机路径只对作者有效，换台机器就会在错误位置
-// 静默建出一套扩展（v6）。必须用 --to 或 ATB_EXT_DIR 显式指定。
+// 静默建出一套扩展（v6 P3）。必须用 --to 或 ATB_EXT_DIR 显式指定。
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 /// 用它做「源里删掉的文件同步删掉」，同时避免乱删用户在目标目录里放的其他东西。
 ///
 /// 写入走 `<记录>.tmp` + rename；崩溃恢复时只认最终文件名，`.tmp` 一律当残留清掉，
-/// 绝不把半截临时文件当成有效记录。
+/// 绝不把半截临时文件当成有效记录（P1-19）。
 const DEPLOY_RECORD = '.atb-deployed.json';
 
 /// 构建指纹：扩展自检读它判断「磁盘上的文件变了没」。
@@ -86,7 +86,7 @@ function sha256(file) {
 ///
 /// rename 失败（Windows 上目标被浏览器占用、跨设备、权限不足）时必须把临时文件删掉：
 /// 否则崩溃/失败的每一次部署都会在扩展目录里堆一个 `.atb-tmp-*`，下次
-/// `listFiles`/人工排查都会被它们干扰。
+/// `listFiles`/人工排查都会被它们干扰（P1-19）。
 function atomicCopy(from, to) {
   mkdirSync(dirname(to), { recursive: true });
   const tmp = join(dirname(to), `.atb-tmp-${process.pid}-${Date.now()}-${to.split(/[\\/]/).pop()}`);
@@ -103,7 +103,7 @@ function atomicCopy(from, to) {
   }
 }
 
-/// 两阶段部署。
+/// 两阶段部署（PKG-03）。
 ///
 /// 旧实现逐个文件 atomicCopy + 校验，任一失败就 exit 1：已写成功的文件留在新版、
 /// 失败的是旧版，扩展目录变成「新 background.js + 旧 ops/page_*.js」的混合体，
@@ -193,7 +193,7 @@ function swapStage(target, stagedDir, files, staging) {
 /// 清理上一次部署崩溃留下的临时文件。
 ///
 /// 只删两类自己生成的名字（`.atb-tmp-*` 与部署记录的 `.tmp`），绝不碰目标目录里
-/// 用户放的其他文件。
+/// 用户放的其他文件（P1-19）。
 function cleanupTemp(target) {
   let removed = 0;
   const pending = [target];
@@ -403,7 +403,7 @@ function main() {
   const files = listFiles(source);
 
   // 上一次部署崩在中途会在目标目录留下 `.atb-tmp-*` / 半截记录：先清掉再算差异，
-  // 否则它们会被当成「用户文件」长期留着，也可能让下面的删除逻辑看错目录状态。
+  // 否则它们会被当成「用户文件」长期留着，也可能让下面的删除逻辑看错目录状态（P1-19）。
   if (!checkOnly) {
     const cleaned = cleanupTemp(target);
     if (cleaned) console.log(`清理    ${cleaned} 个上次残留的临时文件`);
@@ -473,7 +473,7 @@ function main() {
   pruneBackups(target, files, false);
 
   // 写部署记录：下次据此清理「源里删掉的文件」，同时不碰用户自己放进去的东西。
-  // 必须原子写：半截 JSON 会让下一次部署退化成「首次部署」，旧文件永远清不掉。
+  // 必须原子写：半截 JSON 会让下一次部署退化成「首次部署」，旧文件永远清不掉（P1-19）。
   writeRecord(
     target,
     JSON.stringify({ generated_by: 'scripts/deploy-extension.mjs', version: manifest.version, files }, null, 2) +

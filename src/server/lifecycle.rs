@@ -7,7 +7,7 @@ pub(crate) async fn close(
     touch(&state).await;
     let selector = SessionSelector::new(Some(req.tab_id), req.browser, req.profile);
     // 旧实现手写 `{"ok":false,"error":err.to_string()}`，typed 错误的结构化字段
-    // （error_code/retryable/hint）在这里被剥掉，CLI 只能靠中文子串映射退出码。
+    // （error_code/retryable/hint）在这里被剥掉，CLI 只能靠中文子串映射退出码（V8-05）。
     // 统一走 session_error_json：downcast SessionSelectError 输出稳定码，文本不变。
     let session_key = match select_tab(&state, selector).await {
         Ok(value) => value,
@@ -17,7 +17,7 @@ pub(crate) async fn close(
         Ok(value) => value,
         Err(err) => return Json(session_error_json(&err)),
     };
-    // `close --tab @N` 是「先解析序号、再逐个关闭」两次请求，中间标签页可能
+    // L1-11：`close --tab @N` 是「先解析序号、再逐个关闭」两次请求，中间标签页可能
     // 被打开/关闭/重排。CLI 会把解析时的 url/title 一起带下来，这里在真正关闭前
     // 复核一次：对不上就拒绝，避免关掉用户正在看的另一个标签。
     if req.expect_url.is_some() || req.expect_title.is_some() {
@@ -116,14 +116,14 @@ pub(crate) async fn shutdown(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-/// 关机清理的单条下发窗口：daemon 正在退出，不值得为一条
+/// 关机清理的单条下发窗口（CORE-11）：daemon 正在退出，不值得为一条
 /// `debugClearAll` 等满 10s；送不出去只是 `sent:false`，不影响其它标签的清理。
 const SHUTDOWN_SEND_WINDOW: Duration = Duration::from_millis(500);
 
 pub(crate) async fn cleanup_on_shutdown(state: &AppState) -> Value {
     // 幂等：idle / inflight-stall / job-stall 都是「先 cleanup 再 send(shutdown)」，
     // graceful_shutdown 闭包与 `/shutdown` handler 还会再调一次。第二遍没有意义，
-    // 而且会把扩展侧刚重建的调试/拦截状态再清一遍。
+    // 而且会把扩展侧刚重建的调试/拦截状态再清一遍（A1-06）。
     if state.cleanup_done.swap(true, Ordering::SeqCst) {
         return json!({ "skipped": true, "reason": "already_cleaned" });
     }
@@ -143,7 +143,7 @@ pub(crate) async fn cleanup_on_shutdown(state: &AppState) -> Value {
         let mut execs = state.execs.lock().await;
         let pending_count = execs.pending.len();
         let active_exec_count = execs.active.len();
-        // 不能只 `clear()` —— 那会让在途命令的 oneshot 发送端随条目一起
+        // CORE-12：不能只 `clear()` —— 那会让在途命令的 oneshot 发送端随条目一起
         // 被丢弃，调用方只看到泛化的 RecvError/超时，既不知道「是 daemon 关机」，
         // 也无法据此决定重试。drain 后逐个补一条结构化错误再丢弃。
         let pending: Vec<crate::protocol::PendingExec> =
@@ -178,7 +178,7 @@ pub(crate) async fn cleanup_on_shutdown(state: &AppState) -> Value {
             "tabId": tab_id_number
         })
         .to_string();
-        // 关机路径不能用默认的 10s 入队超时——daemon 已经在退出，
+        // CORE-11：关机路径不能用默认的 10s 入队超时——daemon 已经在退出，
         // 一条连接等 10s 会让「N 个标签」串成 N×10s。给 500ms 的短窗口：
         // 送不出去就记 `sent:false`，清理本身不因此失败。
         let ok = send_downstream_within(&sender, payload, SHUTDOWN_SEND_WINDOW)
@@ -200,7 +200,7 @@ pub(crate) async fn cleanup_on_shutdown(state: &AppState) -> Value {
                 job.finished_at = Some(finished_at);
                 // 终态标记：任务协程可能在清理之后才醒来，`run.rs` 的回写路径用
                 // `JobRecord::is_aborted_by_shutdown`（按这个 code 判断）保住 Failed，
-                // 不会把「daemon 已清理」覆盖成 Succeeded。
+                // 不会把「daemon 已清理」覆盖成 Succeeded（S1-07）。
                 job.error = Some(json!({
                     "code": "daemon_shutdown",
                     "message": "daemon 在任务完成前退出"
@@ -208,7 +208,7 @@ pub(crate) async fn cleanup_on_shutdown(state: &AppState) -> Value {
                 abort_ids.push(job.id.clone());
             }
         }
-        // 标记终态还不够——协程还在跑就会继续占用标签/浏览器，甚至
+        // CORE-12：标记终态还不够——协程还在跑就会继续占用标签/浏览器，甚至
         // 在清理之后把动作发出去。登记过的 abort 句柄在这里真正终止它。
         for id in abort_ids {
             if let Some(handle) = store.aborts.remove(&id) {
@@ -234,7 +234,7 @@ pub(crate) async fn cleanup_on_shutdown(state: &AppState) -> Value {
     })
 }
 
-/// 关机清理给在途命令的结构化错误。
+/// 关机清理给在途命令的结构化错误（CORE-12）。
 ///
 /// 用 JSON 字符串承载 `error_code`/`retryable`/`hint`：exec 的 oneshot 只传
 /// `anyhow::Error`，CLI 侧会尝试把消息当 JSON 解析（与 `extension_disconnected`

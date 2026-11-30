@@ -1,13 +1,13 @@
 // npm postinstall：只做两件事——给 launcher 加执行位、确认原生二进制真的在。
 //
-// 旧实现只 chmod，且 `try { chmod } catch {}` 吞掉所有错误：
-//   `npm i -g @g1728578755/atb --omit=optional`、离线缓存缺子包、平台包没发布……
+// 旧实现（PKG-12）只 chmod，且 `try { chmod } catch {}` 吞掉所有错误：
+//   `npm i -g @sleepinsummer/atb --omit=optional`、离线缓存缺子包、平台包没发布……
 //   都会「安装成功」，用户直到第一次运行才看到 native binary not found，
 //   而那时既不知道原因也不知道怎么修。这里改成安装期就给出可执行的结论。
 //
 // 逃生口：ATB_SKIP_POSTINSTALL_CHECK=1 跳过探测（CI 里只装包不跑命令时用）。
 // dry-run（`npm ci --dry-run` / `npm install --dry-run`）不装 optionalDependencies，
-// 但仍会执行 lifecycle script —— 探测必然失败，会把「只校验依赖树」误报成安装失败。
+// 但仍会执行 lifecycle script —— 探测必然失败，会把「只校验依赖树」误报成安装失败（P1-14）。
 // 这种情况下直接放行：dry-run 本来就没有可运行的产物。
 // 退出码：0 找到二进制（或 dry-run）；1 找不到（npm 会把这个包的安装标成失败，这就是目的）。
 const fs = require("node:fs");
@@ -15,7 +15,7 @@ const path = require("node:path");
 
 const SKIP = process.env.ATB_SKIP_POSTINSTALL_CHECK === "1";
 const LAUNCHER = path.resolve(__dirname, "bin", "atb.js");
-const BINARY_NAMES = ["atb"];
+const BINARY_NAMES = ["atb", "atb2"];
 
 function platformConfig() {
   const configPath = path.resolve(__dirname, "..", "scripts", "platforms.json");
@@ -65,7 +65,7 @@ function resolvePlatformPackage(baseName) {
 }
 
 function main() {
-  // dry-run 时既不写文件也不探测二进制。npm 在 lifecycle script 里把
+  // P1-14：dry-run 时既不写文件也不探测二进制。npm 在 lifecycle script 里把
   // `npm_config_dry_run` 设成字符串 "true"（不同 npm 版本大小写一致，但仍做小写归一）。
   if (String(process.env.npm_config_dry_run || "").toLowerCase() === "true") {
     console.log("[atb] dry-run：跳过执行位与原生二进制探测（未真正安装任何文件）");
@@ -127,7 +127,7 @@ function main() {
   for (const hint of hints) console.error(`  - ${hint}`);
   console.error("");
   console.error("可选做法：");
-  console.error("  1. 重装（不要用 --omit=optional / --no-optional / --ignore-scripts）：npm install -g @g1728578755/atb@latest --force");
+  console.error("  1. 重装（不要用 --omit=optional / --no-optional / --ignore-scripts）：npm install -g @sleepinsummer/atb@latest --force");
   console.error("  2. 指定已有二进制：设置 ATB_BIN 或 AGENT_BROWSER_CLI_BIN 指向它（建议写进 shell 配置）");
   console.error("  3. 自行编译：仓库根目录 cargo build --release，产物在 target/release/atb");
   console.error("  4. 只是离线打包、不需要运行时：设置 ATB_SKIP_POSTINSTALL_CHECK=1");

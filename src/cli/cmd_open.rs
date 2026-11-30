@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand};
 /// 默认不动已在运行的窗口，只有 `--restart` 才温和关闭。
 pub(crate) fn run_launch(args: LaunchArgs) -> Result<()> {
     // 相对 `--user-data-dir` 必须在这里绝对化：daemon 由 CLI 以 `current_dir(home)` 拉起，
-    // 原样下发会被解析成 home 下的目录（启动与路径）。
+    // 原样下发会被解析成 home 下的目录（P3 启动与路径）。
     let user_data_dir = args
         .user_data_dir
         .as_ref()
@@ -114,11 +114,11 @@ pub(crate) fn run_launch(args: LaunchArgs) -> Result<()> {
 /// 前进/后退/刷新这类会打断执行上下文的操作：脚本先返回再触发导航，
 /// 避免 daemon 白等到超时。
 ///
-// 走统一的 [`dispatch_page`] 而不是直接 `POST /exec`：这样 `--tab @1` /
+/// 走统一的 [`dispatch_page`] 而不是直接 `POST /exec`（P2-16）：这样 `--tab @1` /
 /// `--tab url:` 的目标解析、`--dry-run` 的「只解析不执行」、`--async` 的 job 提交
 /// 都与其它页面命令同一条路径，不会再出现「back --tab @1 被当成 tab_id 字符串」。
 /// 底层 op 仍是 `exec`——它就是一段 JS，daemon 的目标解析与 job 白名单都按 exec 走。
-// 导航命令的 HTTP 预算。
+/// 导航命令的 HTTP 预算（DIF-08）。
 ///
 /// 导航脚本自己只等 `min(5s)`，把 `--timeout` 原样放大成 HTTP 预算会让
 /// `--timeout 600` 的 back/reload 在 daemon 已返回后还干等十分钟。取 `min(30)+5`。
@@ -132,7 +132,7 @@ pub(crate) fn run_navigation_command(
     args: TabOnlyArgs,
     is_async: bool,
 ) -> Result<()> {
-    // 1e300 / NaN 能通过 `is_finite()` 之外的宽松校验并让 Duration 构造 panic。
+    // 1e300 / NaN 能通过 `is_finite()` 之外的宽松校验并让 Duration 构造 panic（P2-06）。
     if !args.timeout.is_finite() || args.timeout <= 0.0 || args.timeout > 3600.0 {
         return Err(usage_failure(
             "invalid_timeout",
@@ -150,7 +150,7 @@ pub(crate) fn run_navigation_command(
         // 脚本只负责触发导航后立即返回；真正的等待交给页面加载，不占 exec 的预算。
         "timeout": args.timeout.min(5.0),
     });
-    // async 与同步路径必须对 `--tab @1` / `--tab url:` 给出一致结论。
+    // DQ-08：async 与同步路径必须对 `--tab @1` / `--tab url:` 给出一致结论。
     // 以前 async 直接 submit_job，本地不解析目标，同一条命令只是去掉 --async 就
     // 从「执行」变成「参数错误」/反之。现在先走同一份解析与预检。
     let spec = match TargetSpec::parse(args.tab.as_deref().unwrap_or("")) {
@@ -160,7 +160,7 @@ pub(crate) fn run_navigation_command(
     if let Err(problem) = finalize_page_payload("exec", &mut payload) {
         return usage_error(&problem);
     }
-    // ：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
+    // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan("exec", &payload, is_async)? {
         return Ok(());
     }
@@ -225,7 +225,7 @@ fn open_target_problem(err: crate::open_target::OpenTargetError) -> preflight::P
         .unwrap_or_default();
     let mut hint = match err.code {
         "unsupported_scheme" => {
-            // chrome-extension 已经支持；其余浏览器保留页面只能手动打开。
+            // B9 / B11：chrome-extension 已经支持；其余浏览器保留页面只能手动打开。
             err.details
                 .get("hint")
                 .and_then(Value::as_str)
@@ -260,14 +260,14 @@ fn open_target_problem(err: crate::open_target::OpenTargetError) -> preflight::P
     preflight::Problem::new(err.code, err.message, hint).with_field("targets")
 }
 
-// `--wait-for` 的语法校验。
+/// `--wait-for` 的语法校验（CMD-08）。
 ///
 /// 旧实现只 `starts_with("selector:")`：`--wait-for 'selector:'` / `'text:   '`
 /// 会被当成合法条件原样下发，daemon 等一个空条件直到超时，用户看到的是
 /// 「打开超时」。现在只接受四类，且 `selector:`/`text:` 的值 trim 后不能为空。
 fn validate_wait_for(cond: &str) -> std::result::Result<(), String> {
     let normalized = cond.trim().to_ascii_lowercase();
-    // none / off / skip 表示「打开后不等待」。
+    // B11：none / off / skip 表示「打开后不等待」。
     if matches!(normalized.as_str(), "none" | "off" | "skip") {
         return Ok(());
     }
@@ -291,7 +291,7 @@ fn validate_wait_for(cond: &str) -> std::result::Result<(), String> {
 
 pub(crate) fn cmd_open(args: OpenArgs, is_async: bool) -> Result<()> {
     reject_async_if_set("open", is_async)?;
-    // 1e300 能通过 `is_finite` 与 `> 0`，但 `Duration::from_secs_f64` 会 panic。
+    // 1e300 能通过 `is_finite()` 与 `> 0`，但 `Duration::from_secs_f64` 会 panic（P2-06）。
     if !args.timeout.is_finite() || args.timeout <= 0.0 || args.timeout > 3600.0 {
         return Err(usage_failure(
             "invalid_timeout",
@@ -299,7 +299,7 @@ pub(crate) fn cmd_open(args: OpenArgs, is_async: bool) -> Result<()> {
             "例如 --timeout 30；页面很慢时可以调到 120",
         ));
     }
-    // --challenge-timeout 必须和 --timeout 同口径校验：它既被加进 HTTP 超时
+    // --challenge-timeout 必须和 --timeout 同口径校验（L1-06）：它既被加进 HTTP 超时
     // 预算，又原样下发给 daemon；nan / 负数 / 1e308 会让等待预算变成无意义的值，
     // 用户却只看到「open 超时」。0 是合法值（= 不等待，等同 --challenge off）。
     if !args.challenge_timeout.is_finite()
@@ -328,7 +328,7 @@ pub(crate) fn cmd_open(args: OpenArgs, is_async: bool) -> Result<()> {
             ));
         }
     }
-    // `--wait-for-timeout` 是独立预算，必须与 --timeout 同口径校验。
+    // B11：`--wait-for-timeout` 是独立预算，必须与 --timeout 同口径校验。
     if let Some(timeout) = args.wait_for_timeout {
         if !timeout.is_finite() || timeout < 0.5 || timeout > 3600.0 {
             return Err(usage_failure(
@@ -340,9 +340,9 @@ pub(crate) fn cmd_open(args: OpenArgs, is_async: bool) -> Result<()> {
     }
     if DRY_RUN.load(Ordering::Relaxed) {
         // 真实执行返回 `{ok, result:{...}}`；dry-run 也放进 `result`，
-        // 调用方用同一套 `jq .result` 就能解析，不必按 dry_run 分支。
+        // 调用方用同一套 `jq .result` 就能解析，不必按 dry_run 分支（P2-30）。
         //
-        // 必须调用真正的 open_target 解析：只跑 preflight 时
+        // 必须调用真正的 open_target 解析（P1-21）：只跑 preflight 时
         // `atb open 'ftp://x' --dry-run` / 缺失文件都会返回 ok:true（假绿），
         // 去掉 --dry-run 才发现打不开。这里把「解析结果」本身作为计划输出。
         let cwd = env::current_dir().context("无法读取当前工作目录")?;
@@ -360,7 +360,7 @@ pub(crate) fn cmd_open(args: OpenArgs, is_async: bool) -> Result<()> {
                 Err(err) => return usage_error(&open_target_problem(err)),
             }
         }
-        // dry-run 的 `result.targets` 必须与真实 `/open` 回包同形
+        // DQ-03：dry-run 的 `result.targets` 必须与真实 `/open` 回包同形
         // （`targets[]{url, tab_id}`）。以前这里回的是原始输入字符串数组，
         // 调用方按 dry-run 校准字段后再真跑必然解析失败。原始输入另放 `inputs`。
         let planned_targets: Vec<Value> = resolved
@@ -396,10 +396,10 @@ pub(crate) fn cmd_open(args: OpenArgs, is_async: bool) -> Result<()> {
     } else {
         args.challenge_timeout.max(0.0)
     };
-    // `--wait-for` 的等待预算独立成字段（普通页面默认 = --timeout），
+    // CMD-14：`--wait-for` 的等待预算独立成字段（普通页面默认 = --timeout），
     // CLI 与服务端按同一字段计算；以前只有 CLI 侧用 args.timeout 估算。
     //
-    // `none/off/skip` 不产生等待预算；特殊页面（chrome:// /
+    // B11：`none/off/skip` 不产生等待预算；特殊页面（chrome:// /
     // chrome-extension:// / about: / edge:// / devtools://）未显式给预算时用
     // ATB_OPEN_SPECIAL_WAIT_SEC，而不是 --timeout 的默认 10s。
     let wait_cond = args
@@ -443,10 +443,10 @@ pub(crate) fn cmd_open(args: OpenArgs, is_async: bool) -> Result<()> {
         "challenge": args.challenge,
         "challenge_timeout": args.challenge_timeout,
         // wait_for / wait_for_timeout 已并入 OpenRequest（原先的 flatten wrapper
-        // 与 deny_unknown_fields 互斥， 收口时已合并）；旧字段不动，
+        // 与 deny_unknown_fields 互斥，NET-01 收口时已合并）；旧字段不动，
         // 旧版 daemon 收到多余字段会忽略，天然向后兼容。
         "wait_for": args.wait_for,
-        // 只有显式给了才下发；缺省由 daemon 决定（普通页面 = readiness_timeout，
+        // B11：只有显式给了才下发；缺省由 daemon 决定（普通页面 = readiness_timeout，
         // 特殊页面 = ATB_OPEN_SPECIAL_WAIT_SEC）。
         "wait_for_timeout": args.wait_for_timeout,
         "warm": args.warm,
@@ -469,7 +469,7 @@ pub(crate) fn cmd_cleanup(args: CleanupArgs, is_async: bool) -> Result<()> {
 
 /// `close` 的一个待关闭目标：解析当时的 id，以及当时看到的 url/title 快照。
 ///
-/// url/title 有两个用途：
+/// url/title 有两个用途（L1-11）：
 /// - 随 `/close` 作为 `expect_url`/`expect_title` 下发（旧 daemon 不认识的键会被忽略，
 ///   向后兼容），将来 daemon 可以据此拒绝「解析后页面已经换了内容」的关闭；
 /// - 回显在输出里，和 `resolved_at` 一起让调用方事后能核对「当时关的是哪一页」。
@@ -493,7 +493,7 @@ fn close_targets_snapshot(targets: &[CloseTarget]) -> Value {
 
 pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
     reject_async_if_set("close", is_async)?;
-    // 空 `--tab` 以前会原样下发 `/close`，由 daemon 关掉「当前标签页」——
+    // CMD-09：空 `--tab` 以前会原样下发 `/close`，由 daemon 关掉「当前标签页」——
     // 破坏性命令静默命中默认目标是不可接受的。close 必须给出明确目标。
     if args.tab.trim().is_empty() {
         return usage_error(
@@ -512,7 +512,7 @@ pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
     // `all` / `url:` / `title:` 仍然拒绝：url:/title: 命中范围是「模糊子串」，
     // 关错了没法撤回。group: 原来也一并拒绝（unsupported_combination），现在改为
     // 显式确认形态 `close --tab group:<标题> --yes`——先解析出将要关闭的标签数，
-    // 不带 --yes 就报错让调用方确认，防手滑。
+    // 不带 --yes 就报错让调用方确认，防手滑（P2-8）。
     if matches!(
         spec,
         TargetSpec::All | TargetSpec::Url(_) | TargetSpec::Title(_)
@@ -527,7 +527,7 @@ pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
         );
     }
     // 逐条 CloseTarget：序号/组/窗口/当前标签都要先换算成具体 id，
-    // 换算时顺手记下 url/title（TOCTOU 快照）。
+    // 换算时顺手记下 url/title（TOCTOU 快照，L1-11）。
     let mut targets_list: Vec<CloseTarget> = Vec::new();
     let mut group_close = false;
     // `resolved_at` 只在「经过 daemon 换算」时有值：它是快照的时间锚点。
@@ -550,7 +550,7 @@ pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
         | TargetSpec::Current => {
             // 序号 / 标签组 / 窗口 / 当前标签都要 daemon 解析：先拿一次列表按同样顺序
             // 换算成 id。`window:` / `current` 以前被原样透传成 tab_id（`close --tab
-            // current` 等于拿字符串 "current" 去关），必须走同一条换算路径。
+            // current` 等于拿字符串 "current" 去关），必须走同一条换算路径（L1-10）。
             ensure_server()?;
             let value = request(
                 "POST",
@@ -601,7 +601,7 @@ pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
             }
             if targets_list.is_empty() {
                 // 换算出来 0 个目标 = 目标写错了：以前会打印 daemon 的
-                // `{ok:true,dry_run:true,count:0}` 并以 0 退出，是个假绿。
+                // `{ok:true,dry_run:true,count:0}` 并以 0 退出，是个假绿（L1-10）。
                 return usage_error(
                     &preflight::Problem::new(
                         "target_not_found",
@@ -634,7 +634,7 @@ pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
             }];
         }
     }
-    // `close --dry-run` 以前真的会关标签页：先解析目标，再只输出计划。
+    // `close --dry-run` 以前真的会关标签页（P1-22）：先解析目标，再只输出计划。
     if DRY_RUN.load(Ordering::Relaxed) {
         let mut plan = json!({
             "ok": true,
@@ -647,7 +647,7 @@ pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
             },
         });
         // 经过 daemon 换算的目标都带上快照与时间锚点：智能体核对「关的是不是这批」
-        // 不用再跑一次 tabs，也能对上关闭时真正发生的跳转。
+        // 不用再跑一次 tabs，也能对上关闭时真正发生的跳转（L1-11）。
         if let Some(at) = resolved_at {
             plan["result"]["resolved_at"] = json!(at);
             plan["result"]["targets"] = close_targets_snapshot(&targets_list);
@@ -673,7 +673,7 @@ pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
         if let Some(title) = &target.title {
             payload["expect_title"] = json!(title);
         }
-        // 单条 `/close` 失败（连接断、daemon 重启）以前用 `?` 提前返回。
+        // CMD-02：单条 `/close` 失败（连接断、daemon 重启）以前用 `?` 提前返回。
         // 此时前面的标签已经关掉、后面的还没处理，部分结果全丢，调用方既看不到
         // 已关的也拿不到失败项。现在逐条降级为 `ok:false` 记录后继续。
         let value = request("POST", "/close", Some(payload), http_budget(args.timeout))
@@ -731,7 +731,7 @@ pub(crate) fn cmd_close(args: CloseArgs, is_async: bool) -> Result<()> {
     Ok(())
 }
 
-/// 「关掉当前 daemon 并确认端口已释放」的结构化失败。
+/// 「关掉当前 daemon 并确认端口已释放」的结构化失败（P1-6）。
 ///
 /// 与 `restart` 共用，避免「关没关掉」在两个命令里各有一套判定。`code` 会原样进
 /// `error_code`：`daemon_token_mismatch` 指向「换 token / 强杀」，`shutdown_failed`
@@ -756,7 +756,7 @@ impl ShutdownFailure {
 /// 请求 daemon 退出并**确认**它真的停了（API 端口 + 插件端口都释放）。
 ///
 /// 以前两处调用都是 `let _ = request("/shutdown"); wait_server_stopped(...)`：
-/// 401 被吞、`false` 返回值被丢，于是「没停下来」被当成成功。这里把两种
+/// 401 被吞、`false` 返回值被丢，于是「没停下来」被当成成功（P1-6）。这里把两种
 /// 失败分开：token 不匹配给 `daemon_token_mismatch`（可 `restart --force` 自救），
 /// 其余给 `shutdown_failed`。
 fn stop_daemon_confirmed() -> std::result::Result<(), ShutdownFailure> {
@@ -797,7 +797,7 @@ fn stop_daemon_confirmed() -> std::result::Result<(), ShutdownFailure> {
 pub(crate) fn cmd_set_extension_port(args: SetExtensionPortArgs, is_async: bool) -> Result<()> {
     reject_async_if_set("set-extension-port", is_async)?;
     // 0 和 18767（API 端口）都不是合法插件端口：以前直接下发 config::set_extension_port，
-    // 由它报错 → 落成「执行失败」（exit 1），调用方分不清是命令写错了还是环境坏了。
+    // 由它报错 → 落成「执行失败」（exit 1），调用方分不清是命令写错了还是环境坏了（L1-09）。
     // 用法问题必须在 CLI 侧就给出 exit 2。u16 已保证上限不超过 65535。
     if args.port == 0 || args.port == PORT {
         return Err(usage_failure(
@@ -809,7 +809,7 @@ pub(crate) fn cmd_set_extension_port(args: SetExtensionPortArgs, is_async: bool)
             "换一个 1~65535 之间且未被占用的端口，例如 atb set-extension-port 18768",
         ));
     }
-    // `--dry-run` 以前会真的改写配置并重启 daemon。
+    // `--dry-run` 以前会真的改写配置并重启 daemon（P1-22）。
     if DRY_RUN.load(Ordering::Relaxed) {
         print_json(json!({
             "ok": true,
@@ -835,7 +835,7 @@ pub(crate) fn cmd_set_extension_port(args: SetExtensionPortArgs, is_async: bool)
         }));
         return Ok(());
     }
-    // 关闭必须**确认**完成。以前 `/shutdown` 的 401 被 `let _ =` 吞掉、
+    // P1-6：关闭必须**确认**完成。以前 `/shutdown` 的 401 被 `let _ =` 吞掉、
     // `wait_server_stopped` 的 false 被丢弃，于是输出 `restarted:true`，而实际生效的
     // 还是旧 daemon 的旧端口。
     if let Err(failure) = stop_daemon_confirmed() {
@@ -859,7 +859,7 @@ pub(crate) fn cmd_set_extension_port(args: SetExtensionPortArgs, is_async: bool)
 
 pub(crate) fn cmd_stop(is_async: bool) -> Result<()> {
     reject_async_if_set("stop", is_async)?;
-    // `stop --dry-run` 以前会真的把 daemon 停掉：停 daemon 是全局副作用，
+    // `stop --dry-run` 以前会真的把 daemon 停掉（P1-03）：停 daemon 是全局副作用，
     // 必须只输出计划。
     if DRY_RUN.load(Ordering::Relaxed) {
         print_json(json!({
@@ -922,7 +922,7 @@ pub(crate) fn daemon_token_mismatch() -> bool {
 }
 
 /// 一次强杀尝试的结果。字段名与对外输出一致（`killed_pid` / `identity` /
-/// `skipped_reason`），Agent 不必解析中文就能判断「到底杀没杀、为什么没杀」。
+/// `skipped_reason`），Agent 不必解析中文就能判断「到底杀没杀、为什么没杀」（P1-22）。
 pub(crate) struct KillOutcome {
     pub(crate) pid: u32,
     pub(crate) identity: Option<String>,
@@ -953,7 +953,7 @@ impl KillOutcome {
 ///
 /// 只用于「强杀前确认这是自己的 atb daemon」。拿不到身份时返回 `None`，调用方必须
 /// **跳过**而不是照样杀：18767 可能被用户自己的其它程序占着，杀错进程的代价远高于
-/// 让用户手工处理。
+/// 让用户手工处理（P1-22）。
 #[cfg(windows)]
 pub(crate) fn process_identity(pid: u32) -> Option<String> {
     use std::os::windows::process::CommandExt;
@@ -1054,7 +1054,7 @@ fn identity_parts(identity: &str) -> (String, String) {
 
 /// 身份是否确实是「本机的 atb daemon」。
 ///
-// 旧兜底是「命令行同时含 atb 与 daemon」的纯子串匹配，`/opt/atb-monitor/daemon`、
+/// DQ-04：旧兜底是「命令行同时含 atb 与 daemon」的纯子串匹配，`/opt/atb-monitor/daemon`、
 /// `my-atb-daemon-watchdog`、`catb-daemon` 都会被判成自己的 daemon 并强杀。
 /// strict（默认）收紧为「进程名 == current_exe().file_name() 且参数含独立词 daemon」；
 /// loose 保留旧判据，供自动化救援场景显式开启。
@@ -1115,7 +1115,7 @@ fn force_kill_pid(pid: u32) -> std::result::Result<(), String> {
         ));
     }
     // taskkill 在「进程已经不存在」的某些语言/版本下仍返回 0，只在 stderr 里写
-    // 「没有运行的任务」。不认这一条就会把「没杀到」报成 killed。
+    // 「没有运行的任务」。不认这一条就会把「没杀到」报成 killed（P1-22）。
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stderr),
@@ -1196,7 +1196,7 @@ fn finish_force_kill(pids: Vec<u32>, source: &str) -> Result<Vec<KillOutcome>> {
     }
     let outcomes: Vec<KillOutcome> = pids.iter().map(|pid| kill_verified_pid(*pid)).collect();
     if !outcomes.iter().any(|outcome| outcome.killed) {
-        // 一个都没杀时必须把待处理的 pid + identity 原样交回，用户才能
+        // DQ-04：一个都没杀时必须把待处理的 pid + identity 原样交回，用户才能
         // 手工核对/处理；只给一句「身份不符」等于把问题藏起来。
         let details = outcomes
             .iter()
@@ -1228,7 +1228,7 @@ fn finish_force_kill(pids: Vec<u32>, source: &str) -> Result<Vec<KillOutcome>> {
 /// `--force` 路径：定位占用 API 端口（18767）且处于 LISTENING 状态的 PID 并强杀。
 ///
 /// 旧实现只会在报错里让人手工执行 netstat/taskkill，而报错的对象往往是自动化流程
-/// 本身，等于自锁（实测反馈）；这里替调用方执行同一条命令。强杀是破坏性动作，
+/// 本身，等于自锁（P0 实测反馈）；这里替调用方执行同一条命令。强杀是破坏性动作，
 /// 所以只认 LISTENING 行（不碰临时连接），并过滤掉自己的 PID 防误杀。
 #[cfg(windows)]
 fn kill_api_port_listener() -> Result<Vec<KillOutcome>> {
@@ -1266,7 +1266,7 @@ fn kill_api_port_listener() -> Result<Vec<KillOutcome>> {
             "未在 netstat -ano 中找到监听 {PORT} 的进程；端口可能已被其它程序释放或占用方式不同，请手工核查"
         ));
     }
-    // 强杀前逐个核对身份：18767 也可能被用户自己的程序占着。
+    // 强杀前逐个核对身份：18767 也可能被用户自己的程序占着（P1-22）。
     finish_force_kill(pids, "netstat -ano")
 }
 
@@ -1292,13 +1292,13 @@ fn kill_api_port_listener() -> Result<Vec<KillOutcome>> {
     if pids.is_empty() {
         return Err(anyhow!("未通过 lsof 找到占用 {PORT} 的进程，请手工核查"));
     }
-    // 同 Windows：核对身份后才 kill。
+    // 同 Windows：核对身份后才 kill（P1-22）。
     finish_force_kill(pids, "lsof")
 }
 
 pub(crate) fn cmd_restart(args: RestartArgs, is_async: bool) -> Result<()> {
     reject_async_if_set("restart", is_async)?;
-    // `restart --dry-run` 以前会真的先 /shutdown 再拉起新 daemon。
+    // `restart --dry-run` 以前会真的先 /shutdown 再拉起新 daemon（P1-03）。
     // 停 daemon 会打断所有正在跑的任务，必须只出计划；且不探测 /health（纯本地）。
     if DRY_RUN.load(Ordering::Relaxed) {
         let mut would = vec![
@@ -1349,7 +1349,7 @@ pub(crate) fn cmd_restart(args: RestartArgs, is_async: bool) -> Result<()> {
             }
         }
     }
-    // 关闭确认与 set-extension-port 共用同一原语。以前这里同样是
+    // P1-6：关闭确认与 set-extension-port 共用同一原语。以前这里同样是
     // `let _ = /shutdown` + 丢弃 `wait_server_stopped` 的结果：端口没释放时
     // `ensure_server()` 会撞上「端口被占用但对 /ping 无响应」，报错指向环境而不是
     // 「这次关闭没成功」。
@@ -1361,7 +1361,7 @@ pub(crate) fn cmd_restart(args: RestartArgs, is_async: bool) -> Result<()> {
     let mut value = request("GET", "/health", None, 3.0)?;
     if let Some(report) = force_report {
         // 把强杀过程（killed_pid / identity / skipped_reason）并入最终输出：
-        // 调用方不必去翻 stderr 才能知道到底杀了谁。
+        // 调用方不必去翻 stderr 才能知道到底杀了谁（P1-22）。
         value["force_kill"] = report;
     }
     print_json(value);
@@ -1399,7 +1399,7 @@ fn force_if_running(args: &RestartArgs) -> Result<Option<Value>> {
 mod wait_for_validation_tests {
     use super::validate_wait_for;
 
-    // `--wait-for none|off|skip`（大小写不敏感）必须在 CLI 侧通过。
+    /// B11：`--wait-for none|off|skip`（大小写不敏感）必须在 CLI 侧通过。
     #[test]
     fn wait_for_none_variants_pass_validation() {
         for cond in ["none", "off", "skip", " NONE ", "Skip"] {

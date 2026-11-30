@@ -125,7 +125,7 @@ function bindTopActions() {
   });
   $('btnReconnect')?.addEventListener('click', () => reconnect());
   $('ovReload')?.addEventListener('click', reloadExtension);
-  // 这个按钮在本文件里长期零引用（外观分区另有一个 btnPreviewPopup），
+  // P2-18：这个按钮在本文件里长期零引用（外观分区另有一个 btnPreviewPopup），
   // 是已发布 UI 上的死按钮。与 btnPreviewPopup 走同一个地址，点击给出明确反馈。
   $('ovOpenPopup')?.addEventListener('click', () => {
     try {
@@ -414,7 +414,7 @@ function bindCookies() {
   // 打开页面不读 cookie；切到 Cookies 分区时才提示用户点按钮。
 }
 
-// 选 cookie 来源标签页的口径与 popup 页面模式共用 ui/common.js：
+// 选 cookie 来源标签页的口径与 popup 页面模式共用 ui/common.js（P2-17）：
 // options 自己也是 chrome-extension:// 标签页，不能靠 query({active:true}) 取站点。
 
 async function loadCookies(announce) {

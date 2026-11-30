@@ -1,6 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+env/
+
+# Runtime files
+.agent-browser-cli.log
+.agent-browser-cli.lock
+task.md
+*.log
+
 # OS / editor
 .DS_Store
-Thumbs.db
 .idea/
 .vscode/
 
@@ -8,18 +23,14 @@ Thumbs.db
 .env
 .env.*
 !.env.example
-node_modules/
 
-# Logs and local runtime state
-*.log
-.atb/
-.deploy-record
-*.bak-*
-
-# Build output
+# Build / packaging
 build/
 dist/
 target/
-
+*.egg-info/
 # Generated npm platform packages
 npm/platform/
+
+# Local visual-regression screenshots (not shipped)
+.ui-shots/

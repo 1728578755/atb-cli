@@ -4,7 +4,7 @@ use super::*;
 /// `attach_challenge_if_blocked` 共用同一份列表）。
 ///
 /// 两处曾经各写一份，`should_probe_challenge` 里还留着已声明移除的 "access denied"，
-// 于是同一个 403 页在 open 与 read 两条路径上得到相反结论。
+/// 于是同一个 403 页在 open 与 read 两条路径上得到相反结论（CHL-15）。
 pub(crate) const CHALLENGE_TITLE_HINTS: [&str; 12] = [
     "just a moment",
     "attention required",
@@ -28,7 +28,7 @@ fn diag_error_limit() -> usize {
     crate::settings::diag_depth().max(1)
 }
 
-// 把底层 `Err` 的原文限量收进 diag。
+/// 把底层 `Err` 的原文限量收进 diag（CHL-14）。
 ///
 /// 旧实现把 `Err` 层层吞成 `false` / 空集合，上层只能看到
 /// "no challenge iframe" 这类结论，根因（attach 失败 / 回包缺失 / 超时）完全丢失。
@@ -55,7 +55,7 @@ pub(crate) fn push_diag_error(
 
 /// 距截止时间还剩多少；归零返回 `None`（调用方负责把「预算耗尽」写进 diag）。
 ///
-// 单次 CDP 调用的超时必须在**每次调用前**按 deadline 重算，
+/// CHL-02：单次 CDP 调用的超时必须在**每次调用前**按 deadline 重算，
 /// 不能在循环里复用同一个 `timeout`，否则 N 个 iframe 的最坏耗时是 N×timeout。
 pub(crate) fn deadline_left(deadline: Instant) -> Option<Duration> {
     let left = deadline.saturating_duration_since(Instant::now());
@@ -111,7 +111,7 @@ pub(crate) async fn attach_challenge_if_blocked(state: &AppState, payload: &mut 
     if session_key.is_empty() {
         return;
     }
-    // 探测结果必须真的可判定才算「识别成功」。`challenge_page_call` 在
+    // CHL-01：探测结果必须真的可判定才算「识别成功」。`challenge_page_call` 在
     // 扩展未注入 / 页面脚本没有返回值时给 `Value::Null`，把它塞进 `challenge` 会让
     // 调用方读成「没有挑战」——把根本没探到说成探到了。
     match challenge_page_call(
@@ -188,12 +188,12 @@ pub(crate) async fn auto_wait_challenge(
     let mut got: Option<Value> = None;
     // `--challenge-timeout` 是**总预算**，不是每个阶段各给一份。
     // 旧实现：solve_budget=0.8T、reload 再等最多 8s、被动等待又拿完整 T，
-    // 最坏 ≈1.8T+8s —— `--challenge-timeout 15` 实测能等 35~40s。
+    // 最坏 ≈1.8T+8s —— `--challenge-timeout 15` 实测能等 35~40s（B-06）。
     // 从现在起所有阶段都只从 `remaining()` 里取，绝不重新起算。
     let overall_deadline = Instant::now() + secs(timeout_secs.clamp(1.0, 600.0));
     let budget_left = || overall_deadline.saturating_duration_since(Instant::now());
     for attempt in 0..12 {
-        // 重试次数不能压过总预算。旧实现只在循环外算一次 deadline，
+        // C1-01：重试次数不能压过总预算。旧实现只在循环外算一次 deadline，
         // 循环里每次固定 8s，`--challenge-timeout 15` + 扩展挂死时这一小段
         // 最坏能等 12×8s —— 「识别」就把整条链路的预算吃光。
         let left = budget_left();
@@ -218,7 +218,7 @@ pub(crate) async fn auto_wait_challenge(
         .await
         {
             // `Ok(Value::Null)`（页面脚本没返回值）不能当成「探测过了」：Null 上
-            // blocking / interactive 全是 false，下面会直接判 cleared:true。
+            // blocking / interactive 全是 false，下面会直接判 cleared:true（P0-05）。
             Ok(status) if !challenge_status_usable(&status) => {
                 last_err = "页面 status 返回空载荷（扩展未注入 / 页面脚本未执行）".to_string();
             }
@@ -263,7 +263,7 @@ pub(crate) async fn auto_wait_challenge(
     // 文档还在 loading 时**不能**下结论。上面的重试最多只等 6×250ms≈1.5s，慢站点
     // （CF 边缘拥塞、大页面）超过这个时间还在 pending 很正常；而 pending 期间的
     // 「检测不到挑战」是假阴性，此时返回 cleared:true 会让 `open --challenge` 的
-    // 调用方以为已经进去了（与函数内注释直接矛盾）。
+    // 调用方以为已经进去了（B-12，与函数内注释直接矛盾）。
     // 如实回 `cleared:false + reason:"still_loading"`，让调用方自己决定要不要再等。
     if status
         .get("pending")
@@ -310,9 +310,9 @@ pub(crate) async fn auto_wait_challenge(
     // 标签切成 active**，`--background` 也不例外：那个参数的本意是「开页面别打断我」，
     // 而不是「停在挑战页上永远过不去」。allowFocus:false 只切标签、不抢系统焦点。
     // 切不过去时挑战一定过不了（定时器被节流），必须把原因带回给调用方：
-    // 否则 open 只会报一句「等了 N 秒没清」，看不出是标签根本没激活。
+    // 否则 open 只会报一句「等了 N 秒没清」，看不出是标签根本没激活（C1-08）。
     let mut diag: Vec<Value> = Vec::new();
-    // 只有「确实被拦 + 该 tab 非 active」才切，且同窗口冷却；
+    // CHL-05：只有「确实被拦 + 该 tab 非 active」才切，且同窗口冷却；
     // 不再每个求解器都无条件抢一次 active tab。
     challenge_activate_tab(state, session_key, false, &mut diag).await;
     // `activate` 只是 open 的「打开时是否前台」提示：挑战页无论是否 --background
@@ -363,7 +363,7 @@ pub(crate) async fn auto_wait_challenge(
             )
             .await;
             // 等页面重新落定：status 不再是 pending 才算新挑战页就绪。
-            // 单次查询的超时同样取「本循环剩余」与「总预算剩余」的较小值：
+            // 单次查询的超时同样取「本循环剩余」与「总预算剩余」的较小值（C1-01）：
             // 旧实现固定 6s，reload 窗口只有 8s 时最后那次调用能把总预算顶穿。
             let reload_deadline = Instant::now() + Duration::from_secs(8).min(budget_left());
             while Instant::now() < reload_deadline {
@@ -548,7 +548,7 @@ impl ChallengeFrame {
     /// 用户给的点击坐标 / 组件内的落点都不该是负数：仿射变换后的负值只可能来自
     /// 「组件被滚出视口 / 旋转后越界」。夹紧比把一个 -37px 的坐标直接发给 CDP 好 ——
     /// 后者在部分 Chrome 版本上会被静默拒绝。返回 `(坐标, 是否夹紧)`，
-    // 调用方把 `true` 写进 diag。
+    /// 调用方把 `true` 写进 diag（CHL-17）。
     pub(crate) fn to_screen_clamped(&self, lx: f64, ly: f64) -> ((f64, f64), bool) {
         let (sx, sy) = self.to_screen(lx, ly);
         let cx = sx.max(0.0);
@@ -557,7 +557,7 @@ impl ChallengeFrame {
     }
 }
 
-// 组件签名：识别「同一个组件」还是「换了一个实例」。
+/// 组件签名：识别「同一个组件」还是「换了一个实例」（CHL-13）。
 ///
 /// 旧实现只用 iframe URL：页面用同一个 URL 重新加载组件时签名不变，
 /// 求解器会把新组件当成旧的，验证期继续补点，把流程打回原点。
@@ -588,7 +588,7 @@ pub(crate) fn challenge_frame_signature(frame: &ChallengeFrame) -> String {
 /// `contentWindow.location` 或 `document.write` 填充，属性值读不到真实地址。
 /// describeNode(depth:0) 的 contentDocument.documentURL 是实际导航地址，更可靠。
 ///
-// 每次 CDP 调用前都按 `deadline` 重算剩余量；预算归零立刻返回空串
+/// CHL-02：每次 CDP 调用前都按 `deadline` 重算剩余量；预算归零立刻返回空串
 /// （调用方会把它当成「这一帧没探到」，不再往下花时间）。
 pub(crate) async fn iframe_doc_url(
     state: &AppState,
@@ -704,10 +704,10 @@ pub(crate) async fn iframe_doc_url(
 /// 只在已确认「页面存在挑战」时调用，那时页面很小，全量 pierce 的代价可控；
 /// 换来的是不漏掉 shadow root 里的组件。
 ///
-// 第二个返回值是 的成败标记：**查询本身失败**（CDP 附不上 / DOM 域不可用）
+/// 第二个返回值是 P1-12 的成败标记：**查询本身失败**（CDP 附不上 / DOM 域不可用）
 /// 与「文档里真的没有 iframe」是两件事。
 ///
-// 旧实现先 `DOM.getDocument{depth:1}` 拿 rootId 做 querySelectorAll，
+/// CHL-07：旧实现先 `DOM.getDocument{depth:1}` 拿 rootId 做 querySelectorAll，
 /// 再 `DOM.getDocument{depth:-1}` 全量遍历，两次回包的 nodeId 属于**不同的前端节点
 /// 映射**，混用会把别的节点当 iframe。现在只做一次全量 getDocument，
 /// 所有 iframe 都从同一棵树里取。
@@ -811,7 +811,7 @@ pub(crate) fn is_foreign_extension_frame_error(message: &str) -> bool {
 /// 摘除其它扩展 iframe 的结果。
 ///
 /// `SkippedUnknownOwnId` 表示「拿不到本扩展 id，因此一个都没删」：
-// 这与「摘了 0 个」必须可区分，调用方要据此换回落通道。
+/// 这与「摘了 0 个」必须可区分，调用方要据此换回落通道（CHL-08）。
 pub(crate) enum StripFramesOutcome {
     Stripped(u64),
     SkippedUnknownOwnId,
@@ -845,11 +845,11 @@ async fn own_extension_id(state: &AppState, session_key: &str) -> Option<String>
 /// 只处理当前文档这一次：这类扩展会在下一次导航时重新注入，做成持久化反而会
 /// 影响用户其它页面。返回值是摘掉的个数，写进 diag 让排障能看到「为什么突然能用了」。
 ///
-// 旧实现无差别删除**所有** `chrome-extension://` iframe，包括本工具自己
+/// CHL-08：旧实现无差别删除**所有** `chrome-extension://` iframe，包括本工具自己
 /// 注入的组件和用户合法扩展。现在只删「扩展 id ≠ 自身 id」的；自身 id 拿不到时
 /// **一个都不删**，返回 `SkippedUnknownOwnId` 让调用方换回落通道并如实记录。
 ///
-// 失败必须返回 `Err`：旧实现 `.ok()...unwrap_or(0)` 把「脚本根本没跑」
+/// 失败必须返回 `Err`（C1-07）：旧实现 `.ok()...unwrap_or(0)` 把「脚本根本没跑」
 /// 和「跑完了、一个都没摘掉」压成同一个 0，排障时完全看不出 attach 为什么还是失败。
 pub(crate) async fn strip_foreign_extension_frames(
     state: &AppState,

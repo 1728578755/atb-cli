@@ -1,6 +1,6 @@
 // 挑战页 / 验证码识别与等待（page_challenge.js）。
 //
-// ---- world 与入口----
+// ---- world 与入口（v10 审阅 DOC-02 的代码侧注记）----
 // 本文件跑在 **MAIN world**（background.js 的 PAGE_OP_WORLD 决策表：challenge → MAIN）。
 // 原因：判定依赖站点自己挂在页面 window 上的全局 —— `window.turnstile`、
 // `window._cf_chl_opt`、hCaptcha 的 `__hcaptcha_cfg`。ISOLATED world 有独立的
@@ -8,7 +8,7 @@
 // 代价是入口 `window.__abcChallenge` 对页面可见，因此必须：
 //   * 不可枚举（Object.keys(window) / for...in 看不到）；
 //   * 可配置（`delete window.__abcChallenge` 必须成功，否则 stealth scrub 永远
-// 报 remaining 里还有它，见）。
+//     报 remaining 里还有它，见 v10 阅文 PG-01）。
 // 这两条靠文件末尾的 defineProperty 挂载实现；整个文件包在 IIFE 里，
 // 不再使用顶层 `function __abcChallenge(){}`（classic script 里那是不可删除的
 // 全局绑定，且可枚举）。
@@ -20,7 +20,7 @@ function __abcChallenge(opts) {  opts = opts || {};
   const action = String(opts.action || 'status').toLowerCase();
   const now = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 
-  // 标题关键词分两档：
+  // 标题关键词分两档（v5 审阅 JS-11）：
   //   强档 —— CF 挑战页的专属文案，正常站点不会拿它当标题；
   //   弱档 —— "One more step" 是无数营销/结账页的标题，"Access Denied" 是各站 403 页的
   //           通用标题。只凭标题就判拦截，会把普通页面挂进 challenge wait 一直等到超时，
@@ -50,7 +50,7 @@ function __abcChallenge(opts) {  opts = opts || {};
     return false;
   }
 
-  /// 验证码「可见挂载点」判定。
+  /// 验证码「可见挂载点」判定（v11 P1-04）。
   ///
   /// SDK 脚本在正常页面上也常驻：只要站点引过 recaptcha/hcaptcha 的 api.js，
   /// 旧实现就把页面判成「存在可交互组件」，于是 `challenge wait` 每一次都认为
@@ -107,7 +107,7 @@ function __abcChallenge(opts) {  opts = opts || {};
 
   /// CF 硬拦截页（"Sorry, you have been blocked"）：等多久都没用，不是「自动放行」类。
   ///
-  /// 旧判据只要正文里出现 "access denied" 就算硬拦截 —— 普通 403
+  /// v10 审阅 PG-07：旧判据只要正文里出现 "access denied" 就算硬拦截 —— 普通 403
   /// （自建站 / Nginx 默认页 / Akamai 的拒绝页）全被归因成「CF 硬拦截」，
   /// hint 直接把用户引向「换出口 IP」，排查方向整体跑偏。
   /// 现在必须叠加 **CF 专属证据**：
@@ -127,7 +127,7 @@ function __abcChallenge(opts) {  opts = opts || {};
     // 没有错误容器时才去扫正文（只取开头一段，同旧口径）。
     // 必须走 bodyTextHead()：旧实现 `String(document.body.textContent).slice(0, 4000)`
     // 的切片发生在**整页序列化之后**，26 万节点的页面上每 250ms 拼一次整页字符串，
-    // 30 秒的 challenge wait 足以把页面卡死。
+    // 30 秒的 challenge wait 足以把页面卡死（P2-14，与本文件 TEXT_SCAN 那段同一教训）。
     const text = bodyTextHeadCached(CF_TEXT_SCAN_LIMIT);
     if (text && CF_RAY_TEXT.test(text)) evidence.push('cf-ray-id-footer');
     return evidence;
@@ -190,7 +190,7 @@ function __abcChallenge(opts) {  opts = opts || {};
       const frame = frames[i];
       const vendor = vendorOfSrc(frame.src);
       if (!vendor) continue;
-      // 隐形 / 角标挂件用 iframe 承载，但页面上没有可点的勾选框
+      // P1-04：隐形 / 角标挂件用 iframe 承载，但页面上没有可点的勾选框
       // （reCAPTCHA v3 的 `size=invisible&badge=...`、hCaptcha 的 invisible 模式）。
       // 只看 iframe 尺寸会把这些算成「有可交互组件」，challenge wait 于是永远等不到
       // cleared —— 与脚本标签那条误判同源。
@@ -282,7 +282,7 @@ function __abcChallenge(opts) {  opts = opts || {};
     return true;
   }
   let lastTextScanAt = 0;
-  // 正文粘性：旧实现命中一次后 bodyTextMatched 永不复位 ——
+  // 正文粘性（v10 审阅 PG-07）：旧实现命中一次后 bodyTextMatched 永不复位 ——
   // 同一次 wait 里页面已经从拦截页放行成正常页，后面每次 detect() 都还带着
   // 「body-text 命中」的结论（配合 1s 节流，甚至盖过真正的放行信号）。
   // 现在粘性绑定「URL + 最近一次扫描的正文摘要」：两者任一变化就重新判定。
@@ -386,7 +386,7 @@ function __abcChallenge(opts) {  opts = opts || {};
     }
 
     // 先把「等也没用」的硬拦截判掉，避免 wait 把 30s 预算全耗在一个死页上。
-    // 硬拦截必须有 CF 专属证据，普通 403 只记 blocked，不判 hard_block。
+    // 硬拦截必须有 CF 专属证据（PG-07），普通 403 只记 blocked，不判 hard_block。
     const blockEvidence = cfBlockEvidence();
     const hardBlock = blockEvidence.length > 0;
     if (hardBlock) signals.push('cf-block-evidence:' + blockEvidence.join(','));
@@ -420,7 +420,7 @@ function __abcChallenge(opts) {  opts = opts || {};
     }
 
     // 页面上的验证码组件（不阻断浏览，但提交前必须完成）
-    // v11：脚本标签只进 signals；interactive 必须由可见挂载点决定，
+    // v11 P1-04：脚本标签只进 signals；interactive 必须由可见挂载点决定，
     // 否则「引过 api.js 的正常页面」会被当成永远有待完成组件。
     if (visibleCaptchaMount('.cf-turnstile, [data-sitekey].cf-turnstile')) {
       hit('turnstile', 8, 'widget', false, true, false, 'turnstile-widget');
@@ -513,7 +513,7 @@ function __abcChallenge(opts) {  opts = opts || {};
 
     // 标题兜底：标题空/很短的拦截页，正文里出现「verify you are human」也算。
     // 门槛很高（要遍历正文文本），所以三重门控：文档已加载完 + 上面所有特征都没命中 + 最多每 1s 扫一次。
-    // bodyTextMatches() 内部维护「URL + 正文摘要」粘性，换页即重新判定。
+    // bodyTextMatches() 内部维护「URL + 正文摘要」粘性（PG-07），换页即重新判定。
     if (!vendor && document.readyState === 'complete') {
       if (bodyTextMatches()) {
         hit('cloudflare-interstitial', 6, 'interstitial', true, false, true, 'body-text');
@@ -644,7 +644,7 @@ function __abcChallenge(opts) {  opts = opts || {};
     return {
       detected: !!vendor,
       // 「标题疑似拦截页但无实锤」单独标出来：调用方据此走普通页面路径，
-      // 而不是白等一轮 challenge wait。
+      // 而不是白等一轮 challenge wait（JS-11）。
       suspected: !!suspected && !vendor,
       verifying: verifying,
       pending: pending,
@@ -653,7 +653,7 @@ function __abcChallenge(opts) {  opts = opts || {};
       vendor: vendor,
       kind: kind,
       // blocked —— 「这一页看起来挡住了内容」；hard_block —— 「挡的是 CF，等也没用」。
-      // 两者分开：普通 403 只置 blocked，hard_block 必须是 false。
+      // 两者分开（PG-07）：普通 403 只置 blocked，hard_block 必须是 false。
       blocked: !!blocking,
       hard_block: !!hardBlock,
       block_evidence: blockEvidence,
@@ -661,7 +661,7 @@ function __abcChallenge(opts) {  opts = opts || {};
       blocking: blocking,
       interactive: interactive,
       auto: auto,
-      // `widget_pending` 是**中间态** —— 识别出了组件、页面本身没被拦、
+      // P1-04：`widget_pending` 是**中间态** —— 识别出了组件、页面本身没被拦、
       // 但 token 还没拿到。它既不是「已放行」也不是「被拦截」，单独给字段让
       // daemon / CLI 能说清「在等人工完成组件」，而不是笼统地报挑战未清除。
       widget_pending: !!(vendor && kind === 'widget' && !blocking && !tokens.token_ready),
@@ -715,7 +715,7 @@ function __abcChallenge(opts) {  opts = opts || {};
         done = true;
         cleanup();
         const payload = Object.assign({
-          // `ok` 必须跟 `cleared` 走。
+          // v10 审阅 PG-16：`ok` 必须跟 `cleared` 走。
           // 旧实现无条件 ok:true —— 超时 / need_human 都报成功，直接消费者
           // （不经 daemon 补偿的调用方）会把「还在挑战页」当成「已通过」。
           ok: cleared === true,
@@ -726,7 +726,7 @@ function __abcChallenge(opts) {  opts = opts || {};
           matched: cleared === true,
           action: 'wait',
           cleared: cleared === true,
-          // 与 status 完全同口径：
+          // 与 status 完全同口径（daemon 的等待循环按字段存在即判定，CHL-09）：
           //   kind       —— 'blocked' 只在 CF 硬拦截证据成立时出现；
           //   hard_block —— 必须叠加 CF 专属证据（cf-error-details / cf-error 容器 /
           //                 页脚 Cloudflare Ray ID）；普通 403 只有 blocking:true；
@@ -741,7 +741,7 @@ function __abcChallenge(opts) {  opts = opts || {};
           vendor: current.vendor,
           blocking: current.blocking,
           interactive: current.interactive,
-          // 中间态随每一片回传。调用方据此区分「被拦住了」与「组件还在等
+          // P1-04：中间态随每一片回传。调用方据此区分「被拦住了」与「组件还在等
           // 人工点」，超时结论也不再是一句笼统的「未清除」。
           widget_pending: current.widget_pending === true,
           checks: checks,
@@ -776,7 +776,7 @@ function __abcChallenge(opts) {  opts = opts || {};
         // `blocking=false` 只表示「页面能浏览」，不表示「挑战已过」：登录页 / 结账页上
         // 挂着一个没勾的 Turnstile 就是这种形态。旧实现里 solve 模式还会在这里等 token，
         // 而 wait 模式（waitToken=false）直接落到下面的 `!blocking` 分支，250ms 后就
-        // 返回 cleared:true —— 调用方以为进去了，提交时才被拦。
+        // 返回 cleared:true —— 调用方以为进去了，提交时才被拦（B-26）。
         //
         // 只对「识别出厂商」的组件这么做：`interactive` 是启发式判据，没有厂商佐证时
         // 宁可沿用旧行为，免得把正常页面判成永远过不去（假阴性比假阳性更难排查）。
@@ -826,7 +826,7 @@ function __abcChallenge(opts) {  opts = opts || {};
       timeout = setTimeout(function () {
         finish(false, {
           // 超时原因分开写：`widget_pending` 说明「组件在、等人工完成」，
-          // 与「页面还在挑战/加载」是两种不同的排查方向。
+          // 与「页面还在挑战/加载」是两种不同的排查方向（P1-04）。
           reason: current.widget_pending ? 'widget_pending' : 'timeout',
           error: 'timeout',
           error_code: 'challenge_wait_timeout',
@@ -839,7 +839,7 @@ function __abcChallenge(opts) {  opts = opts || {};
   return { ok: false, error: 'challenge: 未知 action ' + action };
 }
 
-// 实现标记：challenge 跑在
+// 实现标记（与 page_net / page_stealth 同一套，v5 审阅 JS-07）：challenge 跑在
 // MAIN world，入口全局对页面可见，页面可以抢先把同名函数定义成自己的实现。
 // pageOp 只执行带这个标记的实现。不可枚举：不新增可被 Object.keys 看见的痕迹。
 try {
@@ -848,7 +848,7 @@ try {
   });
 } catch (_) {}
 
-// 入口挂载：可配置 —— stealth scrub 的 delete 才能真的成功；
+// 入口挂载（PG-01）：可配置 —— stealth scrub 的 delete 才能真的成功；
 // 不可枚举 —— 不出现在 Object.keys(window) / for...in 里。
 try {
   Object.defineProperty(window, '__abcChallenge', {

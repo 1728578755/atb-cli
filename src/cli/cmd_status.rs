@@ -5,13 +5,13 @@ use clap::{Args, Parser, Subcommand};
 /// 只读取扩展端口，不创建配置文件。
 ///
 /// `status` 是最需要用来诊断「HOME 只读 / 容器里没有配置」的命令，以前它调用
-/// `config::load_or_create` 产生写副作用，只读环境下直接 exit 1 且没有 JSON。
+/// `config::load_or_create()` 产生写副作用，只读环境下直接 exit 1 且没有 JSON（P2-32）。
 ///
 /// 现在直接复用 `config::load()`（只读、不落盘、目标损坏时回退 `.bak`，并且会
 /// `validate_port`）。以前这里自带**第三份**解析器：不读 `.bak`、不做端口校验、
 /// `as u16` 还是截断转换（配置写 `70000` 会显示成 `4464`），于是 status 显示的
 /// 「configured」可能和 daemon 实际用的值不一致 —— 而 status 正是用来查这件事的
-/// 命令（v8）。解析失败不再静默当成默认值，而是把原因带出去。
+/// 命令（v8 V8-04）。解析失败不再静默当成默认值，而是把原因带出去。
 fn configured_extension_port() -> (u16, Option<String>) {
     match config::load() {
         Ok(config) => (config.extension_port, None),
@@ -23,10 +23,10 @@ fn configured_extension_port() -> (u16, Option<String>) {
 ///
 /// 旧值是 1s：daemon 正在跑大快照/长管道时，/health 排队超过 1s 就会超时，于是
 /// `atb status` 把「daemon 忙」误诊成「daemon 有问题」甚至「token 失配」，把人引去
-/// 杀进程。放宽到 3s：既覆盖排队，又不至于让 status 自己变成慢命令。
+/// 杀进程（L1-17）。放宽到 3s：既覆盖排队，又不至于让 status 自己变成慢命令。
 const HEALTH_PROBE_TIMEOUT: f64 = 3.0;
 
-// 探测失败的分类**只看结构化证据**。
+/// 探测失败的分类**只看结构化证据**（CLIC-17）。
 ///
 /// 以前用「中英文子串」判 timeout/token，而且 timeout 判定写在 token 前面：daemon
 /// 回 401 时错误文本里若恰好带 "timeout"（例如上游代理）就会被误判成「daemon 忙」。
@@ -50,7 +50,7 @@ fn unhealthy_value(
     let mut value = json!({
         "ok": false,
         "healthy": false,
-        // ok:false 必须带稳定 error_code，调用方才能直接分支，不用解析中文。
+        // CLIC-18：ok:false 必须带稳定 error_code，调用方才能直接分支，不用解析中文。
         "error_code": summary,
         "summary": summary,
         "message": message,
@@ -84,7 +84,7 @@ pub(crate) fn status_value() -> Result<Value> {
         Ok(value) => enrich_status(value),
         Err(err) if is_server_alive() => {
             // 端口在监听却拿不到 /health：三种成因的下一步完全不同，不能一律归因 token
-            //。
+            // （BUG-18 的 token 归因对「401/403」成立，对「没答完」是误诊，L1-17）。
             match health_failure_code(&err) {
                 Some("health_timeout") => unhealthy_value(
                     "health_timeout",
@@ -127,11 +127,11 @@ pub(crate) fn status_value() -> Result<Value> {
             configured_error,
         ),
     };
-    // WS 鉴权现状（daemon 的 ws_security 优先，缺失时读本地配置）。
+    // BG-02：WS 鉴权现状（daemon 的 ws_security 优先，缺失时读本地配置）。
     // 放在最后统一挂载：healthy / unhealthy 两条路径都能看到同一块结论。
     let security = security_value(value.get("ws_security"));
     value["security"] = security;
-    // 浏览器身份（healthy / unhealthy 两条路径都要有）。
+    // B2：浏览器身份（healthy / unhealthy 两条路径都要有）。
     // 只从 /health 读取，不为 status 额外发请求。
     attach_browser_identity(&mut value);
     Ok(value)
@@ -274,7 +274,7 @@ fn attach_browser_identity(value: &mut Value) {
     }
 }
 
-// 可观测性：WS 鉴权现状（只增字段，不改任何信任判定逻辑）。
+/// BG-02 可观测性：WS 鉴权现状（只增字段，不改任何信任判定逻辑）。
 ///
 /// 优先用 daemon `/health` 的 `ws_security`（daemon 读的是同一份 `ws-trust.json`，
 /// 还知道配置是否损坏）；daemon 没跑时退回**只读**本地文件 + `ATB_WS_TRUST_MODE`，
@@ -310,7 +310,7 @@ fn security_value(daemon_block: Option<&Value>) -> Value {
         "ws_trust_mode": mode,
         "token_configured": token_configured,
         "extension_ids": extension_ids,
-        // 双向鉴权：daemon 在 WS 握手下发 ws_hello proof 的前提就是配了 token。
+        // 双向鉴权（BG-02）：daemon 在 WS 握手下发 ws_hello proof 的前提就是配了 token。
         "mutual_auth": if token_configured { "on" } else { "off" },
         // daemon = 结论来自 /health 的 ws_security（含配置损坏判定）；local = 只读了文件。
         "source": if daemon_block.is_some() { "daemon" } else { "local" },
@@ -434,20 +434,38 @@ pub(crate) fn enrich_status(mut value: Value) -> Value {
             "daemon、插件连接和浏览器标签页均可用".to_string(),
         )
     };
-    // 只有真的 healthy 才 ok：否则 status 恒 ok:true，`$?` 永远判不出问题。
+    // 只有真的 healthy 才 ok：否则 status 恒 ok:true，`$?` 永远判不出问题（BUG-06）。
     // 版本不配套不一定「不能用」：旧扩展仍支持 core 命令，只是 window/group/current
     // 这类新选择器会明确报 extension_outdated。所以 healthy 保持按功能判断，
     // 兼容性单独给 warning + next_steps，避免升级后所有人先看到一片红。
     value["ok"] = json!(healthy);
     value["healthy"] = json!(healthy);
     value["summary"] = json!(summary);
-    // 失败时 `summary` 本身就是稳定分类（daemon_not_running /
+    // CLIC-18：失败时 `summary` 本身就是稳定分类（daemon_not_running /
     // extension_not_connected / port_mismatch…），直接复用为 error_code。
     if !healthy {
         value["error_code"] = json!(summary);
     }
     value["message"] = json!(message);
     value["compatibility"] = compatibility;
+    // P1-3：daemon 是否独立于调用方存活。字段由 daemon 的 `/health` 提供，
+    // 这里只补一行可直接执行的人读提示（`daemon.hint` 优先），不改 `ok` 判据：
+    // 被回收只导致反复冷启动，命令本身仍可用。unhealthy 路径（daemon 没起来）
+    // 没有这个块，保持原样。
+    if value.pointer("/daemon/persistent").and_then(Value::as_bool) == Some(false) {
+        let hint = value
+            .pointer("/daemon/hint")
+            .and_then(Value::as_str)
+            .unwrap_or(
+                "daemon 未脱离调用方的 Job Object，CLI 退出后可能被一起回收；需要常驻时单独运行 atb daemon",
+            )
+            .to_string();
+        value["warning"] = json!(hint);
+        value["next_steps"] = json!([
+            "在独立终端运行 atb daemon 让它常驻",
+            "再跑 atb status 确认 daemon.persistent=true"
+        ]);
+    }
     if !compat_ok {
         value["upgrade_recommended"] = json!(true);
         value["warning"] =
@@ -473,7 +491,7 @@ pub(crate) fn enrich_status(mut value: Value) -> Value {
             value["warning"] = hint;
         }
     }
-    // 的 `security` 块由 `status_value` 统一挂载（healthy / unhealthy 两条路径
+    // BG-02 的 `security` 块由 `status_value` 统一挂载（healthy / unhealthy 两条路径
     // 都要有），这里不再重复写，避免两个实现互相覆盖。
     value
 }
@@ -486,7 +504,7 @@ pub(crate) fn print_logs(tail: usize) -> Result<()> {
             path.display()
         ));
     }
-    // `logs` 以前把裸文本逐行写 stdout，与「所有命令输出结构化 JSON」的
+    // CLIC-07：`logs` 以前把裸文本逐行写 stdout，与「所有命令输出结构化 JSON」的
     // 契约冲突：Agent 的 JSON 解析器会直接报错。现在统一成
     // `{"ok":true,"lines":[...],"path":...,"truncated":bool}`。
     if tail == 0 {
@@ -500,7 +518,7 @@ pub(crate) fn print_logs(tail: usize) -> Result<()> {
     }
     let (lines, truncated) =
         tail_lines(&path, tail).with_context(|| format!("读取日志文件失败: {}", path.display()))?;
-    // EPIPE：write_stdout 自带忽略「下游已关闭管道」的处理，不会 panic。
+    // EPIPE：write_stdout 自带忽略「下游已关闭管道」的处理，不会 panic（L1-07）。
     print_json(json!({
         "ok": true,
         "path": path.display().to_string(),
@@ -510,10 +528,10 @@ pub(crate) fn print_logs(tail: usize) -> Result<()> {
     Ok(())
 }
 
-// 只从文件尾部按块倒读，凑够 `tail` 行就停：日志涨到几百 MB 时不必整份读进内存。
+/// 只从文件尾部按块倒读，凑够 `tail` 行就停：日志涨到几百 MB 时不必整份读进内存（BUG-39）。
 ///
 /// 返回 `(lines, truncated)`：`truncated=true` 表示文件里还有更早的内容没返回
-// 。
+/// （CLIC-07 把它写进 JSON，调用方不用靠「行数 == tail」猜）。
 pub(crate) fn tail_lines(path: &Path, tail: usize) -> Result<(Vec<String>, bool)> {
     use std::io::{Seek, SeekFrom};
 
@@ -560,7 +578,7 @@ pub(crate) fn doctor_value() -> Result<Value> {
     let config_result = config::load_existing();
     let (configured_port, config_ok, config_hint) = match config_result {
         Ok(cfg) => (Some(cfg.extension_port), true, Value::Null),
-        // 配置读/解析失败时给出可执行修复建议（不再只是把错误原样贴出来）。
+        // CLIC-16：配置读/解析失败时给出可执行修复建议（不再只是把错误原样贴出来）。
         Err(err) => (
             None,
             false,
@@ -571,7 +589,7 @@ pub(crate) fn doctor_value() -> Result<Value> {
         ),
     };
     let api_reachable = tcp_listening(PORT);
-    // 与 status 同口径：1s 会把「daemon 正忙」判成「health 不通」。
+    // 与 status 同口径：1s 会把「daemon 正忙」判成「health 不通」（L1-17）。
     let health = request("GET", "/health", None, HEALTH_PROBE_TIMEOUT).ok();
     let listening_port = health
         .as_ref()
@@ -697,7 +715,7 @@ pub(crate) fn doctor_value() -> Result<Value> {
         "hint": "文件网址访问是可选能力；关闭时不影响普通 http/https 页面控制"
     }));
 
-    // WS 鉴权档位的可观测性 + 加固建议。
+    // BG-02：WS 鉴权档位的可观测性 + 加固建议。
     // `ok` 恒 true：这是「可以更安全」的建议，不是故障，不能把 doctor 变成非 0。
     let security = security_value(health.as_ref().and_then(|value| value.get("ws_security")));
     let insecure = security
@@ -736,7 +754,7 @@ pub(crate) fn doctor_value() -> Result<Value> {
         c.get("optional").and_then(Value::as_bool).unwrap_or(false)
             || c.get("ok").and_then(Value::as_bool).unwrap_or(false)
     });
-    // doctor 的 ok:false 也带 error_code；具体哪一项失败看 `checks[]`。
+    // CLIC-18：doctor 的 ok:false 也带 error_code；具体哪一项失败看 `checks[]`。
     let mut report = json!({
         "ok": ok,
         "checks": checks,
@@ -783,16 +801,29 @@ pub(crate) fn tcp_listening(port: u16) -> bool {
 pub(crate) fn cmd_status(is_async: bool) -> Result<()> {
     reject_async_if_set("status", is_async)?;
     let value = status_value()?;
-    // stdout 仍是纯 JSON；人读的一行只进 stderr，不影响 JSON / 退出码。
+    // B2：stdout 仍是纯 JSON；人读的一行只进 stderr，不影响 JSON / 退出码。
     // 注意这里打印的是 `browser_summary`：既有 `summary` 是健康分类枚举。
     let human_summary = value
         .get("browser_summary")
         .and_then(Value::as_str)
         .map(str::to_string);
+    // P1-3：daemon 被调用方 Job Object 回收时，在 summary 旁边给一行人读提示。
+    let persistent_warning = value
+        .pointer("/daemon/persistent")
+        .and_then(Value::as_bool)
+        .filter(|persistent| !persistent)
+        .map(|_| {
+            "daemon 未脱离调用方 Job Object，CLI 退出后可能被回收；需要常驻请单独运行 atb daemon"
+                .to_string()
+        });
     print_json(value);
     if let Some(summary) = human_summary {
         use std::io::Write;
         let _ = writeln!(io::stderr(), "→ {summary}");
+    }
+    if let Some(warning) = persistent_warning {
+        use std::io::Write;
+        let _ = writeln!(io::stderr(), "warning: {warning}");
     }
     Ok(())
 }
@@ -803,7 +834,7 @@ pub(crate) fn cmd_doctor(args: DoctorArgs, is_async: bool) -> Result<()> {
     if args.fix {
         // --fix：在诊断结果之上，对可自动修复的问题逐条处理；
         // 每条输出 {fix, executed, result}，executed=false 表示只给出命令/指引。
-        // 全局 --dry-run 时只列计划：不杀进程、不删 token。
+        // 全局 --dry-run 时只列计划：不杀进程、不删 token（P1-03）。
         let dry_run = DRY_RUN.load(Ordering::Relaxed);
         report["fix_results"] = json!(run_doctor_fixes(&report, args.force, dry_run));
         if dry_run {
@@ -893,14 +924,14 @@ fn resolve_extension_source_dir() -> Option<PathBuf> {
 /// - 旧 daemon 占端口：先用 netstat/lsof 找 PID；带 `--force` 才真杀（并逐个核对进程
 ///   身份），不带时只打印要执行的命令（杀进程影响面大，必须显式授权）；
 /// - API token 失配：**只有** `/health` 明确返回 `invalid_api_token` 时才删
-// `~/.atb/api-token`，新 daemon 启动时会刷新；
+///   `~/.atb/api-token`（超时/连接失败都不算，P2-14），新 daemon 启动时会刷新；
 /// - 扩展过旧：只能人工在 chrome://extensions 点「重新加载」，输出带实际路径的指引。
 ///
-// `dry_run`（全局 `--dry-run`）：只列计划，不杀进程、不删 token。
+/// `dry_run`（全局 `--dry-run`）：只列计划，不杀进程、不删 token（P1-03）。
 fn run_doctor_fixes(report: &Value, force: bool, dry_run: bool) -> Vec<Value> {
     let mut results: Vec<Value> = Vec::new();
     // 场景一：端口在监听但 /health 拿不到（旧 daemon 占端口，或 daemon 正忙超时）。
-    // token 失配单独判定，不能从「/health 失败」推出来。
+    // token 失配单独判定，不能从「/health 失败」推出来（P2-14）。
     let alive = is_server_alive();
     let health_reachable = alive && request("GET", "/health", None, 2.0).is_ok();
     if alive && !health_reachable {
@@ -927,7 +958,7 @@ fn run_doctor_fixes(report: &Value, force: bool, dry_run: bool) -> Vec<Value> {
             #[cfg(not(windows))]
             let command = format!("kill -9 {pid_list}");
             if force && !dry_run {
-                // 强杀前逐个核对进程身份：占端口的可能是用户自己的程序，
+                // 强杀前逐个核对进程身份（P1-22）：占端口的可能是用户自己的程序，
                 // 也可能是「daemon 正忙导致 /health 超时」——杀错进程的代价极高。
                 let attempts: Vec<KillOutcome> =
                     pids.iter().map(|pid| kill_verified_pid(*pid)).collect();
@@ -952,7 +983,7 @@ fn run_doctor_fixes(report: &Value, force: bool, dry_run: bool) -> Vec<Value> {
                         "attempts": attempts.iter().map(KillOutcome::to_json).collect::<Vec<_>>(),
                         "skipped": skipped,
                         "identity_checked": true,
-                        // ：两段文案以前是反的（killed_any=true 却说
+                        // CLIC-02 / DIF-03：两段文案以前是反的（killed_any=true 却说
                         // 「未强杀」），与 executed 字段自相矛盾。这里按 killed_any 正向
                         // 生成，并把实际结束的进程数写进文案。
                         "hint": if killed_any {
@@ -992,7 +1023,7 @@ fn run_doctor_fixes(report: &Value, force: bool, dry_run: bool) -> Vec<Value> {
     }
     // b) token 失配 → 删除 ~/.atb/api-token
     //
-    // 只有 **结构化** 的 `invalid_api_token` 才算证据：以前只要「端口在听但
+    // 只有 **结构化** 的 `invalid_api_token` 才算证据（P2-14）：以前只要「端口在听但
     // /health 失败」就删 token，而超时（daemon 正忙）、连接被重置、非 JSON 响应都会
     // 命中这条分支——删掉 token 并不会解决问题，反而让正常 daemon 在下次重启后
     // 与其它调用方的 token 失配。
@@ -1051,7 +1082,7 @@ fn run_doctor_fixes(report: &Value, force: bool, dry_run: bool) -> Vec<Value> {
                 .iter()
                 .find(|check| {
                     // 名字必须与 doctor_value 里注册的一致（`extension_fresh`）；
-                    // 旧代码查 `extension_freshness`，于是「扩展过旧」的修复永远不出现。
+                    // 旧代码查 `extension_freshness`，于是「扩展过旧」的修复永远不出现（P2-14）。
                     check.get("name").and_then(Value::as_str) == Some("extension_fresh")
                 })
                 .map(|check| check.get("ok").and_then(Value::as_bool).unwrap_or(true))
@@ -1136,13 +1167,13 @@ fn version_at_least(installed: &str, minimum: &str) -> bool {
 
 /// `atb capabilities`：一次探测 daemon/扩展版本与能力门禁。
 ///
-/// 目的（实测反馈）：Agent 先探测再动手，而不是踩到 null/0 的响应才知道
+/// 目的（实测反馈 P1-3）：Agent 先探测再动手，而不是踩到 null/0 的响应才知道
 /// 当前扩展不支持某个选择器/能力。
 pub(crate) fn cmd_capabilities(is_async: bool) -> Result<()> {
     reject_async_if_set("capabilities", is_async)?;
     // daemon 不在时给明确错误：这不是「features 全 false」，是压根没得探测。
     //
-    // 环境故障不是「命令写错了」。以前走 `usage_failure` → 退出码 2，与
+    // CLIC-03：环境故障不是「命令写错了」。以前走 `usage_failure` → 退出码 2，与
     // `error_code=daemon_not_running`（不在 is_usage_error_code 白名单）语义矛盾。
     // 现在走 `print_json(ok:false)`，退出码由 print_json 判为 1（可重启/可重试）。
     if !is_server_alive() {
@@ -1222,7 +1253,7 @@ pub(crate) fn cmd_capabilities(is_async: bool) -> Result<()> {
         value["hint"] =
             json!("扩展协议版本低于 daemon 期望：按 atb status 的 next_steps 更新扩展后重新探测");
     } else if !extension_connected {
-        // ok:false 统一带稳定 error_code。
+        // CLIC-18：ok:false 统一带稳定 error_code。
         value["error_code"] = json!("extension_not_connected");
         value["hint"] = json!("扩展未连接：确认浏览器已打开且扩展已启用，再运行 atb capabilities");
     }
@@ -1356,7 +1387,7 @@ mod log_tail_tests {
 
     #[test]
     fn tail_lines_reports_truncation() {
-        // `truncated` 必须真实反映「还有更早的行没返回」。
+        // CLIC-07：`truncated` 必须真实反映「还有更早的行没返回」。
         let path = std::env::temp_dir().join(format!("atb-log-tail-{}.log", std::process::id()));
         let content: String = (0..50).map(|index| format!("line{index}\n")).collect();
         fs::write(&path, content).expect("写临时日志");

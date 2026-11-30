@@ -1,6 +1,6 @@
 use super::*;
 
-// 使用 `@N`（tabs 列表序号）时的固定提示。
+/// B6：使用 `@N`（tabs 列表序号）时的固定提示。
 ///
 /// `@1` 是「tabs 输出顺序的第 1 个」，不是「最近打开的标签」；浏览器里标签一多，
 /// 这个序号与用户的直觉几乎必然不一致。只在「目标数 > 1」或「标签总数很大」时
@@ -31,7 +31,7 @@ pub(crate) struct MultiRequest {
     pub(crate) dry_run: bool,
     #[serde(default)]
     pub(crate) stop_on_error: bool,
-    /// 目标解析范围：`agent`（默认，只看本智能体 open 过的标签）/
+    /// 目标解析范围（TAB-06）：`agent`（默认，只看本智能体 open 过的标签）/
     /// `all`（显式跨 agent）。缺省时由 `ATB_MULTI_SCOPE` 决定。
     #[serde(default)]
     pub(crate) scope: Option<String>,
@@ -95,7 +95,7 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
         }
     }
 
-    // TA：默认只解析本 agent 打开的标签（多智能体共用同一浏览器时不串线）；
+    // TAB-06：默认只解析本 agent 打开的标签（多智能体共用同一浏览器时不串线）；
     // 只有显式 `scope:"all"`（或 ATB_MULTI_SCOPE=all）才跨 agent。
     let scope_all = match req.scope.as_deref() {
         Some("all") => true,
@@ -125,7 +125,7 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
     let skipped_foreign = resolved.skipped_foreign;
     let targets = resolved.targets;
     let scope_label = if scope_all { "all" } else { "agent" };
-    // `@N` 语义提示。目标数 > 1 时序号必然是「一批里的第 N 个」，很容易
+    // B6：`@N` 语义提示。目标数 > 1 时序号必然是「一批里的第 N 个」，很容易
     // 选错；标签总数超过阈值时单目标也一样容易选错（`tabs` 列表太长看不完）。
     let index_target_warning = if matches!(&spec, TargetSpec::Index(_)) {
         let total_tabs = state
@@ -201,7 +201,7 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
                 );
             }
             // 拿不到许可不能「无许可继续执行」：那会让 concurrency 形同虚设，
-            // 几十个目标一起压浏览器（同类点，open/run 已修，这里补齐）。
+            // 几十个目标一起压浏览器（S1-05 的同类点，open/run 已修，这里补齐）。
             let _permit = match permits.acquire_owned().await {
                 Ok(permit) => permit,
                 Err(err) => {
@@ -218,7 +218,7 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
                     );
                 }
             };
-            // **拿到许可之后**必须再查一次停止位。
+            // P2-02：**拿到许可之后**必须再查一次停止位。
             //
             // 旧实现只在任务开头查一次，而目标是一次性全部 spawn 的：目标多、并发低时
             // 大部分任务会排在 semaphore 队列里，等它们拿到许可时前面早就有失败发生了，
@@ -248,7 +248,7 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
             let outcome = run_job(&state, &op, args, Arc::new(AtomicBool::new(false))).await;
             if stop_on_error {
                 // `run_job` 的 Err 只是「一种失败」；`wait` 超时、页面脚本 ok:false 都会
-                // 以 Ok(ok:false) 回来，旧实现只认 Err，于是这些失败
+                // 以 Ok(ok:false) 回来（P0-03 同族），旧实现只认 Err，于是这些失败
                 // 不会触发停止位，后续目标照常执行。
                 let failed = match &outcome {
                     Err(_) => true,
@@ -286,7 +286,7 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
         };
         let entry = match outcome {
             Ok(value) => {
-                // 内层 ok:false（wait 超时等）不能计入 succeeded（同族）。
+                // 内层 ok:false（wait 超时等）不能计入 succeeded（P0-03 同族）。
                 let inner_ok = value.get("ok").and_then(Value::as_bool).unwrap_or(true);
                 if inner_ok {
                     succeeded += 1;
@@ -345,7 +345,7 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
         "ok": failed == 0 && succeeded > 0,
         "op": req.op,
         "target": spec.describe(),
-        // TA：回显解析范围与「因归属被跳过」的数量。默认 agent 范围下
+        // TAB-06：回显解析范围与「因归属被跳过」的数量。默认 agent 范围下
         // skipped_foreign>0 表示「还有别的智能体的标签没被操作」，不是失败。
         "scope": scope_label,
         "skipped_foreign": skipped_foreign,
@@ -404,7 +404,7 @@ pub(crate) fn classify_error(message: &str) -> &'static str {
 /// 常见失败的「下一步」提示。没有把握时返回 None，不硬编一条空话。
 pub(crate) fn hint_for_error(message: &str) -> Option<&'static str> {
     let lower = message.to_lowercase();
-    // panic 归 `task_panicked` 后必须有自己的 hint（§12.2：每个 error_code
+    // P2-6：panic 归 `task_panicked` 后必须有自己的 hint（§12.2：每个 error_code
     // 都要能告诉调用方下一步）。文案必须与「超时」区分开：panic 不是"再等等就好"。
     if lower.contains("task_panicked") || lower.contains("任务异常退出") {
         Some("这是 atb 的 bug（任务 panic）：附上 daemon 日志反馈；先用 tabs 复核目标状态，不要立刻整批重试")

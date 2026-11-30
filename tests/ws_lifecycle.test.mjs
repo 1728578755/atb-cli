@@ -1,4 +1,4 @@
-// 扩展 WS 生命周期回归。
+// 扩展 WS 生命周期回归（TST-04）。
 //
 // 现有测试把 setTimeout/setInterval 全 stub 成 `() => 1`、把 WebSocket 换成空类，
 // 于是「心跳是否每 30s 发一次」「90s 无 pong 是否重连」「daemon 重启/断开后是否
@@ -276,7 +276,7 @@ function currentSocket(harness) {
   return socket;
 }
 
-test('心跳每 30s 发一次 ping，连接换代后旧 interval 停止', async () => {
+test('心跳每 30s 发一次 ping，连接换代后旧 interval 停止（TST-04）', async () => {
   const harness = await boot();
   const socket = currentSocket(harness);
   await socket.open();
@@ -297,7 +297,7 @@ test('心跳每 30s 发一次 ping，连接换代后旧 interval 停止', async 
   assert.equal(pings3, 2, 'socket 关闭后不应继续 ping');
 });
 
-test('90s 无 pong 且 daemon 已不在监听：丢弃半开连接并调度重连', async () => {
+test('90s 无 pong 且 daemon 已不在监听：丢弃半开连接并调度重连（TST-04）', async () => {
   const harness = await boot();
   const socket = currentSocket(harness);
   // 先推进 10ms 再 open：lastPongAt 为 0 会被实现当成「从未收到过」，静默判定不触发。
@@ -325,7 +325,7 @@ test('90s 无 pong 且 daemon 已不在监听：丢弃半开连接并调度重�
   assert.ok(harness.sockets.length > before, '应创建新的 WebSocket（快速重连）');
 });
 
-test('daemon 重启（onclose）即使清理步骤抛错，也在 finally 里调度重连', async () => {
+test('daemon 重启（onclose）即使清理步骤抛错，也在 finally 里调度重连（TST-04）', async () => {
   const harness = await boot();
   const socket = currentSocket(harness);
   await socket.open();
@@ -346,7 +346,7 @@ test('daemon 重启（onclose）即使清理步骤抛错，也在 finally 里调
   assert.ok(harness.sockets.length > before, '清理步骤失败后仍应快速重连');
 });
 
-test('token 轮换只换一条新连接，并把 token 带进 URL', async () => {
+test('token 轮换只换一条新连接，并把 token 带进 URL（TST-04）', async () => {
   const harness = await boot();
   const first = currentSocket(harness);
   await first.open();
@@ -368,7 +368,7 @@ test('token 轮换只换一条新连接，并把 token 带进 URL', async () => 
   assert.equal(harness.sockets.length, count, 'token 值未变化时不应重建连接');
 });
 
-test('同 id 重发：running 挂起等原结果后回放，done 直接回放且不重复执行', async () => {
+test('同 id 重发：running 挂起等原结果后回放，done 直接回放且不重复执行（TST-04 / P2-13）', async () => {
   const harness = await boot();
   const socket = currentSocket(harness);
   await socket.open();
@@ -388,7 +388,7 @@ test('同 id 重发：running 挂起等原结果后回放，done 直接回放且
   const firstRun = socket.message(command);
   await flush(6);
 
-  // 第二次：同 id、仍 running → 不重新执行，挂起等原命令终态后回放同一条结果。
+  // 第二次：同 id、仍 running → 不重新执行，挂起等原命令终态后回放同一条结果（P2-13）。
   // 旧语义是立即回 duplicate_inflight；那会把「慢但会成功」变成确定性失败，
   // 所以这里断言「没有回包 + 没有二次执行」，而不是断言错误码。
   const duplicateRun = socket.message(command);

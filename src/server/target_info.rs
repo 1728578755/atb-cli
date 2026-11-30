@@ -4,8 +4,8 @@
 //! `warnings`，调用方不用再猜「这条命令实际打到了哪个标签、哪个浏览器」。
 //!
 //! 实现方式：中间件用 task-local 放一个可写槽位；`select_tab` 解析成功后写入
-//! 目标信息；响应返回前把槽位内容合并进 JSON 顶层。完整的字段定义见本模块
-//! 与 README 的「目标身份富化」一节。
+//! 目标信息；响应返回前把槽位内容合并进 JSON 顶层。完整的字段定义见
+//! `docs/IMPROVEMENTS_2026-11-13.md` 的 B2/B6。
 //!
 //! 约束：
 //! - 槽位用 `Arc<std::sync::Mutex<...>>`，保证 handler future 仍是 `Send`；
@@ -181,7 +181,7 @@ pub(crate) async fn enrich_target_info(
         return response;
     };
     // 响应返回时再取一次会话：标题 / URL / active 可能在 handler 执行期间变化；
-    // 会话已被清理时用记录时的快照。
+    // 会话已被清理时用记录时的快照（B2 要求响应里始终能看出目标是谁）。
     let fresh = {
         let driver = state.driver.read().await;
         driver
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn latest_spec_parses() {
-        // @latest 必须由 TargetSpec 解析成 Latest，而不是被当成 tab id。
+        // B6：@latest 必须由 TargetSpec 解析成 Latest，而不是被当成 tab id。
         assert_eq!(
             crate::target_spec::TargetSpec::parse("@latest").unwrap(),
             crate::target_spec::TargetSpec::Latest

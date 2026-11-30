@@ -1,4 +1,4 @@
-// page_wait.js 的「页面内观察器」模式回归测试。
+// A10：page_wait.js 的「页面内观察器」模式回归测试。
 //
 // 覆盖：
 //   - --dom-stable：连续静默成功 / 变更重置计时 / 超时诊断字段
@@ -6,7 +6,7 @@
 //   - wait --js 超时：最近 5 次求值（值或错误）
 //   - 模式优先级：js > selector > text > dom-stable > network-idle（mode_used）
 //
-// 断言口径与 page_script_closeout.test.mjs 一致：把真实 assets/page_wait.js 放进 vm
+// 断言口径与 v10close_pages.test.mjs 一致：把真实 assets/page_wait.js 放进 vm
 // 执行，观察可验证的行为；不读源码猜逻辑。
 import test from 'node:test';
 import assert from 'node:assert/strict';

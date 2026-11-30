@@ -7,11 +7,11 @@
 标签页扫描 · 页面读取 · JS 执行 · 点击填表 · 用户脚本 · 截图 / PDF · Cookie · 网络拦截 · CDP · 多智能体隔离
 
 <p>
-  <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
+  <a href="https://github.com/sleepinginsummer/atb"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
-  <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.0-orange" alt="release v0.8.0"></a>
-  <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
+  <a href="https://github.com/sleepinginsummer/atb"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
+  <a href="https://github.com/sleepinginsummer/atb/releases"><img src="https://img.shields.io/badge/release-v0.8.1-orange" alt="release v0.8.1"></a>
+  <a href="https://github.com/sleepinginsummer/atb/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
 [30 秒上手](#30-秒上手) · [安装](#安装) · [能力地图](#能力地图) · [版本与配套](#版本与配套) · [安全与隐私](#安全与隐私) · [文档地图](#文档地图)
@@ -34,7 +34,7 @@ daemon 在后台常驻；默认空闲 300 秒退出，但只要还有扩展连�
 
 ```bash
 # 1. 安装 CLI，需要 Node >= 18
-npm i -g @g1728578755/atb
+npm i -g @sleepinsummer/atb
 
 # 2. 加载扩展：chrome://extensions → 开发者模式 → 加载已解压的扩展程序
 #    选 Release 里 chrome-extensions.zip 解压后的目录（该目录直接含 manifest.json）；
@@ -85,11 +85,11 @@ atb status
 ### npm
 
 ```bash
-npm i -g @g1728578755/atb
+npm i -g @sleepinsummer/atb
 atb status
 ```
 
-预编译二进制按平台从 `optionalDependencies` 安装，不需要 Rust 工具链。新脚本统一写 `atb`。
+预编译二进制按平台从 `optionalDependencies` 安装，不需要 Rust 工具链。npm 同时提供 `atb2` 兼容别名，指向同一份 wrapper；新脚本请写 `atb`。
 
 ### 源码构建
 
@@ -102,7 +102,7 @@ cargo build --release
 
 ### 加载扩展
 
-1. 从 [最新 Release](https://github.com/1728578755/atb-cli/releases/latest) 下载 `chrome-extensions.zip`，解压到一个固定目录（zip 根目录就是扩展文件，`manifest.json` 直接在该目录里），或直接用仓库里的 `assets/atb_bridge`。
+1. 从 [最新 Release](https://github.com/sleepinginsummer/atb/releases/latest) 下载 `chrome-extensions.zip`，解压到一个固定目录（zip 根目录就是扩展文件，`manifest.json` 直接在该目录里），或直接用仓库里的 `assets/atb_bridge`。
 2. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启开发者模式，点「加载已解压的扩展程序」，选中直接含 `manifest.json` 的那一层目录。
 3. 浏览器里至少留一个正常网页标签页，不要只停在 `about:blank` 或 `chrome://`。
 4. **本版本需要扩展 5.5.0**。覆盖扩展目录后，daemon 在下次握手时会让扩展自动重载；daemon 未运行就到扩展管理页手动点「重新加载」——只覆盖文件不重载，页面里跑的还是旧代码。
@@ -159,7 +159,7 @@ WSL 需 `WSL 2.0.0+`，建议 Windows 11 22H2+ 并在 `.wslconfig` 开 `networki
 
 三个版本必须配套：CLI ↔ daemon 的 API 协议（当前 **5**）、扩展消息协议（当前 **4**）、扩展文件版本（当前 **5.5.0**）。`atb status` 的 `compatibility` 字段会同时给出期望值与实际值，不配套时带 `fixes[]`。
 
-### 0.8.0 / 扩展 5.5.0 的新增能力
+### 0.8.1 / 扩展 5.5.0 的新增能力
 
 顶层命令从 55 个增加到 **61** 个：新增 `focus`、`use`、`env`、`extensions`、`measure`、`userscript`。
 
@@ -408,7 +408,7 @@ atb logs --tail 100
 | `4` | 结果未知 | 动作可能已执行；带同一个 `--idempotency-key` 重发 |
 | `130` | 任务被取消 | `job wait` 等到 `cancelled` |
 
-0.8.0 新增错误码（都带 `hint`）：
+0.8.1 新增错误码（都带 `hint`）：
 
 | error_code | 含义 | 怎么处理 |
 | --- | --- | --- |
@@ -422,18 +422,20 @@ atb logs --tail 100
 | `cdp_required` | 指定 `--require-cdp` 但 CDP 不可用 | 去掉该 flag，或关闭挡住调试器的扩展 |
 | `invalid_encoding` | 脚本文件不是 UTF-8 | 转成 UTF-8，或用 `--file -` 从 stdin 传入 |
 | `script_file_too_large` | 脚本文件超过上限 | 拆成多个 `--file`，或提高 `ATB_SCRIPT_FILE_MAX_MB` |
+| `login_required` | `scrape` 的目标跳到了登录页 | 不要重试；换有登录态的浏览器 profile（`--browser` / `--profile`），或先手动登录再重跑 |
+| `out_write_failed` | `exec --out` 本地写盘失败 | 看错误里的绝对路径；换可写目录后重试，副作用脚本不要盲目重跑 |
 
 ## 版本与配套
 
 | 项 | 值 |
 | --- | --- |
-| CLI / daemon | `0.8.0` |
+| CLI / daemon | `0.8.1` |
 | CLI ↔ daemon API 协议 | `5` |
 | 扩展消息协议 | `4` |
 | 扩展文件版本 | `5.5.0` |
 | 最低 Chrome | `120` |
 
-- 当前版本：`0.8.0`
+- 当前版本：`0.8.1`
 - 配套扩展：`5.5.0`（显示名 `ATB`）
 
 ```bash
@@ -469,7 +471,7 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 
 `18767` 是 CLI 的 HTTP API 端口，固定不可改，也不能拿来当扩展端口。`ATB_EXIT0=1` 可让 `status` 恢复旧版恒返回 0 的行为，仅在有脚本依赖旧行为时使用。
 
-升级 CLI：`npm i -g @g1728578755/atb@latest`，然后按「加载扩展」一节更新扩展文件。完整版本记录见 [CHANGELOG.md](./CHANGELOG.md)，交给 AI 执行的升级流程见 [AI_INSTALL.md](./AI_INSTALL.md)。
+升级 CLI：`npm i -g @sleepinsummer/atb@latest`，然后按「加载扩展」一节更新扩展文件。完整版本记录见 [CHANGELOG.md](./CHANGELOG.md)，交给 AI 执行的升级流程见 [AI_INSTALL.md](./AI_INSTALL.md)。
 
 ## 环境变量
 
@@ -658,6 +660,7 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 | Edge 加载失败 | [docs/EDGE_TROUBLESHOOTING.md](./docs/EDGE_TROUBLESHOOTING.md) | 扩展加载报错逐条排查 |
 | 功能状态 | [docs/FEATURE_STATUS.md](./docs/FEATURE_STATUS.md) | 已实现 / 下一步 / 性能与边界 |
 | 版本记录 | [CHANGELOG.md](./CHANGELOG.md) | 0.4.0 以来的变更摘要 |
+| 修订说明 | [docs/REVISION_NOTES_v10.md](./docs/REVISION_NOTES_v10.md) · [docs/REVISION_NOTES_v12.md](./docs/REVISION_NOTES_v12.md) | v10 对历史审阅结论的更正与最终口径；v12 文档设计偏差审计与修正记录 |
 | 历史记录 | [docs/CHANGELOG_ARCHIVE.md](./docs/CHANGELOG_ARCHIVE.md) | 0.3.7 及更早、重构前的逐条记录 |
 | 参与开发 | [CONTRIBUTING.md](./CONTRIBUTING.md) | 分层、测试矩阵、不能破坏的契约 |
 | 社区准则 | [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) | 期望行为、举报渠道 |
@@ -675,4 +678,4 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 
 ## 许可证
 
-MIT License，Copyright (c) 2026 1728578755 / sleepinginsummer / lsdefine。见 [LICENSE](./LICENSE)。
+MIT License，Copyright (c) 2026 sleepinginsummer。见 [LICENSE](./LICENSE)。

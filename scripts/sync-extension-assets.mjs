@@ -98,7 +98,7 @@ function main() {
 
   // ops 侧独有的 page_*.js：主副本里已经没有对应文件，这份副本只可能是历史遗留
   // 或者「有人只改了扩展副本」。写入模式下必须真的删掉：只 warn 的话下一轮构建
-  // 仍然把一份来历不明的脚本打包进扩展，`--check` 也会永远红着。
+  // 仍然把一份来历不明的脚本打包进扩展，`--check` 也会永远红着（P1-19）。
   let removedOrphans = 0;
   if (!args.check) {
     for (const name of orphans) {

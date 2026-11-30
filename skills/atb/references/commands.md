@@ -106,11 +106,11 @@ atb click --tab all '#load-more' --dry-run
 
 | 命令 | 关键参数 | 返回要点 |
 | --- | --- | --- |
-| `exec <script>` | `--file`（可多次，按顺序拼接；`-` 读 stdin） / `--world main\|isolated` / `--frame` / `--all-frames` / `--wait-js` / `--max-chars`（`--max-bytes` 别名） / `--no-preflight` | `js_return`；超长会截断预览；本地配平检查默认 `strict`（`ATB_JS_CHECK`） |
+| `exec <script>` | `--file`（可多次，按顺序拼接；`-` 读 stdin） / `--out FILE`（大结果落盘，多目标需 `{tab}`/`{index}`） / `--world main\|isolated` / `--frame` / `--all-frames` / `--wait-js` / `--max-chars`（`--max-bytes` 别名） / `--no-preflight` | `js_return`；超长会截断预览；`--out` 时回包带 `out` / `written_bytes` / `truncated_preview`；本地配平检查默认 `strict`（`ATB_JS_CHECK`） |
 | `userscript <file-or-url>` | `--parse-only` / `--tab` | 解析 `==UserScript==` 并打开安装页；`--parse-only` 只返回 `metadata` / `valid`（仅本地文件） |
 | `run <steps.json>` | `--continue-on-error` | 串行执行多步，遇错即停 |
 | `batch <steps.json>` | `--concurrency`（默认 4，1-32） | 并发执行多步，步骤需显式给 `switch_tab_id` |
-| `scrape` | `--urls` / `--out` / `--js-file` / `--concurrency`（4，1..=32） / `--batch`（4，1..=32） / `--retry`（3） / `--timeout`（30） / `--group-title` / `--record-attempts` | JSONL：每行 `{url, tab_id, ok, data, error, elapsed_ms, attempts, outcome_unknown}`；越界退出 2，`outcome_unknown` 不重试且最终退出 4 |
+| `scrape` | `--urls` / `--out` / `--js-file` / `--concurrency`（4，1..=32） / `--batch`（4，1..=32） / `--retry`（3） / `--timeout`（30） / `--group-title` / `--record-attempts` | JSONL：每行 `{url, tab_id, ok, data, error, elapsed_ms, attempts, outcome_unknown}`；越界退出 2，`outcome_unknown` 不重试且最终退出 4；跳登录页的行 `error_code:"login_required"`（不重试，摘要单独计数） |
 | `job list` | `--limit`（默认 20） | 最近的后台任务 |
 | `job get <jobId>` | 无 | 任务状态与结果 |
 | `job tail <jobId>` | `--interval`（0.5） / `--timeout`（600，0=跟到结束） / `--human` | JSONL 进度快照：`elapsed_ms` / `last_heartbeat` / `heartbeat_age_ms` / `stalled`；终态退出 0/1/130，跟踪超时 3 |
@@ -121,6 +121,10 @@ atb click --tab all '#load-more' --dry-run
 `scrape --urls` 接受文件路径（每行一个，行内可逗号分隔）或逗号分隔的 URL 列表，自动去重。`--js-file` 的脚本需 `return` 一个可 JSON 序列化的值；缺省返回 `{title, url, text}`。
 
 `exec --file` 可重复，按出现顺序拼接；`--file -` 从 stdin 读。文件读不到、不是 UTF-8 或超过 `ATB_SCRIPT_FILE_MAX_MB`（默认 32）时，错误会带绝对路径与大小。`--no-preflight` 只跳过当前命令的本地配平检查。exec 超时错误会给出 `exec_id`，用 `job result <exec_id> --wait 60` 取回；迟到结果默认保留 3600 秒（`ATB_EXEC_RESULT_TTL_SEC`）。`job tail` 的 `stalled:true` 由 `ATB_JOB_STALL_SEC`（默认 60 秒）判定。
+
+`exec --out body.txt 'return document.body.innerText'` 把完整返回值写文件，stdout 里 `js_return` 只保留前 500 字预览 + `out` / `written_bytes`；`--tab all` 时必须写 `--out 'out/{index}-{tab}.txt'`（缺占位符 exit 2）。`--out` 不绕过 `--max-bytes` / `ATB_EXEC_MAX_BYTES` 的预算，需要完整超大结果时同时调大 `--max-bytes 0`。`--out` 不支持 `--async`。
+
+`scrape` 遇到目标 302 到登录页时，该行 `error_code:"login_required"` 并附「换有登录态 profile」的 hint；这类 URL 不重试（重试不会改变登录态），摘要里 `login_required` 单独计数。
 
 `run` / `batch` 的步骤文件结构：
 
@@ -255,7 +259,7 @@ attach（CDP / `chrome.debugger`）：
 
 ## 环境变量逃生口
 
-部分新增行为以 `ATB_*` 环境变量暴露，命令行没有同名 flag（`atb schema` 的 description 里会注明）：
+部分 v10 新增行为以 `ATB_*` 环境变量暴露，命令行没有同名 flag（`atb schema` 的 description 里会注明）：
 
 | 变量 | 默认 | 影响 |
 | --- | --- | --- |

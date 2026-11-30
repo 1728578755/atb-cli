@@ -4,13 +4,13 @@ use clap::{Args, Parser, Subcommand};
 
 pub(crate) fn submit_job(op: &str, args: Value) -> Result<Value> {
     // 后台任务走的是同一套参数，必须做和同步路径完全相同的收尾：路径绝对化、
-    // 预检、目标解析。否则 `screenshot --async --out shots/a.png` 会被
+    // 预检、目标解析（P1-04）。否则 `screenshot --async --out shots/a.png` 会被
     // daemon 按自己的 cwd（home）解析，`upload --async` 则拿相对路径直接报不存在。
     let mut args = args;
     if let Err(problem) = finalize_page_payload(op, &mut args) {
         return Ok(problem.to_json());
     }
-    // 写类 op 显式目标护栏：与同步路径同一口径，ATB_REQUIRE_TAB=1 时生效。
+    // 写类 op 显式目标护栏（CMD-09）：与同步路径同一口径，ATB_REQUIRE_TAB=1 时生效。
     enforce_write_tab(op, args.get("switch_tab_id").and_then(Value::as_str))?;
     // 后台任务按「一条命令一个目标」建模；多目标提交会被拆成 N 个 job，
     // 但调用方只拿到一个 id，结果必然对不上。这里直接说清楚怎么改。
@@ -19,7 +19,7 @@ pub(crate) fn submit_job(op: &str, args: Value) -> Result<Value> {
             return Ok(problem.to_json());
         }
     }
-    // 防御性第二道闸：所有调用点都应在 `ensure_server()` 之前走
+    // 防御性第二道闸（P0-01 / P1-1）：所有调用点都应在 `ensure_server()` 之前走
     // [`async_dry_run_plan`]；万一以后新增的调用点漏了那一步，这里也绝不能把动作
     // 真的提交成后台 job——dry-run 的承诺是「不产生任何页面副作用」。
     if DRY_RUN.load(Ordering::Relaxed) {
@@ -36,7 +36,7 @@ pub(crate) fn submit_job(op: &str, args: Value) -> Result<Value> {
 /// `--dry-run` + `--async` 的统一短路，返回 `true` 表示已输出计划、调用方应直接返回。
 ///
 /// 异步路径以前绕过了所有 dry-run 检查：`atb click '#pay' --async --dry-run` 会真的
-// 创建 job 并在后台点击。这里在**任何** `ensure_server()` / HTTP 之前
+/// 创建 job 并在后台点击（P0-01 / P1-1）。这里在**任何** `ensure_server()` / HTTP 之前
 /// 收口，且 args 仍走与真实提交同一份收尾（路径绝对化 + 预检 + 目标语法解析），
 /// 避免 dry-run 报「假绿」。
 pub(crate) fn async_dry_run_plan(op: &str, payload: &Value, is_async: bool) -> Result<bool> {
@@ -139,7 +139,7 @@ pub(crate) fn run_job_command(args: JobCommand) -> Result<()> {
             )?);
         }
         JobAction::Cancel(args) => {
-            // `job cancel --dry-run` 以前照样真的发取消请求：取消是不可撤销的
+            // `job cancel --dry-run` 以前照样真的发取消请求（P1-03）：取消是不可撤销的
             // 状态变更，必须只输出计划。
             if DRY_RUN.load(Ordering::Relaxed) {
                 print_json(json!({
@@ -170,7 +170,7 @@ pub(crate) fn run_job_command(args: JobCommand) -> Result<()> {
     Ok(())
 }
 
-// `job tail <id>`：轮询 `/job/get/:id` 流式输出状态快照。
+/// `job tail <id>`（A5 / B4）：轮询 `/job/get/:id` 流式输出状态快照。
 ///
 /// 默认每行一个 JSON，字段固定为
 /// `{ts, job_id, state, elapsed_ms, last_heartbeat, stalled[, progress]}`；
@@ -271,7 +271,7 @@ pub(crate) fn tail_job(args: &JobTailArgs) -> Result<()> {
     }
 }
 
-// `job result <exec_id>`：取回 exec 超时后暂存的迟到结果。
+/// `job result <exec_id>`（A5 / B4）：取回 exec 超时后暂存的迟到结果。
 ///
 /// 轮询 `GET /exec-result/:id`：命中即输出 `{ok:true,found:true,result,...}` 并
 /// exit 0；等待超时（默认 5s，可 `--wait`）输出 `exec_result_not_found` 且
@@ -458,8 +458,8 @@ fn tail_timeout(
 
 pub(crate) fn wait_job(args: &JobWaitArgs) -> Result<()> {
     // 负值 / nan / inf 以前被 `.max(0.1)` 静默夹成 0.1s：调用方写 `--timeout -5`
-    // 本意是「立刻返回」，实际却报 job_wait_timeout，而退出码/文本都指向「job 太慢」。
-    // 这是用法问题，必须在发请求前就以 exit 2 拒绝。
+    // 本意是「立刻返回」，实际却报 job_wait_timeout，而退出码/文本都指向「job 太慢」
+    // （L1-18）。这是用法问题，必须在发请求前就以 exit 2 拒绝。
     if !args.timeout.is_finite() || args.timeout <= 0.0 {
         return Err(usage_failure(
             "invalid_argument",
@@ -477,7 +477,7 @@ pub(crate) fn wait_job(args: &JobWaitArgs) -> Result<()> {
     let path = format!("/job/get/{}", query_escape(&args.id));
     loop {
         // 轮询期的传输错误不能直接冒成 exit 1：调用方会把它当成「执行失败」而不是
-        // 「等待超时」，于是重试整条管道。
+        // 「等待超时」，于是重试整条管道（P1-04）。
         let value = match request("GET", &path, None, 10.0) {
             Ok(value) => value,
             Err(err) => {
@@ -513,7 +513,7 @@ pub(crate) fn wait_job(args: &JobWaitArgs) -> Result<()> {
         if status != "running" {
             print_json(value);
             // 只有 succeeded 才算成功；cancelled 用 130（与 shell 的 SIGINT 惯例一致），
-            // 其余终态（failed）按普通失败处理，交给 run 末尾统一 exit。
+            // 其余终态（failed）按普通失败处理，交给 run() 末尾统一 exit（BUG-05）。
             if status != "succeeded" {
                 let code = if status == "cancelled" {
                     130
@@ -541,7 +541,7 @@ pub(crate) fn wait_job(args: &JobWaitArgs) -> Result<()> {
 ///
 /// 旧实现给 `/run`、`/batch` 写死 600s：10 步 × 60s 的管道在 daemon 里还没跑完，
 /// CLI 就先断开（reqwest 裸 "operation timed out"，退出码也归不到 job 超时），
-/// 而 daemon 仍在后台继续跑——调用方看到的是「失败」，实际是孤儿化。
+/// 而 daemon 仍在后台继续跑——调用方看到的是「失败」，实际是孤儿化（L1-05）。
 ///
 /// 口径：`30s 底座 + Σ(每步 timeout + 5s 余量)`，每步没写 `timeout` 按服务端默认
 /// 60s 计，最后夹在 `[60, 3600]`——上界保证一个写错的超大 timeout 不会挂住 CLI。
@@ -566,13 +566,13 @@ pub(crate) fn pipeline_http_timeout(steps: &Value) -> f64 {
     }
     // 上限必须高于「单步上限 × 合理步数」：`preflight::TIMEOUT_MAX_SECONDS` 是 3600s/步，
     // 原来这里和 `http::request` 都 clamp 到 3600s，等于「只要管道总预算超过一小时，
-    // CLI 一定先断」—— 只修一半。24h 只作为防溢出的兜底，不再是实际约束。
+    // CLI 一定先断」——L1-05 只修一半。24h 只作为防溢出的兜底，不再是实际约束。
     total.clamp(60.0, 86_400.0)
 }
 
 /// 合并 `stop_on_error` 的两种来源（步骤文件 / `--continue-on-error`）并回写生效值。
 ///
-// 同一套「文件值优先、显式冲突报错、最终回显」的逻辑以前只写在 `run`
+/// CMD-11：同一套「文件值优先、显式冲突报错、最终回显」的逻辑以前只写在 `run`
 /// 里，`batch` 完全没有，导致两条管道对同一个键的处理完全不同。抽出来共用。
 fn apply_stop_on_error(
     object: &mut serde_json::Map<String, Value>,
@@ -613,7 +613,7 @@ pub(crate) fn cmd_run(args: RunArgs, is_async: bool) -> Result<()> {
         ));
     }
     let payload = load_steps(&args.file, "run")?;
-    // `--dry-run` 以前对 run 完全无效：`atb run steps.json --dry-run` 会真跑完整条管道。
+    // `--dry-run` 以前对 run 完全无效：`atb run steps.json --dry-run` 会真跑完整条管道（P1-22）。
     if DRY_RUN.load(Ordering::Relaxed) {
         print_json(plan_json("run", &payload));
         return Ok(());
@@ -627,7 +627,7 @@ pub(crate) fn cmd_run(args: RunArgs, is_async: bool) -> Result<()> {
             "顶层写成 {\"steps\":[...]}，或直接给一个数组",
         ));
     };
-    // ：文件里的 stop_on_error 以前用 `entry().or_insert()` 写入，
+    // L1-12 / CMD-11：文件里的 stop_on_error 以前用 `entry().or_insert()` 写入，
     // 文件给了值就静默盖掉 --continue-on-error。现在 run/batch 共用同一份合并逻辑。
     let stop_on_error = apply_stop_on_error(object, args.continue_on_error)?;
     let http_timeout = pipeline_http_timeout(&payload);
@@ -641,7 +641,7 @@ pub(crate) fn cmd_run(args: RunArgs, is_async: bool) -> Result<()> {
 pub(crate) fn cmd_batch(args: BatchArgs, is_async: bool) -> Result<()> {
     // `--async` 是全局 flag：`run` 早就显式拒绝，`batch` 却只写 `let _ = is_async`，
     // 于是同一个 flag 在两条管道上行为不同（一条报错、一条静默同步执行）。
-    // 这正是 `reject_async_if_set` 要消灭的形态（v8）。
+    // 这正是 `reject_async_if_set` 要消灭的形态（v8 V8-07）。
     reject_async_if_set("batch", is_async)?;
     let payload = load_steps(&args.file, "batch")?;
     // 同 run：`--dry-run` 必须只输出计划。
@@ -658,7 +658,7 @@ pub(crate) fn cmd_batch(args: BatchArgs, is_async: bool) -> Result<()> {
             "顶层写成 {\"steps\":[...]}，或直接给一个数组",
         ));
     };
-    // `batch --concurrency` 以前静默 `clamp(1,32)`，与 scrape 的 exit 2 口径相反。
+    // CMD-07：`batch --concurrency` 以前静默 `clamp(1,32)`，与 scrape 的 exit 2 口径相反。
     // 同一类参数在两条命令上不能一个报错一个改值，否则调用方永远不知道该信哪个。
     let max_parallel = super::cmd_scrape::MAX_PARALLEL;
     if args.concurrency == 0 || args.concurrency > max_parallel {
@@ -672,10 +672,10 @@ pub(crate) fn cmd_batch(args: BatchArgs, is_async: bool) -> Result<()> {
         ));
     }
     object.insert("concurrency".to_string(), json!(args.concurrency));
-    // batch 也走同一份 stop_on_error 合并（无 --continue-on-error 开关，
+    // CMD-11：batch 也走同一份 stop_on_error 合并（无 --continue-on-error 开关，
     // 文件给了就沿用文件值，缺省仍是遇错即停），并回显生效值。
     let stop_on_error = apply_stop_on_error(object, false)?;
-    // 同 run：超时按步骤预算算，不再写死 600s。
+    // 同 run：超时按步骤预算算，不再写死 600s（L1-05）。
     let http_timeout = pipeline_http_timeout(&payload);
     let mut value = request("POST", "/batch", Some(payload), http_timeout)?;
     echo_stop_on_error(&mut value, stop_on_error);
@@ -712,17 +712,17 @@ fn load_steps(path: &Path, op: &str) -> Result<Value> {
     Ok(payload)
 }
 
-/// `--dry-run` 的计划输出：字段与真实执行保持一致，Agent 可以直接用同一套解析。
+/// `--dry-run` 的计划输出：字段与真实执行保持一致，Agent 可以直接用同一套解析（P2-30）。
 ///
 /// **每一步都要真的跑一遍 preflight**。`--dry-run` 的对外承诺是「预检失败时命令不会
 /// 发到浏览器」，而旧实现只回显 `op`/`args`：选择器写错、op 不认识时照样返回
-/// `ok:true`，真实执行才失败——「假绿」比不检查更糟（v8）。
+/// `ok:true`，真实执行才失败——「假绿」比不检查更糟（v8 V8-07）。
 fn plan_json(op: &str, payload: &Value) -> Value {
     let mut steps: Vec<Value> = Vec::new();
     let mut first_problem: Option<Value> = None;
     if let Some(items) = payload.get("steps").and_then(Value::as_array) {
         for (index, step) in items.iter().enumerate() {
-            // 步骤形状必须在本地校验：以前只要 preflight 放行就 ok:true，
+            // 步骤形状必须在本地校验（P1-21）：以前只要 preflight 放行就 ok:true，
             // 非对象 step / 缺 op / 未知 op 都会在 dry-run 里「假绿」，真跑时 daemon
             // 直接 422 反序列化失败，调用方根本不知道为什么。
             let mut step_op = String::new();
@@ -887,7 +887,7 @@ mod tests {
         assert_eq!(plan["would"]["args"]["script_truncated"], json!(true));
     }
 
-    /// ：`--dry-run --async` 必须在发请求前短路。
+    /// P0-01 / P1-1：`--dry-run --async` 必须在发请求前短路。
     #[test]
     fn async_dry_run_plan_short_circuits() {
         let handled =
@@ -925,7 +925,7 @@ mod tests {
         assert!(handled.unwrap());
     }
 
-    // running 任务用 started_at 补算 elapsed_ms；终态优先用 daemon 的 elapsed_ms。
+    /// A5：running 任务用 started_at 补算 elapsed_ms；终态优先用 daemon 的 elapsed_ms。
     #[test]
     fn job_elapsed_ms_handles_running_and_finished() {
         let running = json!({ "started_at": 100.0, "elapsed_ms": 0 });
@@ -937,7 +937,7 @@ mod tests {
         assert_eq!(job_elapsed_ms_at(&skewed, 1_000), 0);
     }
 
-    // tail 快照字段齐全；progress 存在时才附加。
+    /// A5：tail 快照字段齐全；progress 存在时才附加。
     #[test]
     fn job_tail_line_shape() {
         let job = json!({
@@ -962,7 +962,7 @@ mod tests {
         assert!(no_progress.get("progress").is_none());
     }
 
-    // 人读行包含 elapsed 与 heartbeat 年龄。
+    /// A5：人读行包含 elapsed 与 heartbeat 年龄。
     #[test]
     fn job_tail_human_line_contains_heartbeat() {
         let job = json!({

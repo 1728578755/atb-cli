@@ -30,12 +30,12 @@ pub(crate) async fn exec(
     let combined_wait = req.wait_js.is_some() && !is_extension_json(&req.script);
     Json(match exec_value(&state, req, None).await {
         Ok(value) => {
-            // 组合 wait 失败时脚本结果仍然有效（script_executed=true），
+            // P2-11：组合 wait 失败时脚本结果仍然有效（script_executed=true），
             // 但顶层 ok 必须体现组合结论 —— 旧实现固定 ok:true，调用方看到成功
             // 就继续下一步，而等待条件其实从未成立。
             // `ATB_RESULT_STRICT=off` 是给旧脚本的逃生口：明确要求「组合命令只看
             // 脚本结果、不看 wait 结论」时才恢复旧行为。默认 warn / strict 都必须
-            // 把失败如实报成 ok:false。
+            // 把失败如实报成 ok:false（P2-11）。
             if value.get("wait_js_failed").and_then(Value::as_bool) == Some(true)
                 && crate::settings::result_strict() != "off"
             {
@@ -55,7 +55,7 @@ pub(crate) async fn exec(
             }
         }
         Err(err) => {
-            // 受限站点人话化（impl-actions 交叉依赖）：旧实现把 Chrome 原文
+            // 受限站点人话化（P2-4 / impl-actions 交叉依赖）：旧实现把 Chrome 原文
             // 「Cannot access a chrome-extension:// URL of different extension」原样
             // 返回，调用方不知道这是页面隔离、也不知道还有无 eval 通道可用。
             // 这里在错误组装出口统一翻译：稳定 error_code:"page_protected" +
@@ -80,7 +80,7 @@ pub(crate) async fn exec(
     })
 }
 
-/// `GET /exec-result/:exec_id`：取回迟到结果。
+/// `GET /exec-result/:exec_id`（A1-09）：取回迟到结果。
 ///
 /// 命中即取走（消费语义，避免同一结果被反复读到误判页面状态）；未命中返回
 /// `found:false` —— 可能从未迟到，也可能已超过 TTL（`ATB_EXEC_RESULT_TTL_SEC`，
@@ -147,7 +147,7 @@ pub(crate) async fn exec_value(
         result["no_preflight"] = json!(true);
     }
     // 预算：`--max-bytes` 显式给了就优先（`0` 表示不限，历史语义），没给就用
-    // daemon 侧默认 `ATB_EXEC_MAX_BYTES`。直连 API 的调用方从来不传
+    // daemon 侧默认 `ATB_EXEC_MAX_BYTES`（P2-8）。直连 API 的调用方从来不传
     // --max-bytes，旧实现等于完全不截断——一条 exec 就能把几百 MB 回包甩给客户端。
     // 注意：口径是**字符**（与 --max-chars 同口径），字段名沿用历史叫法只为
     // 保持线协议兼容。
@@ -169,7 +169,7 @@ pub(crate) async fn exec_value(
             .and_then(Value::as_str)
             .map(str::to_string);
         let main = result.get("js_return").cloned().unwrap_or(Value::Null);
-        // 组合模式下 `result.js_return` 变成 `{result, wait}`（不再是脚本裸值）。
+        // ACT-14：组合模式下 `result.js_return` 变成 `{result, wait}`（不再是脚本裸值）。
         // 在 result 内也显式打标，读 result 的调用方（skill / CI）无需猜形状；
         // 顶层 `combined_wait` 由 `exec()` 统一附加，两者语义一致。
         result["combined_wait"] = json!(true);
@@ -185,10 +185,10 @@ pub(crate) async fn exec_value(
         .await
         {
             Ok(wait) => {
-                // 组合模式的 `js_return` 是 `{result, wait}` 两段式形状
+                // ACT-14：组合模式的 `js_return` 是 `{result, wait}` 两段式形状
                 // （顶层另有 `combined_wait:true` 供调用方判别），与单脚本的裸值不同。
                 // 保持旧版输出形状，避免破坏已有 skill 提示词。
-                // `wait_for_js_condition*` 的超时/取消是 `Ok({ok:false,
+                // ACT-01：`wait_for_js_condition*` 的超时/取消是 `Ok({ok:false,
                 // matched:false,...})`，不是 Err。旧实现只在这里塞 js_return，
                 // 从不检查 `wait.ok`，于是 `exec()` 出口的 `wait_js_failed` 检查
                 // 永远不成立 —— 等待超时被报成顶层 ok:true（W 类假成功）。
@@ -209,7 +209,7 @@ pub(crate) async fn exec_value(
                 }
             }
             Err(err) => {
-                // 脚本**已经执行过**，结果必须原样交回（调用方可能已经下单/提交），
+                // P2-11：脚本**已经执行过**，结果必须原样交回（调用方可能已经下单/提交），
                 // 所以这里不能像旧实现那样 `?` 把整条命令打成错误、丢掉脚本结果。
                 // 但外层 ok 也绝不能是 true：那等于把「等待失败」报成成功。
                 // 用 `wait_js_failed` 标记交给 `exec` 组装点决定顶层 ok / error_code。
@@ -228,7 +228,7 @@ pub(crate) async fn exec_value(
                 result["wait_error"] = json!(message.clone());
             }
         }
-        // `wait.value` 是谓词返回的任意值（有的站点直接返回整页 innerHTML），
+        // P2-8：`wait.value` 是谓词返回的任意值（有的站点直接返回整页 innerHTML），
         // 而上面的截断发生在合并之前 —— 它一直不受预算约束。这里用**同一个**预算
         // 再截一次，并标 `truncated` 让调用方知道 wait 段被削过。
         if budget > 0 {
@@ -275,7 +275,7 @@ pub(crate) async fn execute_page_js_with_target(
     execute_page_js_inner(state, script, selector, no_monitor, timeout, options, true).await
 }
 
-/// 与 [`execute_page_js_with_target`] 相同，但**注入完成就释放会话锁**。
+/// 与 [`execute_page_js_with_target`] 相同，但**注入完成就释放会话锁**（P1-07）。
 ///
 /// 用于「一次注入、在页面里等很久」的等待类调用（`wait --selector/--text` 的
 /// MutationObserver 分支）：锁跟着等会把同一标签上的 read / click 全部堵死，
@@ -422,7 +422,7 @@ pub(crate) async fn execute_raw_js_releasing_lock(
     execute_raw_js_inner(state, code, timeout, requested_session_key, options, false).await
 }
 
-/// 会话串行锁等待超时。
+/// 会话串行锁等待超时（P1-07）。
 ///
 /// 语义：「本次请求的**总预算**已经用尽，命令一个字都没派发出去」。
 /// 所以它是 `retryable: true` —— 和 `outcome_unknown`（可能已经执行）刚好相反，
@@ -451,7 +451,7 @@ pub(crate) async fn execute_raw_js_inner(
     options: &ExecTargetOptions,
     hold_lock: bool,
 ) -> Result<ExecWithSession> {
-    // 请求级 deadline。以前 `timeout` 只管最后等回包的那一次 `timeout()`：
+    // P1-07：请求级 deadline。以前 `timeout` 只管最后等回包的那一次 `timeout()`：
     // 冷启动等会话（最多 12s）+ 等 driver 读锁 + 等会话串行锁（可能被一条长命令
     // 占很久）全都不计入，`--timeout 5` 实际能跑 30s 以上，调用方早已断开，
     // 而 daemon 还在为这条已废弃的请求排队 —— 排到后照样派发，动作照常执行
@@ -579,7 +579,7 @@ pub(crate) async fn execute_raw_js_inner(
         payload_value["allFrames"] = json!(true);
     }
     let payload = payload_value.to_string();
-    // 「迟到副作用」防护：派发前先看剩余预算。剩不到 50ms 时连一次往返都
+    // P1-07「迟到副作用」防护：派发前先看剩余预算。剩不到 50ms 时连一次往返都
     // 跑不完，派发出去只会在页面里留下一个**没人等的副作用**（调用方早已超时离开，
     // 这里却还是把 click / POST 打出去了）。明确报「未派发、可重试」。
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -609,7 +609,7 @@ pub(crate) async fn execute_raw_js_inner(
             tx,
         },
     );
-    // 下行命令通道改有界，发送必须走 `send_downstream`，让「队列满」
+    // CORE-11：下行命令通道改有界，发送必须走 `send_downstream`，让「队列满」
     // 变成结构化 `ws_backpressure` 而不是无限积压（也不能像旧实现那样把 `send`
     // 的错误直接吞成一句「连接已断开」）。
     if let Err(err) = crate::server::ws::send_downstream(&sender, payload).await {
@@ -631,7 +631,7 @@ pub(crate) async fn execute_raw_js_inner(
             let acked = execs.acked.remove(&exec_id);
             execs.take(&exec_id);
             drop(execs);
-            // 请求预算已耗尽，页面里的脚本可能还在跑。daemon 不再等它，
+            // ACT-09：请求预算已耗尽，页面里的脚本可能还在跑。daemon 不再等它，
             // 但必须**尽力**告诉扩展释放这次 exec 占用的 CDP attach —— 否则只能
             // 等扩展的 idle 定时器回收，期间其他扩展的 attach 会被挡。
             // 只走已建立的 sender 直发：此刻串行锁可能还在手上（hold_lock），
@@ -640,13 +640,19 @@ pub(crate) async fn execute_raw_js_inner(
             notify_exec_cancel(&sender, &exec_id, &tab_id, "exec_timeout").await;
             // 超时必须作为失败返回：旧行为返回 ok:true + 一段提示字符串，
             // 智能体会误判成功并继续下一步，页面状态已经错乱。
-            let detail = if acked {
-                "ACK received, script may still be running; 可增大 --timeout 或改用 --async。\
-                 若目标长期在后台，Chrome 可能已冻结该标签（内存节省），先 `atb focus --tab <id>` 再重试"
-            } else {
-                "no ACK, script may not have been delivered"
+            // P1-4：后台标签页（active=false）会被 Chrome 冻结定时器，超时原因与
+            // 「脚本太慢」完全不同；只给通用文案会让用户去调 --timeout，而正确的
+            // 下一步是先 focus。这里在超时发生之后再读一次会话状态（tab 可能已在
+            // 这段时间里被切到后台/前台），把真实的 tab_id 嵌进可执行命令里。
+            let active = {
+                let driver = state.driver.read().await;
+                driver
+                    .sessions
+                    .get(&session_key)
+                    .map(|session| session.info.active)
             };
-            // 错误里带上 exec_id 与查询指引。请求被 take 之后扩展若
+            let detail = exec_timeout_hint(acked, active, &tab_id);
+            // A1-09 / B4：错误里带上 exec_id 与查询指引。请求被 take 之后扩展若
             // 晚到回包，结果会暂存 `ATB_EXEC_RESULT_TTL_SEC`（默认 3600s），可凭
             // GET /exec-result/:id 或 `atb job result <exec_id>` 查回。
             let ttl_sec = crate::settings::exec_result_ttl_sec();
@@ -670,7 +676,34 @@ pub(crate) async fn execute_raw_js_inner(
     })
 }
 
-// 超时 / 取消后向扩展发一条 `cancel` 帧（best-effort，不等回包）。
+/// exec 超时时的人读原因（P1-4）。
+///
+/// 目标标签在后台时，Chrome 会冻结其定时器、节流脚本执行，超时的首要排查动作
+/// 是先把标签切到前台（`atb focus --tab <tab_id>`），而不是单纯加大 `--timeout`。
+/// 旧实现只有 acked 分支顺带提了一句「若目标长期在后台」，且要用户自己查 tab_id；
+/// 更糟的是后台导致的超时与「脚本本身太慢」的文案完全一样。
+///
+/// `active == None`（会话已不在）或 `Some(true)` 时保持原文案，避免在目标其实
+/// 在前台时误报「后台冻结」。
+pub(crate) fn exec_timeout_hint(acked: bool, active: Option<bool>, tab_id: &str) -> String {
+    // 原文案逐字保留：`active` 未知 / 前台时行为与旧版完全一致。
+    let base = if acked {
+        "ACK received, script may still be running; 可增大 --timeout 或改用 --async。\
+         若目标长期在后台，Chrome 可能已冻结该标签（内存节省），先 `atb focus --tab <id>` 再重试"
+            .to_string()
+    } else {
+        "no ACK, script may not have been delivered".to_string()
+    };
+    if matches!(active, Some(false)) {
+        // 前置追加（不是替换）：用户的下一步是 focus，后面的兜底建议仍然有效。
+        return format!(
+            "目标标签页在后台（Chrome 会冻结后台标签的定时器），先 `atb focus --tab {tab_id}` 再重试；{base}"
+        );
+    }
+    base
+}
+
+/// ACT-09：超时 / 取消后向扩展发一条 `cancel` 帧（best-effort，不等回包）。
 ///
 /// 为什么要绕开 `extension_control`：该函数会走 `execute_raw_js_on_tab`，需要
 /// 会话锁 + 一次完整往返；而调用点恰恰是「预算已耗尽、串行锁可能仍被本请求持有」，
@@ -822,7 +855,7 @@ pub(crate) async fn wait_for_js_condition_with_target(
     cancel: Option<&AtomicBool>,
     target: &ExecTargetOptions,
 ) -> Result<Value> {
-    // 这是 `wait` / `--wait-js` 共用的轮询循环，入口统一 clamp：
+    // NET-07：这是 `wait` / `--wait-js` 共用的轮询循环，入口统一 clamp：
     // - timeout 不得超过 `ATB_WAIT_MAX_TOTAL_SEC`（否则 Duration 会饱和成天量）；
     // - interval 不得低于 `ATB_WAIT_MIN_INTERVAL_MS`（否则 interval=0 忙轮询）；
     // - NaN / inf 一律回落到安全值。
@@ -886,7 +919,7 @@ pub(crate) async fn wait_for_js_condition_with_target(
             html::js_page_wait(),
             opts
         );
-        // 注入超时绝不能越过外层 deadline。旧实现固定 `slice + 3s`，
+        // ACT-10：注入超时绝不能越过外层 deadline。旧实现固定 `slice + 3s`，
         // 最后一片会多等 3 秒，整条命令的总耗时突破 `--wait-timeout`。
         // 每轮按**当下的**剩余预算重算一次（循环里可能已经花掉若干往返）。
         let remaining_now = deadline.saturating_duration_since(Instant::now());
@@ -906,7 +939,7 @@ pub(crate) async fn wait_for_js_condition_with_target(
                     .unwrap_or(Value::Null);
                 let checks = payload.get("checks").and_then(Value::as_u64).unwrap_or(0);
                 checks_total += checks.max(1);
-                // 页面 CSP 禁 unsafe-eval 时字符串谓词编译不了。页面通道已经
+                // PG-04：页面 CSP 禁 unsafe-eval 时字符串谓词编译不了。页面通道已经
                 // 没有别的办法，这里改用 CDP `Runtime.evaluate` 轮询到 deadline ——
                 // 走的是**同一条**已建立的调试器通道（cdp_call → 扩展 cdp 命令），
                 // 不额外 attach 连接。返回形状与页面通道一致，调用方无需分支。
@@ -974,7 +1007,7 @@ pub(crate) async fn wait_for_js_condition_with_target(
                 // 换页 / 执行上下文销毁 / 注入被拒：换页后条件可能已经成立，
                 // 不能直接判失败，按剩余时间重试。
                 let message = err.to_string();
-                // 注入通道把「CSP 拒绝编译」升级成整条命令的错误时（而不是
+                // PG-04：注入通道把「CSP 拒绝编译」升级成整条命令的错误时（而不是
                 // 回一个带 error_code 的载荷），同样切到 CDP，否则 CSP 页面无解。
                 // 只认契约码：语法错（`js_predicate_compile_failed`）换通道也救不回来。
                 if message.contains(WAIT_JS_EVAL_BLOCKED) {
@@ -1053,7 +1086,7 @@ fn js_truthy(value: &Value) -> bool {
     }
 }
 
-/// 页面通道因 CSP 编译不了字符串谓词时，改用 CDP `Runtime.evaluate` 轮询。
+/// PG-04：页面通道因 CSP 编译不了字符串谓词时，改用 CDP `Runtime.evaluate` 轮询。
 ///
 /// 为什么 `Runtime.evaluate` 不受页面 CSP 约束：它由调试器协议执行，不经过页面的
 /// `unsafe-eval` 检查。这里**复用** `cdp_call` 的既有通道（扩展 cdp 命令 + 同一条
@@ -1224,4 +1257,40 @@ async fn cdp_wait_for_js_condition(
         failed["frame_fallback"] = json!("main");
     }
     Ok(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exec_timeout_hint;
+
+    /// P1-4：后台标签超时必须给出可直接执行的 `atb focus --tab <真实 tab_id>`。
+    /// acked / 未 acked 两个分支都要覆盖。
+    #[test]
+    fn exec_timeout_hint_mentions_focus_for_background_tab() {
+        for acked in [true, false] {
+            let hint = exec_timeout_hint(acked, Some(false), "4242");
+            assert!(
+                hint.contains("atb focus --tab 4242"),
+                "后台标签的超时 hint 必须带真实 tab_id: {hint}"
+            );
+            assert!(hint.contains("后台"), "必须说明超时原因在后台: {hint}");
+        }
+        // 未 acked 分支同样要带（不再只覆盖 acked）。
+        let hint = exec_timeout_hint(false, Some(false), "7");
+        assert!(hint.contains("no ACK"));
+        assert!(hint.starts_with("目标标签页在后台"));
+    }
+
+    /// 前台 / 会话已不在（None）时保持原文案，不误报「后台冻结」。
+    #[test]
+    fn exec_timeout_hint_keeps_generic_text_for_foreground() {
+        let foreground = exec_timeout_hint(true, Some(true), "4242");
+        assert!(!foreground.contains("atb focus --tab 4242"));
+        assert!(foreground.starts_with("ACK received"));
+        // None（会话已不在）：同样按通用文案处理。
+        let unknown = exec_timeout_hint(true, None, "4242");
+        assert_eq!(unknown, foreground);
+        let unacked = exec_timeout_hint(false, Some(true), "4242");
+        assert_eq!(unacked, "no ACK, script may not have been delivered");
+    }
 }

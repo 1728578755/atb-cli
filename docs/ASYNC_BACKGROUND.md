@@ -256,7 +256,7 @@ daemon: 默认每 50ms 注入一次 wait_js（`ATB_WAIT_MIN_INTERVAL_MS`，值�
 | `scan --text-only`（example.com，含 CLI 启动） | ≈ 480 ms |
 | 可见/隐藏标签页 `exec` 端到端 | 380 ~ 420 ms |
 
-解读：进程启动占 60% 左右，页面执行约 200 ms 主要来自 MV3 Service Worker 唤醒 + `chrome.scripting` 调度；隐藏标签页会被 Chrome 降优先级，但**不再因为定时器节流而超时**。
+解读：进程启动占 60% 左右，页面执行约 200 ms 主要来自 MV3 Service Worker 唤醒 + `chrome.scripting` 调度；隐藏标签页会被 Chrome 降优先级，但**不再因为定时器节流而超时**。后续优化方向见 `docs/CODE_ANALYSIS_AND_ROADMAP.md` 的 PERF-01 / PERF-13。
 
 ---
 

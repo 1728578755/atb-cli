@@ -241,7 +241,7 @@ atb stealth scrub
 - 切档后跑一次 `atb status`：`security.mode` 与 `security.warning` 会告诉你当前档位；`compat` 一定带告警。
 - 关掉 `ATB_NO_DEBUGGER` 之外的加固：`ATB_NO_DEBUGGER=1` 禁止 attach；`ATB_IDEMPOTENCY_PERSIST=redacted`（默认）确保幂等记录不写响应体。
 - 白名单/token 约束「谁能连 daemon」；配上 token 后握手还有双向鉴权（`ws_hello` + HMAC proof），扩展能验证对端是不是真 daemon；没配 token 时扩展无法验证对端身份，这是默认档的已知边界。
-- 从 Release 手工下载二进制时先核 `SHA256SUMS`，
+- 从 Release 手工下载二进制时先核 `SHA256SUMS`（有 `SHA256SUMS.asc` 时再 `gpg --verify`），
   从 npm 安装时用 `npm audit signatures` 校验 provenance；平台包哈希在 `package-lock.json` 里锁死，
   发布门禁要求与 registry 一致（详见 `SECURITY.md` 的「发布产物校验」）。
 

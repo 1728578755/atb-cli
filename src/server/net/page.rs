@@ -33,9 +33,9 @@ pub(crate) async fn net_page_call(
     }
 }
 
-/// 给「整个页面往返」再套一层总超时（"别在持锁时无限等待"）。
+/// 给「整个页面往返」再套一层总超时（P2-23 的"别在持锁时无限等待"）。
 ///
-/// `execute_page_js` 的 timeout 只包住「最后等回包」（同理），前面等会话锁
+/// `execute_page_js` 的 timeout 只包住「最后等回包」（同 P1-17），前面等会话锁
 /// 没有超时：后台 job / 长 `exec`（hold_lock=true）正持锁时，net 命令会一直等，
 /// 而 `net_value` 此时握着该 profile 的落盘锁，同 profile 的后续 net 命令会被堵。
 /// 这里把整段限制在 timeout 内，超时如实报错（不伪装成功）。
@@ -60,7 +60,7 @@ pub(crate) async fn net_page_call_bounded(
     }
 }
 
-/// 把页面级 net 动作下发到该 profile 下的**每个**活跃标签。
+/// 把页面级 net 动作下发到该 profile 下的**每个**活跃标签（P2-22）。
 ///
 /// 当前标签的结果作为权威 payload 返回（它的报错最有诊断价值）；其余标签只收集
 /// 失败：某一个标签连不上不该把整条命令判失败，但必须出现在 `page_failed` 里。

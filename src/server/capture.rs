@@ -7,7 +7,7 @@ pub(crate) async fn screenshot(
     touch(&state).await;
     Json(match screenshot_page(&state, req).await {
         Ok(value) => json!({ "ok": true, "result": value }),
-        // 的新失败路径（wait_for_timeout / cdp_required / selector_not_found）
+        // A6/B5 的新失败路径（wait_for_timeout / cdp_required / selector_not_found）
         // 暂时只能以稳定文本前缀穿过这里：handler 是 `Result<Value>`，塞不进结构化
         // 字段。CLI 侧后续可在 exit.rs 按前缀映射退出码（报告里已注明）。
         Err(err) => json!({ "ok": false, "error": err.to_string() }),
@@ -46,7 +46,7 @@ pub(crate) async fn screenshot_page(state: &AppState, req: ScreenshotRequest) ->
         (Some(target), None) | (None, Some(target)) => Some(target.clone()),
         (None, None) => None,
     };
-    // 先等页面进入可截状态，再决定走哪条截图通道。
+    // A6：先等页面进入可截状态，再决定走哪条截图通道。
     // 顺序固定为 wait_selector → network_idle → settle_ms：选择器命中后页面
     // 可能还会发请求，最后再留一段显式稳定时间给动画/字体/图片解码。
     let prelude = run_prescreenshot_waits(state, &tab_id, &req, timeout).await?;
@@ -89,7 +89,7 @@ pub(crate) async fn screenshot_page(state: &AppState, req: ScreenshotRequest) ->
             }
             Err(err) => err,
         };
-    // --require-cdp 明确拒绝任何静默降级。失败原因原样带出（含受限站点
+    // B5：--require-cdp 明确拒绝任何静默降级。失败原因原样带出（含受限站点
     // 的结构化原始报错），CLI 侧据 `cdp_required` 分支即可。
     if req.require_cdp {
         return Err(cdp_required_error(&cdp_error));
@@ -98,7 +98,7 @@ pub(crate) async fn screenshot_page(state: &AppState, req: ScreenshotRequest) ->
         // 参数错 / 超时 / NO_DEBUGGER 之类回落也无意义，保持原文。
         return Err(cdp_error);
     }
-    // 首次 captureVisibleTab 很可能是撞上了 Chrome 的配额/限流（每秒调用次数
+    // ACT-08：首次 captureVisibleTab 很可能是撞上了 Chrome 的配额/限流（每秒调用次数
     // 有限），而 debugger_blocked 恰恰是最需要这条通道的时候。退避后再试一次，
     // 两次都失败才把两个原因一起交给调用方。
     if visible_eligible {
@@ -119,7 +119,7 @@ pub(crate) async fn screenshot_page(state: &AppState, req: ScreenshotRequest) ->
             {
                 Ok(mut value) => {
                     prelude.apply(&mut value);
-                    // 这是 CDP 失败后的降级成功，必须如实标注「截的是前台窗口」，
+                    // B5：这是 CDP 失败后的降级成功，必须如实标注「截的是前台窗口」，
                     // 否则调用方会以为拿到的是 CDP 的精确画面。
                     apply_degraded(
                         &mut value,
@@ -193,15 +193,15 @@ const CAPTURE_VISIBLE_RETRY_BACKOFF: Duration = Duration::from_millis(200);
 /// 多出来的时间只用于「回包还在路上」的最后一段。
 const WAIT_INJECTION_SLACK: Duration = Duration::from_secs(5);
 
-// CDP 主路径失败、回落到 captureVisibleTab 时必须说清的代价。
+/// CDP 主路径失败、回落到 captureVisibleTab 时必须说清的代价（B5）。
 const CAPTURE_VISIBLE_FALLBACK_WARNING: &str =
     "CDP 不可用，已改用 captureVisibleTab；该通道只能截取浏览器前台窗口，可能不是请求的标签页";
 
-// CDP 主路径失败、回落到整页拼接时必须说清的代价。
+/// CDP 主路径失败、回落到整页拼接时必须说清的代价（B5）。
 const FULL_PAGE_STITCHED_FALLBACK_WARNING: &str =
     "CDP 不可用，已改用整页拼接；position:fixed/sticky 元素会在每屏重复";
 
-// 截图前等待的产物：全部字段只增不改，未请求时一个都不会出现。
+/// 截图前等待（A6）的产物：全部字段只增不改，未请求时一个都不会出现。
 #[derive(Default)]
 struct ScreenshotPrelude {
     /// `{selector, matched, elapsed_ms}`；只有显式 `--wait-selector` 才有。
@@ -294,7 +294,7 @@ struct NetworkIdleOutcome {
     elapsed_ms: u64,
 }
 
-// 截图前的三次等待，任何一步失败都按各自语义处理。
+/// A6：截图前的三次等待，任何一步失败都按各自语义处理。
 ///
 /// - `wait_selector` 超时：硬失败（`wait_for_timeout`），不能静默截一张空图；
 /// - `network_idle` 超时：截图继续，结果带 `warning:"network_idle_timeout"`；
@@ -407,7 +407,7 @@ async fn wait_for_selector_pierce(
 }})();"#,
         selector_literal = serde_json::to_string(selector)?,
     );
-    // 注入完成就放会话锁：等待可能在页面里跑几十秒，锁跟着等会把
+    // 注入完成就放会话锁（P1-07）：等待可能在页面里跑几十秒，锁跟着等会把
     // 同一标签上的 read / click 全部堵到超时，而等待本身不需要串行。
     let executed = execute_raw_js_releasing_lock(
         state,
@@ -593,7 +593,7 @@ fn cdp_required_error(err: &anyhow::Error) -> anyhow::Error {
 
 /// 一次 `chrome.tabs.captureVisibleTab` 截图（已解码 + 校验 + 落盘）。
 ///
-// 抽成函数是为了 的「退避重试」：首次失败与重试必须走完全相同的
+/// 抽成函数是为了 ACT-08 的「退避重试」：首次失败与重试必须走完全相同的
 /// 解码/校验/落盘路径，否则重试成功也可能写出一张坏图。
 async fn capture_visible_once(
     state: &AppState,
@@ -618,7 +618,7 @@ async fn capture_visible_once(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_screenshot_path(format));
     write_bytes(&path, &bytes)?;
-    // captureVisibleTab 只能截「浏览器前台窗口里当前激活的标签页」。
+    // B5：captureVisibleTab 只能截「浏览器前台窗口里当前激活的标签页」。
     // 扩展在执行前会复核 `tab.active`，所以成功即代表请求的标签页当时是激活页；
     // 但窗口是否在系统前台是另一个维度，因此用 tab_visible + captured_tab 把
     // 「实际截到谁」显式回显，调用方不必猜。
@@ -667,13 +667,13 @@ async fn capture_via_cdp(
     }
     let mut truncated = false;
     let mut requested_height: Option<u32> = None;
-    // `clip_box` 回显实际传给 Page.captureScreenshot 的 clip（页面坐标 +
+    // B5：`clip_box` 回显实际传给 Page.captureScreenshot 的 clip（页面坐标 +
     // scale），调用方可以据此验证「截的是不是我要的那块」。
     let mut clip_box: Option<Value> = None;
     if let Some(target) = target {
         let metrics = target_rect(state, tab_id, target, timeout).await?;
         let mut clip = metrics.rect;
-        // 同族：`--max-height` 对元素截图同样生效（元素比上限高时截断，
+        // ACT-05 同族：`--max-height` 对元素截图同样生效（元素比上限高时截断，
         // 并回显 truncated / requested_height）。clip 单位是 CSS px，--max-height
         // 是设备像素，按 dpr 换算。
         if let Some(max_px) = req.max_height_px.filter(|value| *value > 0) {
@@ -840,7 +840,7 @@ struct StitchedShot {
     slices: u64,
     truncated: bool,
     dpr: f64,
-    // 回包尺寸与 JPEG 真实像素不一致、已按图像修正。
+    /// 回包尺寸与 JPEG 真实像素不一致、已按图像修正（ACT-07）。
     size_corrected: bool,
     /// JPEG 尺寸解析失败时的提示（保留回包值，但如实告知无法交叉验证）。
     size_warning: Option<String>,
@@ -868,14 +868,14 @@ async fn fetch_full_page(
     let data_url = data_url_of(&value)
         .ok_or_else(|| anyhow!("captureFullPage 未返回 data_url（扩展版本可能不支持整页拼图）"))?;
     let base64 = data_url.rsplit(',').next().unwrap_or_default();
-    // 整页拼接的 base64 可以到几百 MB，先按字符串长度准入，
+    // ACT-06：整页拼接的 base64 可以到几百 MB，先按字符串长度准入，
     // 超限直接失败，绝不先解码到内存再判断（那一步已经 OOM 了）。
     guard_encoded_capture_len(base64.len())?;
     let bytes = decode_base64(base64)?;
     validate_screenshot_bytes(&bytes, format)?;
     let mut width = pixel_dim(&value, "width")?;
     let mut height = pixel_dim(&value, "height")?;
-    // 回包里的 width/height 来自扩展的记账，可能和真正拼出来的位图不一致。
+    // ACT-07：回包里的 width/height 来自扩展的记账，可能和真正拼出来的位图不一致。
     // JPEG 的 SOF 段里有权威像素尺寸，以图像为准，并在返回体标注已修正。
     let mut size_corrected = false;
     let mut size_warning: Option<String> = None;
@@ -895,7 +895,7 @@ async fn fetch_full_page(
             }
         }
     }
-    // 拼接结果的像素总量也有预算，否则单张图就能吃掉几百 MB。
+    // ACT-06：拼接结果的像素总量也有预算，否则单张图就能吃掉几百 MB。
     let max_pixels = crate::settings::capture_max_pixels();
     let pixels = u64::from(width) * u64::from(height);
     if pixels > max_pixels {
@@ -948,7 +948,7 @@ async fn capture_full_page_stitched(
         // 吸顶/吸底元素在每条切片里都会出现一次，拼接消不掉，必须如实告知。
         "sticky_artifacts": "possible",
         "dpr": shot.dpr,
-        // 回包尺寸与 JPEG 真实像素不一致时以图像为准，这里标注已修正。
+        // ACT-07：回包尺寸与 JPEG 真实像素不一致时以图像为准，这里标注已修正。
         "size_corrected": shot.size_corrected,
         "width": shot.width,
         "height": shot.height
@@ -959,7 +959,7 @@ async fn capture_full_page_stitched(
     Ok(body)
 }
 
-// base64 字符串长度准入。
+/// base64 字符串长度准入（ACT-06）。
 ///
 /// 解码前先按「base64 长度 ≈ 字节数 × 4/3」估算，超过输出上限就直接失败。
 /// 先解码再判断没有意义：到了那一步内存已经被吃掉。
@@ -978,7 +978,7 @@ fn guard_encoded_capture_len(encoded_len: usize) -> Result<()> {
     Ok(())
 }
 
-// 手写 JPEG SOF 解析：从 SOF0/SOF2 等帧头读出真实宽高。
+/// 手写 JPEG SOF 解析：从 SOF0/SOF2 等帧头读出真实宽高（ACT-07）。
 ///
 /// 只需要宽度和高度，不引入解码器。解析失败返回 `None`（调用方保留回包值并给 warning）。
 fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -1016,7 +1016,7 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         if segment_len < 2 {
             return None;
         }
-        // SOF0..SOF15，排除 DHT、JPG(0xC8)、DAC(0xCC) 这三个非帧头标记。
+        // SOF0..SOF15，排除 DHT(0xC4)、JPG(0xC8)、DAC(0xCC) 这三个非帧头标记。
         let is_sof = matches!(
             marker,
             0xc0 | 0xc1
@@ -1146,7 +1146,7 @@ pub(crate) async fn save_pdf_page(state: &AppState, req: SavePdfRequest) -> Resu
     if !(0.1..=2.0).contains(&req.scale) {
         return Err(anyhow!("save-pdf: scale 必须在 0.1..=2.0"));
     }
-    // 先用会话缓存里的标题兜底（零往返）。以前是先 `document.title`
+    // ACT-12：先用会话缓存里的标题兜底（零往返）。以前是先 `document.title`
     // 再打印，受限页面会为此白等一个完整的 CDP 往返，最后又把它吞成 "page"。
     let cached_title = cached_page_title(state, &tab_id).await;
     let printed = cdp_call(
@@ -1241,7 +1241,7 @@ pub(crate) async fn save_pdf_page(state: &AppState, req: SavePdfRequest) -> Resu
     Ok(body)
 }
 
-// `document.title` 的取值结果 + 是否用了兜底。
+/// `document.title` 的取值结果 + 是否用了兜底（ACT-12）。
 struct TitleOutcome {
     value: String,
     fallback: bool,
@@ -1309,7 +1309,7 @@ async fn save_pdf_stitched(
             ));
         }
     };
-    // ：拼图回包的 width/height 是**设备像素**，PDF 的页面尺寸必须按
+    // ACT-02 / DIF-06：拼图回包的 width/height 是**设备像素**，PDF 的页面尺寸必须按
     // CSS px（96dpi）换算。dpr=2 时不归一化会把页面放大一倍。
     let dpr = if shot.dpr.is_finite() && shot.dpr > 0.0 {
         shot.dpr
@@ -1318,7 +1318,7 @@ async fn save_pdf_stitched(
     };
     let width_px = normalize_css_dimension(shot.width, dpr);
     let height_px = normalize_css_dimension(shot.height, dpr);
-    // 超长页面在 image_pdf 内部纵向切片，页高不会超过 PDF 上限。
+    // ACT-04：超长页面在 image_pdf 内部纵向切片，页高不会超过 PDF 上限。
     let pdf = pdf::image_pdf(&shot.bytes, width_px, height_px)?;
     let bytes = pdf.bytes;
     // 自产的 PDF 也过同一套校验：`%PDF-` 头 + `%%EOF` 尾，拼接错位时不会静默成功。
@@ -1335,7 +1335,7 @@ async fn save_pdf_stitched(
         .clone()
         .unwrap_or_else(|| default_pdf_path(&title.value));
     write_bytes(&path, &bytes)?;
-    // 这是图片型回退，请求里的 paper/landscape/scale **没有生效**。
+    // ACT-03：这是图片型回退，请求里的 paper/landscape/scale **没有生效**。
     // 回显必须如实：`paper:"image"`、`landscape/scale:null`，并给出实际页面几何。
     let mut body = json!({
         "status": "success",
@@ -1413,7 +1413,7 @@ pub(crate) async fn target_rect(
     if viewport.width <= 0.0 || viewport.height <= 0.0 {
         return Err(anyhow!("screenshot: target has no layout box"));
     }
-    // getBoundingClientRect 返回视口坐标，CDP clip 用的是页面坐标。
+    // A6/B5：getBoundingClientRect 返回视口坐标，CDP clip 用的是页面坐标。
     // 少了 scroll 偏移时，页面滚动后元素截图会整体错位（3416px 宽视口的历史问题）。
     let dpr = {
         let raw = number("dpr");
@@ -1540,7 +1540,7 @@ fn deep_selector_expression(target: &str) -> Result<String> {
 }
 
 /// 读取 `document.title`。空值或取值失败一律返回 `Err`，由调用方决定兜底，
-// 不再静默变成 "page"。
+/// 不再静默变成 "page"（ACT-12）。
 pub(crate) async fn current_title(
     state: &AppState,
     tab_id: &str,
@@ -1600,7 +1600,7 @@ pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     {
         fs::create_dir_all(parent).map_err(|err| {
             // 带上绝对路径：只回一句 "No such file or directory" 时调用方无法判断
-            // 是哪个目录没权限/没建起来。
+            // 是哪个目录没权限/没建起来（P3）。
             anyhow!(
                 "写入失败：无法创建输出目录 {}：{err}",
                 absolute_path(parent).display()
@@ -1666,7 +1666,7 @@ pub(crate) fn sanitize_filename(input: &str) -> String {
         }
     }
     // 只裁尾部：`trim_matches('-')` 会把开头的 `-` 也削掉，`-draft` 这类合法文件名
-    // 首字符被吃掉后可能与另一个文件同名、互相覆盖。
+    // 首字符被吃掉后可能与另一个文件同名、互相覆盖（P3）。
     let trimmed = out.trim_end_matches(['-', '_', ' ']).to_string();
     if trimmed.is_empty() {
         "page".to_string()
@@ -1676,7 +1676,7 @@ pub(crate) fn sanitize_filename(input: &str) -> String {
 }
 
 pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>> {
-    // 除了「能解出来」，还要能判断「这份数据是不是完整的」：
+    // 除了「能解出来」，还要能判断「这份数据是不是完整的」（D-02）：
     // ① `=` 之后不允许再有数据字符（拼接/截断的典型形态）；
     // ② 带 padding 时总长度必须是 4 的倍数；
     // ③ 最后一组残留 bit 必须为 0（末字节只来了半个字符时不为 0）。
@@ -1739,7 +1739,7 @@ pub(crate) const MIN_PDF_BYTES: usize = 200;
 /// 校验 CDP 回传的画面数据：**能解码 ≠ 可用**。
 ///
 /// `decode_base64` 对空串和截断串都会「成功」返回（0 字节或半截文件），
-/// 旧实现照样写盘并返回 `status:success`，退出码 0，调用方拿到坏图却以为成功。
+/// 旧实现照样写盘并返回 `status:success`，退出码 0，调用方拿到坏图却以为成功（C-10）。
 pub(crate) fn validate_screenshot_bytes(bytes: &[u8], format: &str) -> Result<()> {
     let magic_ok = match format {
         "png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -1755,7 +1755,7 @@ pub(crate) fn validate_screenshot_bytes(bytes: &[u8], format: &str) -> Result<()
         ));
     }
     // 尾部魔数：只查头部的话，「截掉尾部若干个 4 字符组」的 base64 会被判成合法，
-    // 于是写盘一张打不开的图、却报 status:success（v7 已实测复现）。
+    // 于是写盘一张打不开的图、却报 status:success（D-02，v7 已实测复现）。
     // 只在最后 16 字节里找，容忍少量尾部填充，但不接受「完全没有结束标记」。
     if !tail_magic_ok(bytes, format) {
         return Err(anyhow!(
@@ -1786,7 +1786,7 @@ pub(crate) fn validate_pdf_bytes(bytes: &[u8]) -> Result<()> {
             bytes.len()
         ));
     }
-    // 与截图同理：PDF 必须以 `%%EOF` 收尾，只有 `%PDF-` 头说明文件被截断（同族）。
+    // 与截图同理：PDF 必须以 `%%EOF` 收尾，只有 `%PDF-` 头说明文件被截断（D-02 同族）。
     let tail_start = bytes.len().saturating_sub(64);
     if !bytes[tail_start..]
         .windows(5)
@@ -1826,7 +1826,7 @@ mod screenshot_regression_tests {
         }
     }
 
-    // 元素截图 clip 必须是页面坐标。页面滚到 1200px 时，视口 y=80
+    /// A6/B5：元素截图 clip 必须是页面坐标。页面滚到 1200px 时，视口 y=80
     /// 的元素在页面上的位置是 1280；不换算就会截到错误区域（3416px 宽视口
     /// 的历史偏移问题）。
     #[test]

@@ -1,9 +1,8 @@
 # 统一行尾：仓库内文本按 LF 存储、按 LF 检出。
 #
 # 为什么需要：`scripts/sync-extension-assets.mjs` / `tests/asset_parity.test.mjs`
-# 会对 assets/page_*.js 与 assets/atb_bridge/ops/page_*.js 做逐字节比对，这要求两边
-# 行尾完全一致。Windows 上 core.autocrlf=true 会让两边检出成不同行尾，导致本地通、
-# Linux CI 失败，所以这里统一要求 LF。
+# 是逐字节比较 assets/page_*.js 与 assets/atb_bridge/ops/page_*.js。Windows 上
+# core.autocrlf=true 会让两边检出成不同行尾，本地绿、Linux CI 红（v6 §8.2 第 10 条）。
 * text=auto eol=lf
 
 *.js text eol=lf

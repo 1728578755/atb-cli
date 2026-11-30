@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
 ///
 /// JS 缺省时用内置脚本取 `{title, url, text(正文前 9000 字)}`，
 /// 9000 字的上限是为了单行结果不撑爆 Agent 上下文。
-// `String.prototype.slice` 按 UTF-16 code unit 截断，9000 处正好落在代理对
+/// CMD-10：`String.prototype.slice` 按 UTF-16 code unit 截断，9000 处正好落在代理对
 /// 中间时会切出半个 emoji（JSON 里变成替换字符）。用扩展运算符按 code point 切。
 const DEFAULT_SCRAPE_SCRIPT: &str =
     "return {title:document.title,url:location.href,text:[...document.body.innerText].slice(0,9000).join('')}";
@@ -23,16 +23,117 @@ const DEFAULT_SCRAPE_SCRIPT: &str =
 /// 失败重试的退避序列（秒）：第 1/2/3 轮前分别等 3s/5s/7s，超出后沿用 7s。
 const RETRY_BACKOFF_SECS: [u64; 3] = [3, 5, 7];
 
+/// 登录页正文的字符上限（P2-2）。
+///
+/// URL 命中 `/login` 这类片段就认定登录页太激进：文档站也会有
+/// `example.com/docs/login-guide` 这种路径。真实登录页正文很短，用一个宽松
+/// 上限把「介绍登录功能的正文页」排除掉；执行失败时没有正文（0 字），
+/// URL 信号单独成立（`page_protected` + 302 到登录页正是这个形状）。
+const LOGIN_PAGE_MAX_TEXT_CHARS: usize = 3_000;
+
+/// 标题像登录页时的正文上限：`<title>登录</title>` 但正文很长，多半是帮助文档。
+const LOGIN_TITLE_MAX_TEXT_CHARS: usize = 200;
+
+/// URL 是否像登录 / 认证入口（host 前缀或 path 片段，大小写不敏感）。
+fn url_looks_like_login(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(&lower) else {
+        return lower.contains("/login")
+            || lower.contains("passport")
+            || lower.contains("/signin")
+            || lower.contains("/sign-in");
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    if ["login.", "passport.", "signin.", "sso."]
+        .iter()
+        .any(|prefix| host.starts_with(prefix))
+    {
+        return true;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    // 路径片段而不是裸子串：`/login` 命中 `/login`、`/login/`、`/member/login`，
+    // 但不会把 `login-guide` 之外的内容误伤成登录页（正文长度还有第二道闸）。
+    ["/login", "/signin", "/sign-in", "/sign_in", "/passport", "/sso"]
+        .iter()
+        .any(|marker| path.contains(marker))
+        // 302 登录常见于 `/redirect?to=/login` 这类查询串。必须用
+        // `query_pairs`（会解码 `%2Flogin%2F`），原始 `query()` 里是百分号编码。
+        || parsed.query_pairs().any(|(key, value)| {
+            let hay = format!(
+                "{} {}",
+                key.to_ascii_lowercase(),
+                value.to_ascii_lowercase()
+            );
+            hay.contains("/login") || hay.contains("/signin") || hay.contains("passport")
+        })
+}
+
+/// 登录墙判定（P2-2 修 8）：命中时返回给人看的原因，否则 `None`。
+///
+/// 典型形状：抓取请求 302 到 `mms.pinduoduo.com/login?...`，页面脚本因为
+/// `page_protected` 之类的调试器问题执行失败，旧实现把整行记成普通失败并
+/// 反复重试同一个 URL——重试永远不会成功，正确动作是换有登录态的 profile。
+pub(crate) fn login_wall_reason(url: &str, title: &str, text_chars: usize) -> Option<String> {
+    if url_looks_like_login(url) && text_chars <= LOGIN_PAGE_MAX_TEXT_CHARS {
+        return Some(format!("跳转到登录页（{url}）"));
+    }
+    let title_lower = title.trim().to_lowercase();
+    let title_looks_login = title_lower.contains("登录")
+        || title_lower.contains("login")
+        || title_lower.contains("sign in")
+        || title_lower.contains("signin");
+    if title_looks_login && text_chars <= LOGIN_TITLE_MAX_TEXT_CHARS {
+        return Some(format!("页面标题像登录页（{title:?}）"));
+    }
+    None
+}
+
+/// 从 `/exec` 回包里取 URL / 标题 / 正文长度做登录墙判定。
+///
+/// 优先级：脚本返回值（`data.url` / `data.title`）→ `resolved_target`
+/// （`/exec` 属于富化白名单，执行失败时也有当前 URL）。自定义 `--js-file`
+/// 可能不返回 `url`，此时仍然能靠 `resolved_target` 判定。
+fn login_wall_from_exec(value: &Value, data: &Value) -> Option<String> {
+    let url = data
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .or_else(|| {
+            value
+                .pointer("/resolved_target/url")
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("");
+    let title = data
+        .get("title")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            value
+                .pointer("/resolved_target/title")
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("");
+    let text_chars = data
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|text| text.chars().count())
+        .unwrap_or(0);
+    login_wall_reason(url, title, text_chars)
+}
+
 /// `--batch` / `--concurrency` 的合法上限。
 ///
 /// 0 会让 `chunks(0)` panic；过大的值等于让 daemon 一次性开出几百个标签页（浏览器
-// 直接卡死）。两者都是调用方写错了参数，必须在本地以退出码 2 拒绝。
+/// 直接卡死）。两者都是调用方写错了参数，必须在本地以退出码 2 拒绝（P1-14）。
 pub(crate) const MAX_PARALLEL: usize = 32;
 
 /// 读 URL 列表：`--urls` 是存在的文件就按行读（行内支持逗号分隔），
 /// 否则按逗号分隔的列表解析；统一去重保序，空项丢弃。
 ///
-// 不存在的文件路径以前会被静默当成「逗号分隔的 URL 列表」，于是一个
+/// CMD-15：不存在的文件路径以前会被静默当成「逗号分隔的 URL 列表」，于是一个
 /// 拼错的 `urls.txt` 只会得到「没有解析到任何 URL」或更糟——把路径字符串当成
 /// 一个 URL 去打开。现在只要输入像路径（有扩展名或路径分隔符、且不含 scheme），
 /// `!is_file()` 就直接报 `file_not_found`（exit 2）。
@@ -80,7 +181,7 @@ fn read_url_list(raw: &str) -> Result<Vec<String>> {
 ///
 /// 三种来源都要认：结构化 `outcome_unknown:true`、`error_code:"outcome_unknown"`、
 /// daemon 侧以 `outcome_unknown:` 开头的错误文案（见 `server/action.rs`）。
-// 未知结果**绝不能重试**：重放可能造成二次点击/输入。
+/// 未知结果**绝不能重试**：重放可能造成二次点击/输入（P1-14）。
 fn is_outcome_unknown(value: &Value) -> bool {
     if value
         .get("outcome_unknown")
@@ -100,7 +201,7 @@ fn is_outcome_unknown(value: &Value) -> bool {
 }
 
 /// 本批已打开的标签页：任何退出路径（`?` 提前返回、panic 之外的早退）都要关掉，
-// 否则 scrape 会给用户留一堆后台页。
+/// 否则 scrape 会给用户留一堆后台页（P1-14）。
 struct OpenTabGuard {
     tabs: Vec<String>,
     timeout: f64,
@@ -122,7 +223,7 @@ impl OpenTabGuard {
 
     /// 关闭当前记录的所有标签页，返回失败数（已清空列表，不会重复关）。
     ///
-    // 用 `mem::take` 把 id 列表整体取走再逐条关——这样无论主流程显式调用
+    /// CMD-12：用 `mem::take` 把 id 列表整体取走再逐条关——这样无论主流程显式调用
     /// 还是 panic 时 `Drop` 兜底调用，都不会对同一批 id 二次 `/close`。
     fn close_all(&mut self) -> usize {
         let tabs = std::mem::take(&mut self.tabs);
@@ -162,6 +263,9 @@ struct UrlResult {
     elapsed_ms: u64,
     attempts: usize,
     outcome_unknown: bool,
+    /// P2-2：命中登录墙时记 `login_required`。`error` 里仍保留原始失败文案
+    /// （`page_protected` 之类），调用方既能看到根因，也能按稳定码分支。
+    login_required: bool,
 }
 
 impl UrlResult {
@@ -174,6 +278,7 @@ impl UrlResult {
             elapsed_ms: 0,
             attempts: 0,
             outcome_unknown: false,
+            login_required: false,
         }
     }
 
@@ -186,17 +291,27 @@ impl UrlResult {
             "error": self.error.clone(),
             "elapsed_ms": self.elapsed_ms,
             "attempts": self.attempts,
-            // 结果未知在每一行里都是显式字段，而不是只靠顶层汇总。
+            // DIF-05：结果未知在每一行里都是显式字段，而不是只靠顶层汇总。
             "outcome_unknown": self.outcome_unknown,
         });
         if self.outcome_unknown {
             // 与 daemon / http 层同一形状：error_code 让下游 `is_outcome_unknown`
-            // 与退出码映射都能命中。
+            // 与退出码映射都能命中（CMD-17 / DIF-05）。
             value["error_code"] = json!("outcome_unknown");
+        } else if self.login_required {
+            // P2-2：`page_protected` 是真调试器问题，登录墙不是。后者换个有登录态
+            // 的 profile 就能解决，重试同一条命令永远不会成功。
+            value["error_code"] = json!("login_required");
+            value["hint"] = json!(LOGIN_REQUIRED_HINT);
         }
         value
     }
 }
+
+/// `login_required` 的统一 hint：说清为什么重试没用、下一步怎么做。
+const LOGIN_REQUIRED_HINT: &str =
+    "目标站点跳到了登录页：重试同一条命令不会成功；换一个有登录态的浏览器 profile（--browser/--profile），\
+     或先手动登录后在同一 profile 里重跑 scrape";
 
 /// 对单个标签页执行脚本：返回 (/exec 原始响应, 本条耗时毫秒)。
 /// 耗时在线程内实测，并发时各条互不干扰；放在独立函数里是为了
@@ -234,7 +349,7 @@ fn exec_batch(
                     scope.spawn(move || {
                         let (value, elapsed_ms) = exec_on_tab(tab_id, script, timeout)
                             .unwrap_or_else(|err| {
-                                // `/exec` 的传输层 Err 以前标成 unexpected_error，
+                                // CMD-17：`/exec` 的传输层 Err 以前标成 unexpected_error，
                                 // 绕过了 outcome_unknown 通道 → 上层按「可重试」再跑一次脚本，
                                 // 可能造成二次点击/提交。这里统一成结果未知形状。
                                 (
@@ -286,7 +401,7 @@ fn exec_batch(
 // （三层嵌套元组写在签名里确实难读）。
 type OpenedTab = (String, String);
 
-// 把 `/open` 回包里的一个条目映射回**请求 URL**。
+/// 把 `/open` 回包里的一个条目映射回**请求 URL**（CMD-03 / DIF-04）。
 ///
 /// 回包里的 `url` 是**实际页面 URL**（重定向后），与 `--urls` 的请求串不同。
 /// 以前优先拿它当匹配键，`https://example.com` 被重定向到 `https://example.com/`
@@ -327,7 +442,7 @@ fn requested_url_for(item: &Value, actual: &str, requested: &[String]) -> Option
     None
 }
 
-// 解析一批 `/open` 回包。返回（：只列真实存在的 3 个返回值；整批未知由
+/// 解析一批 `/open` 回包。返回（CMD-16：只列真实存在的 3 个返回值；整批未知由
 /// 调用处用 `is_outcome_unknown(response)` 判定，不属于本函数）：
 /// - `opened`：打开成功、可以执行脚本的标签页（键是**请求 URL**）；
 /// - `failed`：打开失败但**可重试**的请求 URL → 错误文案；
@@ -381,7 +496,7 @@ fn opened_tabs(
     (opened, failed, unknown)
 }
 
-// 打开 scrape 输出文件，按 `ATB_IO_OVERWRITE` 策略处理已存在文件。
+/// 打开 scrape 输出文件，按 `ATB_IO_OVERWRITE` 策略处理已存在文件（CMD-04）。
 ///
 /// 旧实现 `File::create` 无条件截断：`--urls` 写错一次就把上次的抓取结果清空，
 /// 且没有任何确认/备份。现在：
@@ -431,7 +546,7 @@ fn open_scrape_output(path: &Path) -> Result<fs::File> {
 
 pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
     reject_async_if_set("scrape", is_async)?;
-    // 参数护栏：0 会让 chunks(0) panic、重试死循环；>32 会把浏览器开爆。
+    // 参数护栏：0 会让 chunks(0) panic、重试死循环；>32 会把浏览器开爆（P1-14）。
     if args.batch == 0 || args.concurrency == 0 {
         return Err(usage_err!("--batch 和 --concurrency 必须至少为 1"));
     }
@@ -457,7 +572,7 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
         None => DEFAULT_SCRAPE_SCRIPT.to_string(),
     };
     let out_path = absolutize_path(&args.out.display().to_string());
-    // `scrape --dry-run` 以前会创建输出文件、拉起 daemon、真开页。
+    // `scrape --dry-run` 以前会创建输出文件、拉起 daemon、真开页（P1-03）。
     // 现在只解析 URL 列表与参数：不建文件、不连 daemon、不开页。
     if DRY_RUN.load(Ordering::Relaxed) {
         print_json(json!({
@@ -512,7 +627,7 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
                 "targets": targets,
                 "active": false,
                 "keep_alive": true,
-                // 严格化后字段名必须与 OpenRequest 对齐：以前写 `timeout`，
+                // NET-01 严格化后字段名必须与 OpenRequest 对齐：以前写 `timeout`，
                 // daemon 静默忽略（页面就绪预算一直用默认值）；现在未知字段会被
                 // 422 拒绝，必须用 `readiness_timeout`。
                 "readiness_timeout": args.timeout,
@@ -527,7 +642,7 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
                 http_budget(args.timeout + 10.0),
             )
             .unwrap_or_else(|err| {
-                // 传输层 Err 以前标成 unexpected_error（可重试），会让整批
+                // CMD-17：传输层 Err 以前标成 unexpected_error（可重试），会让整批
                 // URL 进下一轮——首次可能已经打开了标签页，重试就是重复开页 + 泄漏。
                 // 统一成 outcome_unknown，交给 `batch_unknown` 分支逐条记录、不重试。
                 json!({
@@ -628,10 +743,26 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
                 entry.attempts += 1;
                 entry.tab_id = json!(tab_id);
                 entry.elapsed_ms = elapsed_ms;
-                if ok {
+                // P2-2：登录墙。两种形状都要认：
+                // - `/exec` 失败（302 到登录页后调试器注入被拒，常显示成
+                //   `page_protected`）——重试同一个 URL 永远不会成功；
+                // - `/exec` 成功但落在登录页（脚本在登录页上跑完，抓到的是
+                //   「请登录」几个字）——数据是无用的，不能记成 ok:true。
+                // 判定只看页面事实（URL / 标题 / 正文长度）；`page_protected`
+                // 的真实形态仍然是调试器问题，不会被吞掉（error 里保留原文）。
+                // 必须在把 `data` 移进 entry 之前判定。
+                let login_reason = (!unknown)
+                    .then(|| login_wall_from_exec(&value, &data))
+                    .flatten();
+                if ok && login_reason.is_none() {
                     entry.ok = true;
                     entry.data = data;
                     entry.error = Value::Null;
+                } else if ok {
+                    // 抓到的只是登录页：保留原始数据便于核对，但结论是失败。
+                    entry.ok = false;
+                    entry.data = data;
+                    entry.error = json!("exec 成功但页面是登录页");
                 } else if !entry.ok {
                     entry.error = error;
                 }
@@ -642,6 +773,10 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
                             "exec 结果未知（请求可能已执行），未自动重试；重复执行可能产生二次操作"
                         );
                     }
+                }
+                if let Some(reason) = login_reason {
+                    entry.login_required = true;
+                    entry.error = json!(format!("登录墙：{reason}"));
                 }
                 // `--record-attempts`：逐次落盘，便于诊断「第几次才成功」。
                 if args.record_attempts {
@@ -659,9 +794,12 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
                     writer.flush().ok();
                     written.insert(url.clone());
                 }
+                // P2-2：登录墙不重试——同一个 profile 的登录态不会因为等 3/5/7 秒
+                // 而出现，反复重试只会把同一行失败多写几次。
+                let login_now = entry.login_required;
                 results.insert(url.clone(), entry);
-                // 结果未知不重试；其余失败进下一轮。
-                if !ok && !unknown_now {
+                // 结果未知不重试；登录墙不重试；其余失败进下一轮。
+                if !ok && !unknown_now && !login_now {
                     next_round.push(url);
                 }
             }
@@ -670,13 +808,15 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
         }
         pending = next_round;
     }
-    // 主流程显式清理（正常路径每批已关，这里兜底收尾）。`close_all` 用
+    // CMD-12：主流程显式清理（正常路径每批已关，这里兜底收尾）。`close_all` 用
     // `mem::take` 取走 id 列表，Drop 里的 panic 兜底不会二次关闭同一批标签页。
     close_failed += guard.close_all();
     // 默认模式：每个 URL 只写一条最终记录（失败也只一条）。
     let mut success = 0usize;
     let mut failed = 0usize;
     let mut unknown_count = 0usize;
+    // P2-2：登录墙单独计数（它仍然算 failed，但重试没有意义，摘要里要一眼看到）。
+    let mut login_required_count = 0usize;
     if !args.record_attempts {
         for url in &urls {
             let entry = results.get(url).cloned().unwrap_or_else(|| {
@@ -690,6 +830,9 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
                 failed += 1;
                 if entry.outcome_unknown {
                     unknown_count += 1;
+                }
+                if entry.login_required {
+                    login_required_count += 1;
                 }
             }
             // 成功记录已在执行时落盘，这里只补最终失败/未知记录。
@@ -710,10 +853,13 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
                     if item.outcome_unknown {
                         unknown_count += 1;
                     }
+                    if item.login_required {
+                        login_required_count += 1;
+                    }
                 }
                 None => failed += 1,
             }
-            // `--record-attempts` 以前只写执行过 /exec 的 URL，打开阶段就
+            // DIF-05：`--record-attempts` 以前只写执行过 /exec 的 URL，打开阶段就
             // 失败的 URL 一行都没有，调用方甚至不知道它被尝试过。收尾时对没有
             // 任何输出行的 URL 补一条最终记录。
             if written.contains(url) {
@@ -730,7 +876,7 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
             written.insert(url.clone());
         }
     }
-    // 标签关闭失败不该让整批抓取报失败——`ok` 只看抓取结果，
+    // DIF-11：标签关闭失败不该让整批抓取报失败——`ok` 只看抓取结果，
     // `close_failed` 单独作为警告字段（warnings + hint），调用方自行决定是否清理。
     let ok = failed == 0;
     let mut warnings: Vec<String> = Vec::new();
@@ -746,10 +892,16 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
         "close_failed": close_failed,
         "warnings": warnings,
         "outcome_unknown": unknown_count,
+        "login_required": login_required_count,
         "out": out_path,
         "hint": if failed > 0 {
             if unknown_count > 0 {
                 json!("有 URL 的结果未知（请求可能已执行），已停止对它们的重试；先 atb tabs 复查或人工核对输出，再决定是否重跑")
+            } else if login_required_count > 0 {
+                json!(format!(
+                    "{} 个 URL 跳到登录页（login_required）：重试同一条命令不会成功；换有登录态的浏览器 profile（--browser/--profile），或先手动登录后重跑",
+                    login_required_count
+                ))
             } else {
                 json!("失败的 URL 没有可用数据行（打开失败的没有行，执行失败的行 ok:false）；失败原因见 atb logs，可单独重跑这批 URL")
             }
@@ -765,4 +917,93 @@ pub(crate) fn cmd_scrape(args: ScrapeArgs, is_async: bool) -> Result<()> {
     }
     print_json(summary);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P2-2：真实拼多多 302 登录页形状（URL 命中 + 正文极短）必须判成登录墙。
+    #[test]
+    fn login_wall_detects_pdd_login_redirect() {
+        let reason = login_wall_reason(
+            "https://mms.pinduoduo.com/login/?redirectUrl=https%3A%2F%2Fmms.pinduoduo.com%2Fgoods%2Flist",
+            "登录 - 拼多多商家后台",
+            0,
+        )
+        .expect("应判定为登录墙");
+        assert!(reason.contains("登录"));
+
+        // passport 风格（淘宝 / 阿里系）。
+        assert!(login_wall_reason(
+            "https://login.taobao.com/member/login.jhtml?redirectURL=x",
+            "",
+            120
+        )
+        .is_some());
+        // 子域前缀 login.*。
+        assert!(login_wall_reason("https://login.example.com/?next=/a", "", 0).is_some());
+        // 查询串里的 redirect 目标（302 常见）。
+        assert!(
+            login_wall_reason("https://mms.pinduoduo.com/redirect?to=%2Flogin%2F", "", 500)
+                .is_some()
+        );
+        // signin 路径。
+        assert!(login_wall_reason("https://example.com/account/signin", "", 0).is_some());
+    }
+
+    /// 正常内容页不能被误判：URL 带 login 子串但正文很长、或标题像登录但正文长。
+    #[test]
+    fn login_wall_does_not_flag_normal_content() {
+        assert!(login_wall_reason(
+            "https://example.com/docs/login-guide",
+            "Login 接入指南",
+            8_000
+        )
+        .is_none());
+        assert!(login_wall_reason("https://example.com/products/1", "商品详情", 6_000).is_none());
+        // 标题像登录但正文很长：帮助文档，不是登录墙。
+        assert!(login_wall_reason("https://example.com/help", "如何登录", 600).is_none());
+        // 空 URL（旧扩展没有 resolved_target）：不做猜测。
+        assert!(login_wall_reason("", "", 0).is_none());
+    }
+
+    /// `login_wall_from_exec`：失败回包没有 `data` 时从 `resolved_target` 取 URL。
+    #[test]
+    fn login_wall_from_exec_uses_resolved_target() {
+        let value = json!({
+            "ok": false,
+            "error": "page_protected: ...",
+            "resolved_target": {
+                "tab_id": "11",
+                "url": "https://mms.pinduoduo.com/login/?redirectUrl=x",
+                "title": "登录"
+            }
+        });
+        assert!(login_wall_from_exec(&value, &Value::Null).is_some());
+    }
+
+    /// jsonl 行：登录墙带 `error_code:"login_required"` + 可执行 hint；
+    /// `page_protected` 的普通失败保持原样（不带 login_required）。
+    #[test]
+    fn login_required_row_shape() {
+        let mut entry = UrlResult::new();
+        entry.login_required = true;
+        entry.error = json!("登录墙：跳转到登录页");
+        let row = entry.to_json("https://a.example.com");
+        assert_eq!(row["error_code"], json!("login_required"));
+        assert_eq!(row["hint"], json!(LOGIN_REQUIRED_HINT));
+        assert!(!row["ok"].as_bool().unwrap());
+
+        let plain = UrlResult::new();
+        let row = plain.to_json("https://a.example.com");
+        assert!(row.get("error_code").is_none());
+
+        // outcome_unknown 优先：同一行不能同时是两种结论。
+        let mut unknown = UrlResult::new();
+        unknown.outcome_unknown = true;
+        unknown.login_required = true;
+        let row = unknown.to_json("https://a.example.com");
+        assert_eq!(row["error_code"], json!("outcome_unknown"));
+    }
 }

@@ -242,7 +242,7 @@ function requestPaused(params) {
 }
 
 async function main() {
-  // harness 不能是模块级单例。每个「场景组」重建一次，组内的累积统计
+  // TST-12：harness 不能是模块级单例。每个「场景组」重建一次，组内的累积统计
   // （mock/abort/continue 各一次）是有意的，但组与组之间不继承日志、规则与统计。
   let harness = buildHarness();
   const dispatch = (message) => harness.dispatch(message);
@@ -292,7 +292,7 @@ async function main() {
   // 重建 harness，再显式下发本组需要的 mock 规则：不依赖用例 1 留下的状态。
   harness = buildHarness();
   const freshStatus = await dispatch({ cmd: 'netIntercept', action: 'status', tabId: 1 });
-  check(' 重建 harness 后不继承前序规则/日志/统计',
+  check('TST-12 重建 harness 后不继承前序规则/日志/统计',
     freshStatus.ok === true && freshStatus.enabled === false && freshStatus.rules === 0 && freshStatus.logCount === 0,
     JSON.stringify(freshStatus));
   await dispatch({

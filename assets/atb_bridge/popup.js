@@ -1,6 +1,6 @@
 // popup 的 UI 逻辑（v5.4.0 视觉重构；安全语义与消息契约保持不变）。
 //
-// 安全前提：
+// 安全前提（v10 SEC-11 / PG-10）：
 //   * 打开 popup **不自动拉取并明文渲染 cookie**；只有点「刷新」才请求，
 //     且默认只显示 name + [H]/[S]/[P] 标记，值一律 •••；
 //   * 「显示值」需要二次点击确认；popup 关闭 / 页面隐藏时立即恢复掩码；
@@ -8,7 +8,7 @@
 //     清除前尽量比对剪贴板内容是否仍是刚写入的文本（无读取权限时退化为盲清，
 //     并在 UI 上如实说明）。
 //
-// 可访问性：状态区 role=status + aria-live=polite，错误区 role=alert；
+// 可访问性（PG-12）：状态区 role=status + aria-live=polite，错误区 role=alert；
 // 底层 JS 异常先经 ATB.friendlyError() 映射成人能读懂的提示，不直接回显裸 message。
 //
 // 布局：顶部品牌栏 + 三段分区（状态 / 数据 / 设置），只有内容区滚动；
@@ -21,7 +21,7 @@ const STATUS_POLL_MS = 5000;
 
 let lastCookieData = [];
 let lastCookieText = '点「刷新」读取当前站点的 cookies。值默认打码，仅在本机显示。';
-// 3：默认必须是掩码状态，任何「重新打开 / 重新读取」都要回到这里。
+// TST-18/3：默认必须是掩码状态，任何「重新打开 / 重新读取」都要回到这里。
 let cookieRevealed = false;
 let revealArmedAt = 0;
 let clipboardTimer = null;
@@ -34,7 +34,7 @@ let lastStatus = null;
 
 const $ = (id) => document.getElementById(id);
 
-// v11 的回归：本文件所有反馈都调 toastMsg(元素 id, 文案, 类型, ttl)，
+// v11 P1-01 的回归：本文件所有反馈都调 toastMsg(元素 id, 文案, 类型, ttl)，
 // 而 ui/common.js 导出的是 ATB.setMsg(元素, ...)。缺这一层时每次反馈都会抛
 // ReferenceError —— 调用点大多在 try 里，表现是「操作成功却报失败」且数据被清空
 // （fetchCookies 的 catch 会把 lastCookieData 清掉），复制后的剪贴板定时清除也不会启动。
@@ -305,12 +305,8 @@ function renderStatus(data) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 角标
-// ---------------------------------------------------------------------------
-
 /**
- * 认证告警。
+ * 认证告警（SEC-12）。
  * 兼容档（未配置 wsToken）下 daemon 运行期接受任何本机进程的连接，
  * 对方可以直接发命令接管本浏览器，不需要等端口空出来。
  */
@@ -534,7 +530,7 @@ function visibleCookies() {
   });
 }
 
-/** 默认只渲染 name + 标记 + 条数，值用 •••。 */
+/** 默认只渲染 name + 标记 + 条数，值用 •••（SEC-11 / PG-10）。 */
 function renderCookies() {
   const list = $('cookieList');
   const empty = $('cookieEmpty');
@@ -579,7 +575,7 @@ function renderCookies() {
 
     const value = document.createElement('span');
     value.className = 'cookie-value';
-    // 3：掩码只由 cookieRevealed 决定，默认永远是 •••。
+    // TST-18/3：掩码只由 cookieRevealed 决定，默认永远是 •••。
     const shown = cookieRevealed ? String(c.value == null ? '' : c.value) : '•••';
     value.textContent = shown;
     // 列宽固定 + 单行省略：完整值放 title，避免长 cookie 把卡片撑破。
@@ -646,7 +642,7 @@ async function fetchCookies() {
   const button = $('refresh');
   await ATB.withBusy(button, async () => {
     try {
-      // 页面模式（popup.html?page=1）本身就是 active 的扩展标签页，
+      // P2-17：页面模式（popup.html?page=1）本身就是 active 的扩展标签页，
       // query({active:true}) 只会拿到自己 → Cookies 分区把扩展 ID 当站点、永远查不到。
       // 复用 options 的选取口径：按 lastAccessed 选最近的 http(s)/file 标签页。
       const tab = pageMode
@@ -718,7 +714,7 @@ async function copyCookies() {
   armClipboardClear();
 }
 
-/** 复制后启动定时清除。重复复制时重置计时。 */
+/** 复制后启动定时清除（SEC-10）。重复复制时重置计时。 */
 function armClipboardClear() {
   if (clipboardTimer) {
     clearTimeout(clipboardTimer);

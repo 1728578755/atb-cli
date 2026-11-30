@@ -2,7 +2,7 @@
 //
 // 这里用一个「形状齐全」的假 chrome 在 vm 里真正执行 background.js：
 // 只有真执行才能发现「某个 API 在本机不存在时整个后台脚本直接抛错」这类问题
-// （回归守卫：Chrome 版本差异 / 精简构建下 webNavigation、debugger 可能缺失）。
+// （N-08 回归守卫：Chrome 版本差异 / 精简构建下 webNavigation、debugger 可能缺失）。
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -235,7 +235,7 @@ test('content script leaves page CSP metadata untouched', async () => {
   assert.doesNotMatch(source, /Content-Security-Policy/i);
 });
 
-// 回归守卫：background.js 是经典脚本，顶层任何一次属性读取抛错都会让整个
+// N-08 回归守卫：background.js 是经典脚本，顶层任何一次属性读取抛错都会让整个
 // service worker 起不来（扩展「连不上」但没有任何报错）。所以可选的 chrome
 // 命名空间必须用可选链访问。
 test('background.js loads when optional chrome APIs (webNavigation/debugger) are missing', async () => {
@@ -260,10 +260,10 @@ test('background.js registers the navigation and debugger listeners when the API
   assert.equal(lists.debuggerDetach.length, 1, '应当注册一个 debugger.onDetach 监听器');
 });
 
-// 只查「监听器注册了几个」不够——注册了但一触发就抛错/产生未处理
+// TST-15：只查「监听器注册了几个」不够——注册了但一触发就抛错/产生未处理
 // Promise rejection，扩展在真实页面里同样会失效，而测试全绿。这里给每个已注册
 // 的监听器喂一次典型事件，并捕获整轮里的 unhandledRejection。
-test('each registered extension listener survives a typical event without throwing', async () => {
+test('each registered extension listener survives a typical event without throwing (TST-15)', async () => {
   const source = await readFile(backgroundPath, 'utf8');
   const { context, lists, dynamicRuleCalls } = createBackgroundContext();
 

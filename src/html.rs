@@ -58,7 +58,7 @@ pub fn js_find_main_list() -> &'static str {
 /// 输入 HTML 的字节上限。
 ///
 /// 超过这个量级就不再交给 html5ever：8MB+ 的文档既可能是几百万层嵌套，也可能是
-/// 生成式页面吐出来的巨型内联脚本，解析出来的 DOM 本身就能把内存和栈吃满。
+/// 生成式页面吐出来的巨型内联脚本，解析出来的 DOM 本身就能把内存和栈吃满（R1-01）。
 /// 降级成纯文本仍然可用，且成本只是 O(n) 的字节扫描，不会有栈深度问题。
 const MAX_HTML_INPUT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -66,7 +66,7 @@ const MAX_HTML_INPUT_BYTES: usize = 8 * 1024 * 1024;
 ///
 /// 输入字节上限挡不住「节点爆炸」：2 MB 的 `<div></div>` 重复串就能生成 30 万个
 /// 元素节点，而每个节点都要分配 `Node` + `Vec<Handle>` + 属性表，实际内存是输入的
-/// 十几倍；再叠加后续 `clean_node` 和序列化，很容易把 daemon 的常驻内存顶穿。
+/// 十几倍；再叠加后续 `clean_node` 和序列化，很容易把 daemon 的常驻内存顶穿（P2-21）。
 /// 20 万节点已经远超正常页面正文的量级（真实页面通常在几千到几万），
 /// 超限时降级成纯文本比「优化到一半 OOM」更可用。
 const MAX_HTML_NODES: usize = 200_000;
@@ -82,7 +82,7 @@ pub fn optimize_html_for_tokens(html: &str) -> String {
         // 超限**不继续优化**：直接给纯文本降级结果，并显式标注原因。
         //
         // 丢弃前必须先迭代拆链：`RcDom` 的节点是 `Rc<Node>`，直接让它离开作用域会沿
-        // children 递归析构，深链/宽树都可能把栈打爆。
+        // children 递归析构，深链/宽树都可能把栈打爆（R1-01 的同一类问题）。
         discard_subtree(&dom.document);
         return format!("[html nodes > 200k] {}", strip_tags(html));
     }
@@ -117,7 +117,7 @@ fn count_nodes(root: &Handle) -> usize {
 ///
 /// 不解析 DOM、不递归，栈深度恒定为 1。
 ///
-// 旧实现只做「< 到 > 之间一律丢弃」，于是 `<script>` / `<style>` /
+/// CHL-11：旧实现只做「< 到 > 之间一律丢弃」，于是 `<script>` / `<style>` /
 /// `<textarea>` 的**内容**被原样当成正文，注释内容也会混进来；同时不解码实体。
 /// 现在用同一条 O(n) 扫描跳过这些元素的整段内容与注释，并解码常见实体。
 /// 仍然不建 DOM：降级路径的定位是「超限时还能读」，不是「精确还原」。
@@ -237,7 +237,7 @@ fn decode_entities(text: &str) -> String {
 /// - 命中阈值时只丢弃该节点的子树，不改变其余输出，正常页面的产物与之前逐字节一致。
 const MAX_DOM_DEPTH: usize = 512;
 
-// 是否保留 `<script>` / `<style>` 的内容。
+/// 是否保留 `<script>` / `<style>` 的内容（CHL-12）。
 ///
 /// 默认 `false`：这两个元素的子树对「页面内容理解」没有价值，却经常占掉
 /// 优化后 HTML 的大半 token。需要调试页面脚本时用 `ATB_HTML_KEEP_SCRIPTS=on` 打开。
@@ -275,7 +275,7 @@ fn clean_node_at(handle: &Handle, depth: usize, keep: bool) {
         // 极端嵌套（恶意/生成式 DOM）：停止下钻，保留该层节点本身但丢弃子树，避免进程 panic。
         //
         // 不能直接 `children.borrow_mut().clear()`：清空会把整棵子树交给 `Rc` 递归析构，
-        // 10k+ 层的深链照样把栈打爆。改成分批摘链 + 迭代 drop，每层 Drop 时
+        // 10k+ 层的深链照样把栈打爆（R1-01）。改成分批摘链 + 迭代 drop，每层 Drop 时
         // 它的 children 已经是空的，析构深度恒为 O(1)。
         discard_subtree(handle);
         return;
@@ -294,7 +294,7 @@ fn clean_node_at(handle: &Handle, depth: usize, keep: bool) {
             });
             for attr in attrs.iter_mut() {
                 // 阈值与截断必须同一口径（都按字符）：`len()` 是字节数，中文属性值
-                // 会被提前截断成半截观感。
+                // 会被提前截断成半截观感（R1-02）。
                 if attr.value.chars().count() > 100 {
                     let short: String = attr.value.chars().take(50).collect();
                     attr.value.clear();
@@ -354,8 +354,8 @@ fn clean_node_at(handle: &Handle, depth: usize, keep: bool) {
         for attr in attrs.iter_mut() {
             let key = attr.name.local.as_ref();
             let value = attr.value.to_string();
-            // 全部按字符计数： 下 `len` 是字节数，和 `chars.take` 混用会让
-            // 中文 URL / 属性值在没超阈值时就被替换成占位符。
+            // 全部按字符计数：UTF-8 下 `len()` 是字节数，和 `chars().take()` 混用会让
+            // 中文 URL / 属性值在没超阈值时就被替换成占位符（R1-02）。
             let value_chars = value.chars().count();
             if key == "src" {
                 if value.starts_with("data:") {
@@ -381,7 +381,7 @@ fn clean_node_at(handle: &Handle, depth: usize, keep: bool) {
             }
         }
     }
-    // 先迭代摘链再丢弃，避免深子树在 Drop 时递归爆栈。
+    // CHL-12：先迭代摘链再丢弃，避免深子树在 Drop 时递归爆栈（与 R1-01 同一口径）。
     let children = handle.children.borrow().clone();
     let mut drop_any = false;
     for child in children {
@@ -403,7 +403,7 @@ fn clean_node_at(handle: &Handle, depth: usize, keep: bool) {
 /// 迭代拆链：把 `handle` 的整棵子树拆散后丢弃。
 ///
 /// 关键点是**先把自己的 children 摘空，再让节点被 drop**：这样 `Rc<Node>` 归零时
-/// `Node::drop` 只会析构一个空的 `Vec<Handle>`，不会再沿深链递归。
+/// `Node::drop` 只会析构一个空的 `Vec<Handle>`，不会再沿深链递归（R1-01）。
 fn discard_subtree(handle: &Handle) {
     let mut pending: Vec<Handle> = handle.children.borrow_mut().drain(..).collect();
     while let Some(node) = pending.pop() {
@@ -414,7 +414,7 @@ fn discard_subtree(handle: &Handle) {
 }
 
 pub fn smart_truncate(html: String, budget: usize) -> String {
-    // budget 是「字符」预算（下游按 token/可见字数设计），而 String::len 是 字节数。
+    // budget 是「字符」预算（下游按 token/可见字数设计），而 String::len() 是 UTF-8 字节数。
     // 用字节数比较会让中文页面提前约 3 倍截断，这里统一按 chars().count() 计算。
     // 调用方可能仍然用字节长度做前置判断，所以「其实没超预算」时必须原样返回。
     if html.chars().count() <= budget {
@@ -424,7 +424,7 @@ pub fn smart_truncate(html: String, budget: usize) -> String {
     let marker_len = MARKER.chars().count();
     // 预算装不下标记时直接返回按字符截断的前缀（不加标记）：
     // 旧实现固定留 32 个字符给标记，budget < 32 时算出的 keep 是 0，
-    // 结果变成 13 字符的 " [TRUNCATED]" —— 比预算还长，内容全丢。
+    // 结果变成 13 字符的 " [TRUNCATED]" —— 比预算还长，内容全丢（P3）。
     if budget <= marker_len {
         return html.chars().take(budget).collect();
     }
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn oversized_input_degrades_without_parsing() {
-        // 超过 8MB 的输入必须走降级路径：不解析、不 panic，且返回体量很小。
+        // 超过 8MB 的输入必须走降级路径：不解析、不 panic，且返回体量很小（R1-01）。
         let html = "<div>".repeat(MAX_HTML_INPUT_BYTES / 5 + 1);
         assert!(html.len() > MAX_HTML_INPUT_BYTES);
         let out = optimize_html_for_tokens(&html);
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn node_explosion_degrades_to_text() {
         // 2.4 MB 的重复空 div 能生成 30 万个节点：输入没超 8 MB，但树本身会吃掉
-        // 十几倍内存。必须走纯文本降级并标注原因。
+        // 十几倍内存。必须走纯文本降级并标注原因（P2-21）。
         let html = "<div></div>".repeat(300_000);
         assert!(html.len() < MAX_HTML_INPUT_BYTES);
         let out = optimize_html_for_tokens(&html);
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn degraded_text_skips_script_style_and_comments() {
-        // 降级路径不能把脚本 / 样式 / 注释内容当成正文。
+        // CHL-11：降级路径不能把脚本 / 样式 / 注释内容当成正文。
         let html = "<p>hello</p><!-- secret --><script>alert('x')</script><style>.a{color:red}</style><p>world</p>";
         let out = strip_tags(html);
         assert!(out.contains("hello"), "{out}");
@@ -534,14 +534,14 @@ mod tests {
 
     #[test]
     fn degraded_text_decodes_common_entities() {
-        // 至少解码 &amp; &lt; &gt; &quot; &#39; &nbsp;。
+        // CHL-11：至少解码 &amp; &lt; &gt; &quot; &#39; &nbsp;。
         let out = strip_tags("<p>a&amp;b&nbsp;&lt;c&gt;&quot;d&#39;e</p>");
         assert_eq!(out, "a&b <c>\"d'e");
     }
 
     #[test]
     fn optimize_drops_script_and_style_subtrees() {
-        // 正常解析路径也要丢弃 script/style/注释，而不是只清属性。
+        // CHL-12：正常解析路径也要丢弃 script/style/注释，而不是只清属性。
         let html =
             "<div>keep<script>var x = 1;</script><style>.a{}</style><!--c--><p>body</p></div>";
         let out = optimize_html_for_tokens(html);

@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 pub(crate) fn parse_headers(pairs: &[String]) -> Result<Value> {
     let mut map = serde_json::Map::new();
     // HTTP 头名大小写不敏感：`-H "A: 1" -H "a: 2"` 以前会留下两个键（daemon 侧
-    // 谁生效取决于实现），实际发出去的头等于「看运气」。重复一律报错。
+    // 谁生效取决于实现），实际发出去的头等于「看运气」。重复一律报错（L1-20）。
     let mut seen: Vec<String> = Vec::new();
     for pair in pairs {
         let Some((key, value)) = pair.split_once(':') else {
@@ -41,7 +41,7 @@ pub(crate) fn parse_body(text: &str) -> Result<Value> {
         return match serde_json::from_str::<Value>(text) {
             Ok(value) => Ok(value),
             // 用法错（退出码 2），不是执行失败：以前走 anyhow → 退出码 1 +
-            // 纯文本，调用方会当成「可重试」。四个 --body 调用点统一继承。
+            // 纯文本，调用方会当成「可重试」（X-04）。四个 --body 调用点统一继承。
             Err(err) => Err(usage_failure(
                 "invalid_json",
                 format!(
@@ -61,7 +61,7 @@ pub(crate) fn run_net_command(cmd: NetCommand) -> Result<()> {
     let (payload, timeout) = match cmd.action {
         NetAction::Fetch(args) => {
             // 枚举值本地校验：非法值以前会原样下发，daemon 静默回落默认策略，
-            // 调用方以为「omit 掉了 cookie」，实际按 include 发了。
+            // 调用方以为「omit 掉了 cookie」，实际按 include 发了（X-15）。
             let credentials = args.credentials.to_ascii_lowercase();
             if !matches!(credentials.as_str(), "include" | "omit" | "same-origin") {
                 return Err(usage_failure(
@@ -95,7 +95,7 @@ pub(crate) fn run_net_command(cmd: NetCommand) -> Result<()> {
         NetAction::Hook(args) => {
             // 只把**显式给出**的开关放进 payload：服务端对 None 的处理是「沿用已存值」。
             // 旧实现每次都给 capture_bodies/max_log 默认值，第二次 `net hook --persist`
-            // 会把之前持久化的设置静默压回 false/200（端到端）。
+            // 会把之前持久化的设置静默压回 false/200（B-17 端到端）。
             let mut payload = json!({
                 "action": "hook",
                 "persist": args.persist,
@@ -211,7 +211,7 @@ pub(crate) fn run_net_command(cmd: NetCommand) -> Result<()> {
             json!({
                 "action": "unroute",
                 "match": args.pattern,
-                // 不传 engine 的话服务端只会删页面内规则，cdpRules 永远清不掉。
+                // 不传 engine 的话服务端只会删页面内规则，cdpRules 永远清不掉（N-06）。
                 "engine": args.engine,
                 "frame_id": args.frame,
                 "switch_tab_id": args.tab,
@@ -232,7 +232,7 @@ pub(crate) fn run_net_command(cmd: NetCommand) -> Result<()> {
         ),
     };
     // 所有参数解析/校验都在起 daemon 之前完成：坏参数应当 exit 2，
-    // 而不是先把 daemon 拉起来再报错。
+    // 而不是先把 daemon 拉起来再报错（X-04 / L1-20）。
     ensure_server()?;
     print_json(request(
         "POST",
@@ -348,7 +348,7 @@ pub(crate) fn run_console_command(args: ConsoleCommand) -> Result<()> {
     Ok(())
 }
 
-// 占位函数已由 R5 实现：`console history`。
+/// 占位函数已由 R5 实现：`console history`（B8）。
 ///
 /// 一次取回「页面加载期已经产生」的 console / error：
 /// 1. `/console/list` 探测是否已有采集会话；
@@ -494,7 +494,7 @@ pub(crate) fn run_console_history(args: ConsoleHistoryArgs) -> Result<()> {
     Ok(())
 }
 
-// 占位函数已由 R5 实现：`console tail`。
+/// 占位函数已由 R5 实现：`console tail`（B8）。
 ///
 /// 轮询 `/console/list`，把「上一轮没见过」的条目按到达顺序逐行输出：
 /// - 默认 JSONL，一行一个 entry；
@@ -728,7 +728,7 @@ fn console_stop_quiet(selector: &Value, timeout: f64) -> Option<String> {
 mod console_tests {
     use super::*;
 
-    // `--types` 大小写不敏感、支持逗号分隔；`warn` 命中 `warning`。
+    /// B8：`--types` 大小写不敏感、支持逗号分隔；`warn` 命中 `warning`。
     #[test]
     fn console_types_filter_is_case_insensitive_and_contains() {
         let types = parse_console_types(Some(" Error , WARN ,rejection"));

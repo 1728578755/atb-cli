@@ -3,7 +3,7 @@ use super::*;
 /// 分页窗口右端（`offset + limit`）。
 ///
 /// `offset` 来自用户 JSON 且没有上限：debug 构建下 `usize::MAX + 1` 会 panic，
-/// release 会回绕，导致 `has_more` / `next_offset` 全错。
+/// release 会回绕，导致 `has_more` / `next_offset` 全错（B-14）。
 /// 这里用 `checked_add`，并保留一个宽松上限把明显越界的请求直接拒掉。
 pub(crate) const MAX_SNAPSHOT_OFFSET: usize = 1_000_000;
 
@@ -12,7 +12,7 @@ pub(crate) const MAX_SNAPSHOT_OFFSET: usize = 1_000_000;
 /// 这个常量不是「offset 上限」：Rust 侧会多要一条（`offset + limit + 1`）来确认
 /// 「是否真的还有下一批」。页面脚本支持 `offset` 时，offset 可以超过这个值；
 /// 只有旧版脚本（不支持 offset、总是从文档开头取）才受它限制 —— 那种情况下
-/// `offset >= 1000` 无法取到数据，Rust 侧会显式报错而不是返回空页。
+/// `offset >= 1000` 无法取到数据，Rust 侧会显式报错而不是返回空页（P3）。
 pub(crate) const PAGE_SNAPSHOT_MAX_ITEMS: usize = 1000;
 
 pub(crate) fn page_window(offset: usize, limit: usize) -> Result<usize> {
@@ -34,7 +34,7 @@ fn batch_step_payload(step: &Value) -> Option<&Value> {
     step.get("data").or_else(|| step.get("result"))
 }
 
-/// 一次往返取回 AX 树 + 实时 `location.href`。
+/// 一次往返取回 AX 树 + 实时 `location.href`（TAB-03）。
 ///
 /// 为什么必须同一次往返：分别调用时页面可以在两次之间导航，拿到的树与 URL 属于
 /// 不同文档，`@e` 的 URL 基准就错了。batch 把两条 CDP 命令放进同一次
@@ -105,10 +105,10 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
     )
     .await?;
     let timeout = secs(req.timeout.max(0.1));
-    // TA：不再 `select_tab → active_tabs（全表收集）→ find`。目标已经在上面
+    // TAB-13：不再 `select_tab → active_tabs（全表收集）→ find`。目标已经在上面
     // 选定，这里直接按 key 取，少一次全量快照、也少一个「选中后列表又变了」的窗口。
     let tab = active_tab_by_key(state, &tab_id).await?;
-    // TA：AX 树与 `location.href` 在**同一次**往返里取回。旧实现用
+    // TAB-03：AX 树与 `location.href` 在**同一次**往返里取回。旧实现用
     // `active_tabs` 里的 `session.info.url`（driver 侧快照，可能是上一次 tabs 推送的
     // 旧值）作为 `SnapshotCache.url`，于是同一份 AX 树配了一个滞后 URL：
     // 页面导航后 `@e` 校验会认为 URL 没变（或变了），误判成 ref_expired / 不该重定位。
@@ -141,7 +141,7 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
     let mut builder = SnapshotBuilder::new(req.offset, limit, req.details);
     let tree = builder.build(nodes);
     let mut all_refs = builder.refs;
-    // 详情收集只在显式请求 `--details` 时执行。旧实现不看 `req.details`、
+    // C-02：详情收集只在显式请求 `--details` 时执行。旧实现不看 `req.details`、
     // 对窗口内全部元素无条件发起最多 25 批 `DOM.resolveNode + Runtime.callFunctionOn`
     // CDP 往返，结果只写进快照缓存的 `entry.dom` —— 而该字段唯一的消费点是
     // `attach_details_to_tree`（同样只在 `--details` 时调用），不带 `--details`
@@ -173,7 +173,7 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
         tree
     };
     // 本页窗口内的引用总数（fold 之前）。`max_nodes` 会把树裁短，必须和
-    // 实际返回量分开记，否则「树被裁剪」在输出里完全看不出来。
+    // 实际返回量分开记，否则「树被裁剪」在输出里完全看不出来（P3）。
     let window_refs = all_refs
         .values()
         .filter(|entry| entry.index >= req.offset && entry.index < end)
@@ -183,7 +183,7 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
     // returned 与 JS 路径同口径：树里实际带 ref 的节点数（fold_tree 之后）。
     let returned = count_tree_refs(&tree);
     let tree_truncated = returned < window_refs;
-    // TA：优先用同一次往返里读到的实时 `location.href`；只有它拿不到
+    // TAB-03：优先用同一次往返里读到的实时 `location.href`；只有它拿不到
     // （旧扩展 / Runtime.evaluate 被页面策略拒绝）才回落到 driver 会话里的 URL，
     // 并用 `url_source` 如实标注取的是哪一种，下游 `@e` 校验可按来源决定是否重定位。
     let live_url_present = live_url.is_some();
@@ -193,7 +193,7 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
     };
     {
         let mut driver = state.driver.write().await;
-        // TA × 联动：把同一次往返读到的**实时** URL 回写会话。
+        // TAB-03 × ACT-16 联动：把同一次往返读到的**实时** URL 回写会话。
         //
         // `write_back_relocated_selector`（cdp.rs）在用 `session.info.url` 与快照缓存的
         // `expected_url` 做实时比对：只把 live URL 写进 `SnapshotCache` 而不回写
@@ -221,7 +221,7 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
         );
     }
     // has_more 要同时反映两件事：还有下一页（end < total）、以及这一页的树被
-    // `max_nodes` 裁短（tree_truncated）。只看前者时「树被静默裁剪」不会出现在输出里。
+    // `max_nodes` 裁短（tree_truncated）。只看前者时「树被静默裁剪」不会出现在输出里（P3）。
     let has_more = end < total || tree_truncated;
     let mut pagination = json!({
         "total_operable": total,
@@ -244,12 +244,12 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
     Ok(json!({
         "status": "success",
         "mode": "cdp",
-        // `@e` 的编号口径随快照引擎不同。CDP 只给可操作角色发引用
+        // C-04：`@e` 的编号口径随快照引擎不同。CDP 只给可操作角色发引用
         // （`ref_scheme=operable-only`），JS 回退给所有有名字的节点发引用
         // （`ref_scheme=all-named`）。两个引擎的 `@e5` 不保证指向同一元素，
         // 跨引擎复用引用前必须重新 snapshot。显式回传口径，调用方才有可能判断。
         "ref_scheme": "operable-only",
-        // TA：`url` 与 `SnapshotCache.url` 同源（优先实时 location.href），
+        // TAB-03：`url` 与 `SnapshotCache.url` 同源（优先实时 location.href），
         // `url_source` 标明来源（live = 本次页面实时读取；driver = 回落到会话快照）。
         "url": snapshot_url,
         "url_source": url_source,
@@ -316,7 +316,7 @@ pub(crate) fn humanize_error(input: &str) -> String {
 /// **再执行一次**，提交类按钮就被点了两次。
 ///
 /// 同理**不能**只凭 `EvalError`（`evalerror`）判定：页面自己的脚本抛 `EvalError`
-/// （如 `EvalError: 余额不足`）也会命中，点击类动作因此不可重入、按钮被点两次。
+/// （如 `EvalError: 余额不足`）也会命中，点击类动作因此不可重入、按钮被点两次（P2-04）。
 /// 只保留「EvalError + CSP 语境」的组合短语。
 pub(crate) fn is_csp_error(message: &str) -> bool {
     let lower = message.to_lowercase();
@@ -356,12 +356,12 @@ pub(crate) async fn page_op_via_extension(
     let Some(payload) = data.get("value").cloned() else {
         // 扩展没带 `value` 说明这一路根本没执行到页面脚本（SW 刚被回收、debugger 掉线、
         // frameId 失效……）。以前这里解成 `Ok(Null)`，而 `Null` 上 `get("ok")` 是 `None`，
-        // 于是所有宽容判据都放行（机制 A）。
+        // 于是所有宽容判据都放行（P0-05 机制 A）。
         return Err(anyhow!("pageOp({op}): 扩展没有返回 value，页面脚本未执行"));
     };
     // wait 的「未命中」是正常结果（ok:false + matched:false），不能当成命令失败。
     // 判据必须是「带 matched 字段」而不是「op == wait」：challenge 的
-    // `action=wait`也走这条
+    // `action=wait`（PG-16 现在回 ok:false + cleared:false + matched:false）也走这条
     // 通道，只有无 matched 的 ok:false 才代表页面脚本/通道真的坏了。别收窄成按 op 判断，
     // 否则 challenge 超时会被误报成通道错误，daemon 侧就攒不出 first_blocking_at。
     let has_match_field = payload.get("matched").is_some();
@@ -460,7 +460,7 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
     let timeout = secs(req.timeout.max(0.1));
     let end = page_window(offset, limit)?;
     // 多要一条：页面脚本的 `truncated` 是 `items.length >= maxItems`，恰好取满时也是
-    // true，只看它会让 `has_more` 永远为真、每页都空。多取一条才能区分
+    // true，只看它会让 `has_more` 永远为真、每页都空（P3）。多取一条才能区分
     // 「刚好取完」与「确实还有下一批」。
     let probe = end.saturating_add(1).min(PAGE_SNAPSHOT_MAX_ITEMS);
     let opts = json!({
@@ -470,7 +470,7 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
         "offset": offset,
         "limit": probe,
         "interactiveOnly": req.interactive_only,
-        // 接通页面侧 skipGeneric 开关。None 序列化成 null，页面脚本
+        // X-15：接通页面侧 skipGeneric 开关。None 序列化成 null，页面脚本
         // `opts.skipGeneric !== false` 判定为 true（保持默认跳过 generic），
         // 请求体显式带 skipGeneric:false 时保留 generic 角色节点。
         "skipGeneric": req.skip_generic
@@ -521,7 +521,7 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
     // 这一批条目在**全页序号**里的起点。新版页面脚本认 offset，回包的首个 ref 就是
     // `@e{offset+1}`（或显式回传 offset）；旧版脚本永远从文档开头取，起点是 0。
     // 以前不看起点、一律按 `index >= offset` 过滤，于是 offset≥1000 时页面只给
-    // 前 1000 条、过滤后一条不剩。
+    // 前 1000 条、过滤后一条不剩（P3）。
     let base_offset = snapshot_items_base_offset(&payload, &items, offset);
     if base_offset == 0 && offset >= PAGE_SNAPSHOT_MAX_ITEMS {
         // 旧版页面脚本只回前 1000 条，再大的 offset 无论怎么切片都取不到数据。
@@ -658,7 +658,7 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
     }
     // 页面脚本只回传「抓到多少条」（受 limit 截断），并没有全页真实总数；
     // 但「本批覆盖到哪里」是确定的：批次起点 + 本批条数，多要的那一条若存在，
-    // 覆盖范围就会越过 `end`，据此判断「是否真的还有下一批」。
+    // 覆盖范围就会越过 `end`，据此判断「是否真的还有下一批」（P3）。
     let truncated = payload
         .get("truncated")
         .and_then(Value::as_bool)
@@ -678,7 +678,7 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
     let has_more = more_batches || tree_truncated;
     // 旧版页面脚本只能回到前 1000 条：`end >= 1000` 时下一页必然取不到数据，
     // 不给 next_offset（否则调用方会一路翻到报错）。新版脚本认 offset，不受此限。
-    // 边界保护：第一页（offset==0）时 ref 编号无法区分「支持 offset 的新脚本」
+    // C-06 边界保护：第一页（offset==0）时 ref 编号无法区分「支持 offset 的新脚本」
     // 与「永远从文档开头取的旧脚本」——两者首个 ref 都是 @e1。旧实现无条件豁免
     // offset==0（`offset_supported` 恒真），于是旧脚本页面上 total 恰好被 1000 封顶时
     // 也给出 `next_offset`，调用方跟进后必然在 `snapshot_items_base_offset` 处报
@@ -728,7 +728,7 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
     let mut out = json!({
         "status": "success",
         "mode": "js",
-        // 把页面脚本声明的引用口径透出来。JS 回退给所有有名字的节点发 `@e`，
+        // C-04：把页面脚本声明的引用口径透出来。JS 回退给所有有名字的节点发 `@e`，
         // 与 CDP 的 `operable-only` 不是同一套编号；调用方跨引擎复用引用前必须重拍。
         "ref_scheme": payload
             .get("ref_scheme")
@@ -741,7 +741,7 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
         "tree": tree,
         "pagination": pagination
     });
-    // 页面脚本现在会声明 shadow DOM / iframe 的覆盖范围。这些字段必须
+    // PG-02：页面脚本现在会声明 shadow DOM / iframe 的覆盖范围。这些字段必须
     // 原样透传，否则 daemon 侧看起来仍是「已扫描全部」，调用方无法知道
     // shadow 内元素到底可不可达。只在脚本确实给出时补，保持旧回包形状不变。
     if let Some(object) = out.as_object_mut() {
@@ -758,7 +758,7 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
             }
         }
     }
-    // 只回字段不够——调用方要能直接看出「哪些内容没覆盖到、下一步怎么办」。
+    // PG-02：只回字段不够——调用方要能直接看出「哪些内容没覆盖到、下一步怎么办」。
     // 这些提示与 pagination.hint 分开（分页提示讲的是条目窗口，这里是覆盖范围）。
     let frame_count = out.get("frame_count").and_then(Value::as_u64).unwrap_or(0);
     let shadow_skipped = out
@@ -1002,7 +1002,7 @@ pub(crate) const DETAIL_BATCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收集元素详情。返回 `(详情表, details_truncated)`。
 ///
 /// 以前把调用方的 `timeout` 原样传给每个 batch：`--details --limit 1000` 要串行往返
-/// 25 次，每次单独算超时，整体耗时可以是 `timeout` 的好几倍。
+/// 25 次，每次单独算超时，整体耗时可以是 `timeout` 的好几倍（P3）。
 /// 现在按整体 deadline 分配：每次 batch 只拿 `min(单次上限, 剩余预算)`，预算耗尽就停下，
 /// 并用 `details_truncated` 明确告诉调用方「详情不全」。
 pub(crate) async fn collect_dom_details(
@@ -1071,7 +1071,7 @@ pub(crate) async fn batch_dom_details(
         }));
     }
     let value = batch_cdp_call(state, tab_id, commands, timeout).await?;
-    // 本函数按 `results[index * 2 + 1]` 取结果，条数/顺序一错就会把
+    // P1-15：本函数按 `results[index * 2 + 1]` 取结果，条数/顺序一错就会把
     // resolveNode 的回包当成 callFunctionOn 的回包（详情字段全空，却报成功）。
     // 与 batch_cdp_call 共用同一份校验，不各写一套判据。
     validate_batch_response(&value, refs.len() * 2)?;
@@ -1083,7 +1083,7 @@ pub(crate) async fn batch_dom_details(
     for index in 0..refs.len() {
         let step = results.get(index * 2 + 1);
         // 与 call_function_resolved 同判据：页面脚本抛异常时没有 result，
-        // 真异常在 exceptionDetails 里。不读它就只能报 "missing value"（同族）。
+        // 真异常在 exceptionDetails 里。不读它就只能报 "missing value"（P3 同族）。
         if let Some(message) = step.and_then(cdp_exception_text) {
             details.push(empty_dom_info(Some(message)));
             continue;
@@ -1267,7 +1267,7 @@ pub(crate) const ELEMENT_DOM_SCRIPT: &str = r#"function() {
 mod regression_tests {
     use super::*;
 
-    /// 裸 `EvalError` 不能当成 CSP，否则点击类动作会被「换通道」再执行一次。
+    /// P2-04：裸 `EvalError` 不能当成 CSP，否则点击类动作会被「换通道」再执行一次。
     #[test]
     fn csp_detection_requires_a_csp_specific_phrase() {
         assert!(is_csp_error(
@@ -1281,7 +1281,7 @@ mod regression_tests {
         assert!(!is_csp_error("/csp-report 404"));
     }
 
-    /// 旧版页面脚本从文档开头取，起点是 0；新版认 offset 时起点必须跟着走。
+    /// P3：旧版页面脚本从文档开头取，起点是 0；新版认 offset 时起点必须跟着走。
     #[test]
     fn snapshot_batch_base_offset_follows_page_support() {
         let legacy = vec![json!({ "ref": "@e1" }), json!({ "ref": "@e2" })];

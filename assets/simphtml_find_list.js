@@ -1,4 +1,4 @@
-// ---- 入口挂载----
+// ---- 入口挂载（v10 收口 D16 / v12 P2-16）----
 // 本文件以前是 4 个顶层函数声明（findMainList / findTopGroups / findMatchingElements /
 // scoreContainer）：classic script 里那是**可枚举 + 可删除**的全局，站点一行
 // `Object.keys(window)` 就能看见，正是 page_net.js 头部批判过的指纹形态；而 stealth
@@ -10,7 +10,7 @@
 ;(function () {
 function findMainList(startElement = null, opts) {
         const root = startElement || document.body;
-        // 调试日志默认静默。以前每次评分 >100 都往**被访页面**的控制台
+        // E1-13：调试日志默认静默。以前每次评分 >100 都往**被访页面**的控制台
         // 打一个 container + 分数对象，第三方页面能看见、也会拖慢控制台。
         const debug = !!(opts && opts.debug);
         const MIN_CHILDREN = 8;
@@ -66,7 +66,7 @@ function findMainList(startElement = null, opts) {
         // 不要给页面元素写 id。历史写法是 `container.id = '_ljq' + n`：那是直接在
         // **第三方页面的 DOM 上留痕** —— 会破坏依赖 id 唯一性的页面逻辑 / 埋点 /
         // `[id^=...]` 形式的 CSS，还会被 MutationObserver 型框架当成一次变更；
-        // 多调几次就永久留下 _ljq1..n。改成生成一条不落地 DOM 的路径。
+        // 多调几次就永久留下 _ljq1..n。改成生成一条不落地 DOM 的路径（v5 审阅 JS-13）。
         function containerPath(el) {
             if (!el || el.nodeType !== 1) return '';
             if (el.id) {
@@ -115,7 +115,7 @@ function findMainList(startElement = null, opts) {
 
         return kept.map(c => describeResult(c.container, c.items, c.selector, c.score));
     }
-
+    
     function findTopGroups(container, limit) {
         const children = Array.from(container.children).filter(c => !c.closest('svg'));
         const totalChildren = children.length;
@@ -234,7 +234,7 @@ function findMainList(startElement = null, opts) {
 
         // 收集列表项面积数据
         const itemAreas = [];
-        // 每个 item 每轮只读一次布局，坐标分组时复用同一份 rect。
+        // E1-13：每个 item 每轮只读一次布局，坐标分组时复用同一份 rect。
         // 以前在 items.map 里又调两次 getBoundingClientRect，等于 3 倍布局读。
         const rects = [];
         let totalItemArea = 0;
@@ -277,7 +277,7 @@ function findMainList(startElement = null, opts) {
         // 3.4 容器尺寸评分 - 最多15分，连续曲线
         const viewportArea = window.innerWidth * window.innerHeight;
         const containerViewportRatio = containerArea / viewportArea;
-        const sizeScore = 2 * (1 - 1/(1 + Math.exp(-10 * (containerViewportRatio - 0.25))));
+        const sizeScore = 2 * (1 - 1/(1 + Math.exp(-10 * (containerViewportRatio - 0.25))));  
 
         let layoutScore = 0;
         if (items.length >= 3) {
@@ -296,7 +296,7 @@ function findMainList(startElement = null, opts) {
         // 总分 - 仍然保持100分左右的总分
         const totalScore = countScore + areaScore + uniformityScore + layoutScore + sizeScore;
 
-        // 调试信息只在 opts.debug 时输出，默认不污染页面控制台。
+        // E1-13：调试信息只在 opts.debug 时输出，默认不污染页面控制台。
         if (debug && totalScore > 100)
             console.log(container, {
                 total: totalScore.toFixed(2),
@@ -311,7 +311,7 @@ function findMainList(startElement = null, opts) {
         return totalScore;
     }
 
-// 临时全局入口：与 simphtml_opt.js 的 publishTempGlobal 同一套语义。
+/// 临时全局入口（D16）：与 simphtml_opt.js 的 publishTempGlobal 同一套语义。
 ///
 /// 调用方（daemon 的 `scan --list`，见 `html::js_find_main_list`）把本文件与
 /// `return findMainList(...)` 拼在同一段脚本里，所以入口必须能被裸标识符解析到。

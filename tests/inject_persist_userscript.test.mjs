@@ -4,7 +4,7 @@
 //   * parseUserscriptMetadata / sanitizeGmNamespace / buildUserscriptSource
 //   * persistEntryExpiresAt / isPersistEntryExpired
 //   * describeValue
-// 与 closeout_ext.test.mjs 相同的抽取策略：按花括号配平截函数体，跳过字符串/注释/正则。
+// 与 v10close_ext.test.mjs 相同的抽取策略：按花括号配平截函数体，跳过字符串/注释/正则。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

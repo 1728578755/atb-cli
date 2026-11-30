@@ -35,7 +35,7 @@ pub(crate) fn ws_trust_allows(trust: &WsTrust, extension_id: &str) -> bool {
             .any(|item| item.trim().eq_ignore_ascii_case(extension_id))
 }
 
-// WS 握手信任档位。
+/// WS 握手信任档位（SEC-01，`ATB_WS_TRUST_MODE`）。
 ///
 /// `Origin` 头是客户端自断言、可被本机任意进程伪造的，所以它只能当「像不像扩展」
 /// 的第一道筛子，不能当身份证明。真正的档位由用户在配置里显式选择：
@@ -74,7 +74,7 @@ pub(crate) fn parse_ws_trust_mode(raw: &str) -> WsTrustMode {
     }
 }
 
-// 握手被拒绝时的结构化信息。`error_code` 稳定，供 CLI/ext 分支处理。
+/// 握手被拒绝时的结构化信息（SEC-01）。`error_code` 稳定，供 CLI/ext 分支处理。
 #[derive(Debug)]
 pub(crate) struct WsHandshakeReject {
     pub(crate) status: StatusCode,
@@ -313,7 +313,7 @@ pub(crate) fn query_param(query: Option<&str>, key: &str) -> Option<String> {
 /// **不**把裸 `+` 当空格：`+` 只在 `application/x-www-form-urlencoded` 的
 /// **请求体**里有空格含义，query 里的 `+` 是合法字面字符。以前这里把 `+`
 /// 解成空格，token 里带 `+` 且客户端没有 `encodeURIComponent` 时握手恒失败——
-// 表现是「token 明明抄对了却 401」。真正的空格请用 `%20`。
+/// 表现是「token 明明抄对了却 401」（A1-03）。真正的空格请用 `%20`。
 pub(crate) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -375,7 +375,7 @@ pub(crate) async fn ws_handler(
                 .into_response();
         }
     };
-    // 2) 档位 + 白名单 + token 统一走纯函数判定。
+    // 2) 档位 + 白名单 + token 统一走纯函数判定（SEC-01）。
     //
     // 旧实现只把 Origin 头当身份证明：本机任意进程伪造 `chrome-extension://<id>`
     // 就能接入（白名单也要先伪造 id 才绕得过，但 id 不是秘密）。现在由用户显式
@@ -436,9 +436,9 @@ pub(crate) async fn ws_handler(
 /// 连接循环里只读一个 `AtomicBool`，不碰登记表锁（热路径无锁）。
 pub(crate) const WS_REVOKE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-// 入站静默检查的轮询间隔。
+/// 入站静默检查的轮询间隔（P2-22）。
 pub(crate) const WS_INBOUND_CHECK_INTERVAL: Duration = Duration::from_secs(15);
-// 允许的入站静默上限：超过即判定 TCP half-open。
+/// 允许的入站静默上限（P2-22）：超过即判定 TCP half-open。
 ///
 /// 扩展每 30s 发一次 `{"type":"ping"}`，正常链路不可能连续 3 个周期一个字都不来。
 /// 旧实现收到 ping 直接 `continue`：既不回 pong，也不记录最后入站时间，更没有
@@ -449,7 +449,7 @@ pub(crate) const WS_INBOUND_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 /// 自愈优先），服务端这条 90s 硬超时是最后一道闸——两者阈值刻意错开，避免同时抖动。
 pub(crate) const WS_INBOUND_SILENCE_LIMIT: Duration = Duration::from_secs(90);
 
-// 入站静默是否已构成「半开连接」。
+/// 入站静默是否已构成「半开连接」（CORE-09：把判据抽成纯函数，便于直接单测）。
 ///
 /// 只比阈值不做任何 IO：连接循环里的定时分支与单测用**同一个**判据，
 /// 避免"测的和跑的不是一条线"。
@@ -460,7 +460,7 @@ pub(crate) fn inbound_is_half_open(silent: Duration) -> bool {
 /// 单条下行消息的发送上限。
 ///
 /// `socket.send(...).await` 在对端不读时会一直挂着（TCP 缓冲区满），所以它必须
-// 带超时：超时即主动断开，扩展会按自己的重试节奏重连，比僵在这里好。
+/// 带超时：超时即主动断开，扩展会按自己的重试节奏重连，比僵在这里好（A1-08）。
 ///
 /// S1-02：等待发送完成的这段时间**也**必须能被撤销打断——只把这个值当上限是不够的，
 /// 那意味着撤销最多被拖后 `WS_SEND_TIMEOUT` 才生效。实际实现在发送期间每
@@ -502,7 +502,7 @@ pub(crate) fn ws_connections_lock(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-// 单条连接的下行队列上限。
+/// 单条连接的下行队列上限（CORE-11，`ATB_WS_OUTBOUND_MAX`，默认 512）。
 ///
 /// 值域 `8..=65536`：太小会让正常心跳被丢，太大失去「有界」的意义。
 /// 命令通道与 pong 通道各自独立，但共用一个上限：两条队列都只服务于
@@ -511,7 +511,7 @@ pub(crate) fn ws_outbound_max() -> usize {
     crate::settings::ws_outbound_max()
 }
 
-// 等到队列入队成功的最长时间。
+/// 等到队列入队成功的最长时间（CORE-11）。
 ///
 /// 这个值不是「对端不读」的上限（那是 [`WS_SEND_TIMEOUT`]），而是「队列满时
 /// 业务侧愿意等多久」。取与发送同量级：再长会让调用方（HTTP handler）的
@@ -519,7 +519,7 @@ pub(crate) fn ws_outbound_max() -> usize {
 /// 批量下发会被误判成背压。
 pub(crate) const WS_OUTBOUND_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 
-// 把一条下行命令放进连接队列。
+/// 把一条下行命令放进连接队列（CORE-11）。
 ///
 /// 旧实现用 `mpsc::unbounded_channel`：扩展读得慢（大 snapshot / 卡住的标签页）时
 /// 命令在内存里无限堆积，daemon 只看到内存上涨，命令方也永远收不到「对端跟不上」。
@@ -574,7 +574,7 @@ pub(crate) fn new_ws_nonce() -> String {
     format!("{}{}", &first[..16], &second[..16])
 }
 
-// 握手挑战帧。
+/// 握手挑战帧（BG-02，契约 §3.1）。
 ///
 /// daemon 先证明自己：`proof = HMAC-SHA256(key=ws-trust token, msg=nonce|extension_id)`。
 /// 扩展用本地 `wsToken` 复算并做恒定时间比较——本机进程即使抢占了扩展端口，
@@ -654,13 +654,13 @@ async fn send_text_guarded(
     }
 }
 
-// 连接结束后的会话清理。
+/// 连接结束后的会话清理（CORE-05 / CORE-07 / CQ-06）。
 ///
 /// 从 `handle_socket` 末尾抽出来，既供正常路径 `await`，也供守卫在 panic 展开时
 /// spawn 兜底。只处理「确实属于这条连接」的会话：扩展重载时新旧连接会短暂并存，
 /// 旧连接晚一步收尾不能把新连接刚注册的会话标成断开再删掉。
 ///
-// 连接代际 + 兜底：`session_key` 是确定性拼接，新连接重注册后会拿到
+/// P1-01 连接代际 + CORE-05 兜底：`session_key` 是确定性拼接，新连接重注册后会拿到
 /// **同一个 key**。判定因此是「`conn_id` 相等 **或**（`conn_id == 0` 且 sender 同通道）」：
 /// - `conn_id` 相等 = 显式代数匹配；
 /// - `conn_id == 0` 是 refresh 登记路径在「找不到连接」时的占位值，历史实现里这类
@@ -686,7 +686,7 @@ pub(crate) async fn cleanup_conn_sessions(
         for id in &registered_all {
             if let Some(session) = driver.sessions.get_mut(id) {
                 let same_sender = session.sender.same_channel(sender);
-                // `conn_id == 0` 的会话靠 sender 兜底，否则永远清不掉。
+                // CORE-05：`conn_id == 0` 的会话靠 sender 兜底，否则永远清不掉。
                 let belongs_to_this =
                     session.conn_id == conn_id || (session.conn_id == 0 && same_sender);
                 if !belongs_to_this {
@@ -707,7 +707,7 @@ pub(crate) async fn cleanup_conn_sessions(
     // 立即以 extension_disconnected 失败，别让 CLI 干等到 15~60 秒超时。
     //
     // 只对本连接**确实拥有**的会话取在途执行：`execs.active` 是「exec_id -> session_key」，
-    // 按 key 批量取会把新代际在同一标签上的在途执行一起打死。
+    // 按 key 批量取会把新代际在同一标签上的在途执行一起打死（P1-01）。
     {
         let mut execs = state.execs.lock().await;
         for session_key in owned.iter() {
@@ -721,13 +721,13 @@ pub(crate) async fn cleanup_conn_sessions(
     // 连接已断 = 会话确实销毁，会话级缓存（snapshots / page_scale / session_locks）
     // 一并回收；扩展重连会重新 ExtReady 注册，代价只是重新探测一次页面规模。
     //
-    // 断线走 `forget_session_after_disconnect`——它额外把「原来的默认目标」记进
+    // A2：断线走 `forget_session_after_disconnect`——它额外把「原来的默认目标」记进
     // preferred，等重连后同一个 session_key 回到快照时再设回默认。真实关闭（close/prune/
     // tab 关闭事件）仍走 `forget_session`，会把这个记忆一起忘掉。
     for session_key in owned.iter() {
         forget_session_after_disconnect(state, session_key).await;
     }
-    // 登记表随会话回收。这个 Arc 在连接断开后本来就没有读者，
+    // P2-09：登记表随会话回收。这个 Arc 在连接断开后本来就没有读者，
     // 但 refresh 路径可能还短暂持有它（`connection_session_registry` 返回克隆），
     // 清空后即便被读到也不会再指向已销毁的会话。
     registered_ids
@@ -742,7 +742,7 @@ pub(crate) struct WsConnGuard {
 }
 
 impl WsConnGuard {
-    // 幂等注销：连接循环一 break 就调用，别等函数末尾的 Drop。
+    /// 幂等注销（CQ-06）：连接循环一 break 就调用，别等函数末尾的 Drop。
     ///
     /// 旧实现把注销完全交给 Drop，`break` 之后还要排队做会话清理、`forget_session`、
     /// 向扩展发 debugClearAll……这整个异步窗口里死连接仍在 `ws_connections` 里，
@@ -759,7 +759,7 @@ impl Drop for WsConnGuard {
     }
 }
 
-// 会话清理守卫：会话清理是异步的（driver/execs 都是 tokio 锁），
+/// 会话清理守卫（CORE-07）：会话清理是异步的（driver/execs 都是 tokio 锁），
 /// 没法放进 `Drop` 直接做，所以分两层：
 /// - 正常路径在 `handle_socket` 末尾显式 `cleanup_conn_sessions(...).await`，
 ///   成功后 `disarm()`；
@@ -832,13 +832,13 @@ pub(crate) async fn handle_socket(
     let conn_id = state.ws_conn_seq.fetch_add(1, Ordering::Relaxed) as u64;
     let revoked = Arc::new(AtomicBool::new(false));
     // 下行通道必须先建好：登记表要带着它，断开清理与 refresh 才能按 `same_channel`
-    // 找到"这条连接登记过哪些会话"。
+    // 找到"这条连接登记过哪些会话"（P1-16）。
     //
-    // 命令队列换成**有界**通道。旧的无界队列在扩展读得慢时把命令无限堆在
+    // CORE-11：命令队列换成**有界**通道。旧的无界队列在扩展读得慢时把命令无限堆在
     // 内存里，发送方也永远察觉不到「对端跟不上」；现在满则走
     // [`send_downstream`] 的 `ws_backpressure` 背压语义。
     let (tx, mut rx) = mpsc::channel::<String>(ws_outbound_max());
-    // pong 走独立的有界控制通道，不再和命令挤同一个队列。
+    // CORE-11：pong 走独立的有界控制通道，不再和命令挤同一个队列。
     // 控制队列满时丢弃 pong（下个心跳会重发，比拖住命令更划算）。
     let (pong_tx, mut pong_rx) = mpsc::channel::<String>(ws_outbound_max());
     let mut pong_dropped = 0usize;
@@ -857,15 +857,15 @@ pub(crate) async fn handle_socket(
         },
     );
     // 注销靠 Drop：正常 break / 提前 return / panic 都不会漏。
-    // 正常路径在 break 后立刻显式 `unregister()`（见循环之后），Drop 只是兜底。
+    // CQ-06：正常路径在 break 后立刻显式 `unregister()`（见循环之后），Drop 只是兜底。
     let conn_guard = WsConnGuard {
         state: state.clone(),
         conn_id,
     };
-    // 会话清理的异常安全兜底（panic 展开时也能清掉会话）。
+    // CORE-07：会话清理的异常安全兜底（panic 展开时也能清掉会话）。
     let mut session_guard =
         WsSessionCleanupGuard::new(state.clone(), conn_id, tx.clone(), registered_ids.clone());
-    // 进入收帧循环前**立即**下发握手挑战帧，让扩展先验证"对端确实是持有
+    // BG-02：进入收帧循环前**立即**下发握手挑战帧，让扩展先验证"对端确实是持有
     // token 的 daemon"再发 `ext_ready`（那里带着全量标签、版本与后续 exec 能力）。
     //
     // 这是 upgrade 之后的独立 task，不会阻塞 HTTP 握手；发送失败/超时直接 return，
@@ -898,7 +898,7 @@ pub(crate) async fn handle_socket(
             }
         }
     }
-    // 收帧循环只负责「读帧 / 刷新 last_inbound / 跑定时器」，
+    // CQ-05：收帧循环只负责「读帧 / 刷新 last_inbound / 跑定时器」，
     // `handle_ws_message` 派发到独立 task 串行执行（独立 channel 保序）。
     //
     // 旧实现把 `handle_ws_message(...).await` 放在 select 分支体里：慢分发（等
@@ -922,7 +922,7 @@ pub(crate) async fn handle_socket(
     });
     // 撤销检查走独立定时分支：连接里只读一个 AtomicBool，不查询全局登记表。
     let mut revoke_tick = tokio::time::interval(WS_REVOKE_POLL_INTERVAL);
-    // 最后一次收到**任何**入站帧的时刻（文本/二进制/ping 都算）。
+    // P2-22：最后一次收到**任何**入站帧的时刻（文本/二进制/ping 都算）。
     // 只在 socket.recv 分支里刷新，不涉及任何锁。
     let mut last_inbound = Instant::now();
     // 入站静默检查用独立定时分支（与 revoke 轮询分开，互不影响节奏）。
@@ -961,7 +961,7 @@ pub(crate) async fn handle_socket(
                     }
                 }
             }
-            // pong 走独立优先通道。命令队列积压时心跳仍能按时回，
+            // CORE-11：pong 走独立优先通道。命令队列积压时心跳仍能按时回，
             // 扩展不会因为「daemon 正在发大批结果」而误判断线。
             Some(pong) = pong_rx.recv() => {
                 match send_text_guarded(&mut socket, pong, revoked.as_ref()).await {
@@ -987,7 +987,7 @@ pub(crate) async fn handle_socket(
             }
             msg = socket.recv() => {
                 let Some(Ok(msg)) = msg else { break; };
-                // **任何**入站帧都算「对端还活着」。扩展 30s 一次文本 ping，
+                // P2-22：**任何**入站帧都算「对端还活着」。扩展 30s 一次文本 ping，
                 // 正常链路不可能静默；协议层 Ping/Pong 同样刷新（tungstenite 自动回 Pong，
                 // 这里只用来判活，不参与业务）。
                 match &msg {
@@ -1000,7 +1000,7 @@ pub(crate) async fn handle_socket(
                 let Message::Text(text) = msg else { continue; };
                 if is_app_ping(&text) {
                     // 回一条应用层 pong（旧实现直接 `continue`，扩展永远收不到回应，
-                    // 只能靠 HTTP 探活兜底）。：pong 走独立的有界优先通道，
+                    // 只能靠 HTTP 探活兜底）。CORE-11：pong 走独立的有界优先通道，
                     // 满时丢弃这一条（下个心跳周期会重发），绝不拖住命令下行。
                     let pong = json!({ "type": "pong" }).to_string();
                     if pong_tx.try_send(pong).is_err() {
@@ -1024,7 +1024,7 @@ pub(crate) async fn handle_socket(
                 }
                 match serde_json::from_str::<WsIncoming>(&text) {
                     Ok(incoming) => {
-                        // 派发到独立 task 串行处理，收帧循环立即回到 select，
+                        // CQ-05：派发到独立 task 串行处理，收帧循环立即回到 select，
                         // 90s 半开检测/撤销轮询不再被慢分发饿死。
                         if dispatch_tx.send(incoming).is_err() {
                             eprintln!(
@@ -1047,7 +1047,7 @@ pub(crate) async fn handle_socket(
                     break;
                 }
             }
-            // 入站静默硬超时。TCP half-open（拔网线 / NAT 表项过期 /
+            // P2-22：入站静默硬超时。TCP half-open（拔网线 / NAT 表项过期 /
             // 浏览器被挂起）时 `socket.recv()` 不会返回，连接会一直显示「已连接」，
             // `/health.ready` 谎报，空闲自杀也永远判不出来。
             //
@@ -1067,11 +1067,11 @@ pub(crate) async fn handle_socket(
             }
         }
     }
-    // 先把这条连接从登记表摘掉，再做后续异步清理。旧实现要等到函数
+    // CQ-06：先把这条连接从登记表摘掉，再做后续异步清理。旧实现要等到函数
     // 末尾（会话清理、forget_session 全部完成之后）才靠 Drop 注销，这个窗口里
     // 死连接仍会被广播 / `/reload-trust` 选中并静默丢消息。`remove` 幂等。
     conn_guard.unregister();
-    // 先让分发队列把已经收到的消息处理完，再清理会话——否则最后一条
+    // CQ-05：先让分发队列把已经收到的消息处理完，再清理会话——否则最后一条
     // `ext_ready`/`tabs_update` 可能在清理之后才落库，把刚清掉的会话重新登记。
     drop(dispatch_tx);
     match tokio::time::timeout(Duration::from_secs(5), &mut dispatch_task).await {
@@ -1083,17 +1083,17 @@ pub(crate) async fn handle_socket(
             dispatch_task.abort();
         }
     }
-    // 正常路径显式清理；守卫在 panic 展开时用 spawn 兜底。
+    // CORE-07：正常路径显式清理；守卫在 panic 展开时用 spawn 兜底。
     cleanup_conn_sessions(&state, conn_id, &tx, &registered_ids).await;
     session_guard.disarm();
 }
 
 pub(crate) fn should_set_default_session(driver: &DriverState, session_key: &str) -> bool {
     // 读的是「仍然有效的」待生效目标：过期的记忆（6h）在这里当作没有，
-    // 否则一次断线留下的旧 key 会让默认目标再也建立不起来。
+    // 否则一次断线留下的旧 key 会让默认目标再也建立不起来（A2）。
     match driver.preferred_default_session() {
         Some(preferred) => preferred == session_key,
-        // 默认目标粘性：**只有当前默认已失效（会话不存在 / 非 active）才允许改选**。
+        // A2 默认目标粘性：**只有当前默认已失效（会话不存在 / 非 active）才允许改选**。
         //
         // 旧实现只看 `default_session_key.is_none()`，两头的表现都不对：
         // - 默认指向一个「已断开但仍在表内」的会话（`disconnected_at.is_some()`）时永远不换，
@@ -1113,7 +1113,7 @@ pub(crate) fn should_set_default_session(driver: &DriverState, session_key: &str
     }
 }
 
-// 迟到结果暂存的保留时间。
+/// 迟到结果暂存的保留时间（A1-09 / B4）。
 ///
 /// 旧实现写死 300s（5 分钟）：长任务超时后，用户还没看到提示结果就过期了。
 /// 现在每次调用读取 `ATB_EXEC_RESULT_TTL_SEC`（默认 3600s，值域 60..86400），
@@ -1124,7 +1124,7 @@ pub(crate) fn late_result_ttl() -> Duration {
 /// 迟到结果暂存的兜底上限：防异常扩展灌爆内存，超出淘汰最旧一项。
 pub(crate) const LATE_RESULT_LIMIT: usize = 512;
 
-// 把迟到结果/错误存入暂存表。
+/// 把迟到结果/错误存入暂存表（A1-09）。
 ///
 /// 旧实现在 pending 已被超时/断开路径 take 掉之后收到扩展回包，直接静默丢弃：
 /// 调用方只知道「超时」，动作实际已执行成什么样永远查不到。暂存后 CLI 可凭
@@ -1153,7 +1153,7 @@ pub(crate) async fn store_late_result(state: &AppState, exec_id: &str, value: Va
 /// **锁约束（旧报告 #1 的死锁，防止回归）**：扩展的回包必须先进入这条消息循环
 /// 才能被处理，所以任何"持锁等回包"都是死锁。当前实现遵守：
 /// - `Ack` / `Result` / `Error` 只碰 `execs`（`state.execs`）与**同步**的
-// `ws_connections` 登记表，不碰 `driver`、不做跨任务等待；
+///   `ws_connections` 登记表（P1-01 的代际比对），不碰 `driver`、不做跨任务等待；
 /// - `driver` 锁只在 `apply_tabs_snapshot` 内短暂持有，持锁期间没有任何 await
 ///   外部回包（登记表合并也挪到了 drop 之后）；
 /// - 需要等结果的地方一律「取 sender → 释放 `driver` 锁 → 等 oneshot」
@@ -1181,7 +1181,7 @@ pub(crate) async fn handle_ws_message(
             // `acked` 里（只有 Result/Error/超时 才 take），长跑 daemon 上只增不减。
             // 加了这层判断后集合规模天然被 pending 数量约束。
             if execs.pending.contains_key(id) {
-                // ACK 也必须来自「这条会话当前归属的那一代连接」。
+                // P1-01：ACK 也必须来自「这条会话当前归属的那一代连接」。
                 // 扩展重载时旧连接可能晚一步送来 ACK，若照单全收，
                 // 超时文案会误报「已送达」而实际没有。
                 let owner_matches = execs
@@ -1215,7 +1215,7 @@ pub(crate) async fn handle_ws_message(
             result,
             new_tabs,
         } => {
-            // 代际判定必须在 `take(id)` **之前**。
+            // CORE-06：代际判定必须在 `take(id)` **之前**。
             //
             // 旧实现先 take 再判 owner：一旦这条 Result 来自旧连接，pending 已被
             // 移走，oneshot 被静默丢弃，调用方只能等到泛化的 RecvError/超时；
@@ -1249,7 +1249,7 @@ pub(crate) async fn handle_ws_message(
                     new_tabs: new_tabs.clone(),
                 }));
             } else {
-                // 迟到结果暂存：pending 不存在说明请求已被超时/断开路径
+                // A1-09 迟到结果暂存：pending 不存在说明请求已被超时/断开路径
                 // take 掉（或 id 未知）。旧实现在这里静默丢弃——调用方只知道
                 // 「超时」，动作实际已执行成什么样永远查不到。现在按
                 // `late_result_ttl()` 暂存，CLI 可凭 exec_id 用 GET /exec-result/:id
@@ -1267,7 +1267,7 @@ pub(crate) async fn handle_ws_message(
             error,
             new_tabs,
         } => {
-            // 同 Result 分支——代际不符时保留登记，不 take。
+            // CORE-06：同 Result 分支——代际不符时保留登记，不 take。
             let pending = {
                 let mut execs = state.execs.lock().await;
                 let session_key = execs.active.get(id).cloned();
@@ -1290,7 +1290,7 @@ pub(crate) async fn handle_ws_message(
                 }
                 let _ = pending.tx.send(Err(anyhow!(value.to_string())));
             } else {
-                // 迟到错误同样暂存（对称于 Result 分支），不再静默丢弃。
+                // A1-09：迟到错误同样暂存（对称于 Result 分支），不再静默丢弃。
                 let value = json!({ "result": Value::Null, "error": error.clone() });
                 store_late_result(state, id, value).await;
             }
@@ -1328,7 +1328,7 @@ pub(crate) async fn handle_ws_message(
             if !warnings.is_empty() {
                 *state.ext_warnings.lock().await = warnings.clone();
             }
-            // **空表 + 标签枚举失败**不是权威事实。
+            // P2-03：**空表 + 标签枚举失败**不是权威事实。
             //
             // `queryTabs` 失败时扩展会带着 warnings 上报 0 个标签（见 assets/*/background.js），
             // 旧实现把它当成「所有标签都没了」，于是 `apply_tabs_snapshot` 把全部会话
@@ -1371,7 +1371,7 @@ pub(crate) async fn handle_ws_message(
     }
 }
 
-// 这份 tabs 快照是否「明显不可信」。
+/// 这份 tabs 快照是否「明显不可信」（P2-03）。
 ///
 /// 判据：**0 个标签 + 告警里确实有标签枚举失败**。
 ///
@@ -1405,7 +1405,7 @@ fn tab_enumeration_failed(warnings: &[Value]) -> bool {
     })
 }
 
-// `ext_ready.restartSeq` 的线协议约定。
+/// `ext_ready.restartSeq` 的线协议约定（P1-11）。
 ///
 /// 扩展侧 `background.js::ensureRestartSeq` 在每次 Service Worker 冷启动时把
 /// `chrome.storage.local.extRestartSeq` +1 并随 `ext_ready` 上报（读失败时上报 0）。
@@ -1417,7 +1417,7 @@ fn tab_enumeration_failed(warnings: &[Value]) -> bool {
 ///   扩展重启后浏览器侧拦截已失效，所以把该 profile 的配置标记
 ///   `cdpRebuildRequired`，下一次 `net route` / `net routes` 用 `start` 整体重下发；
 /// - network / console 抓取的 intent 从来不在 daemon（各自由 CLI 那条命令持有），
-// daemon 没有可重建的状态，恢复由扩展侧自己完成，
+///   daemon 没有可重建的状态，恢复由扩展侧自己完成（见扩展的 P1-12/P1-13 修复），
 ///   这里**不**假装重建。
 pub(crate) fn parse_restart_seq(text: &str) -> Option<(String, String, u32)> {
     let value: Value = serde_json::from_str(text).ok()?;
@@ -1446,7 +1446,7 @@ pub(crate) fn parse_restart_seq(text: &str) -> Option<(String, String, u32)> {
 }
 
 async fn note_extension_restart(state: &AppState, browser_id: &str, profile_id: &str, seq: u32) {
-    // key 必须与 net 模块（`net_hooks` 的 `profile_key`）用**同一套净化**口径。
+    // P2-2：key 必须与 net 模块（`net_hooks` 的 `profile_key`）用**同一套净化**口径。
     // 原始 id 里带 `:`/空格时，旧实现会写进一个没人读的 key——
     // 「扩展重启后重建 CDP 拦截」于是静默失效，且日志看不出异常。
     let profile_key = format!(

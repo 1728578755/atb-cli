@@ -10,7 +10,7 @@ pub(crate) struct CdpCallResult {
 }
 
 impl CdpCallResult {
-    /// 把 CDP 回包收敛成 `Result`。
+    /// 把 CDP 回包收敛成 `Result`（P1-12）。
     ///
     /// `cdp_call` 的 `Ok(_)` 只代表「传输层拿到了回包」，扩展/Chrome 侧拒绝执行时
     /// 回的是 `Ok(CdpCallResult { ok: false, error: ... })`。挑战点击链路以前只看
@@ -120,7 +120,7 @@ pub(crate) fn json_result(result: Result<Value>) -> Value {
     match result {
         Ok(value) => json!({ "ok": true, "result": value }),
         Err(err) => {
-            // 受限站点错误在这里 downcast，把稳定 error_code / hint 提到
+            // P2-4：受限站点错误在这里 downcast，把稳定 error_code / hint 提到
             // 响应顶层——智能体不用解析中文原文就能按码分支（换无 eval 通道）。
             // 任何只读 `error` 文本的消费方也能直接读懂（Display 即人话结论）。
             if let Some(protected) = err.downcast_ref::<PageProtectedError>() {
@@ -132,7 +132,7 @@ pub(crate) fn json_result(result: Result<Value>) -> Value {
                     "raw_error": protected.raw,
                 });
             }
-            // 结果未知（动作可能已执行）单独成一个码 + 退出码 4。
+            // N1-02：结果未知（动作可能已执行）单独成一个码 + 退出码 4。
             // 不能和普通失败共用退出码 1：1 的语义是「确定失败，可以放心重试」，
             // 而这里重试就是二次点击。
             if let Some(unknown) = err.downcast_ref::<OutcomeUnknownError>() {
@@ -158,7 +158,7 @@ pub(crate) fn json_result(result: Result<Value>) -> Value {
 /// 用于「请求被处理了」不等于「业务成功」的命令：外层 `ok` 跟随内层的业务结论。
 ///
 /// 以前 challenge / downloads wait 的超时走 `json_result(Ok(...))`，外层固定 `ok: true`，
-/// HTTP 直调方看到 `ok:true` 会以为等待成功。
+/// HTTP 直调方看到 `ok:true` 会以为等待成功（N3-06、B-02）。
 /// `result` 内部结构与字段名一律不动：CLI 依赖 `/result/passed`、`/result/cleared`、
 /// `/result/ok`；只把外层 `ok` 修正为真实结论。
 pub(crate) fn json_result_with_inner_ok(result: Result<Value>) -> Value {
@@ -192,7 +192,7 @@ pub(crate) fn json_result_with_inner_ok(result: Result<Value>) -> Value {
 }
 
 /// 判断错误是否为 **CDP 层错误**（协议 / 批回包缺结果），供 click 的 mouse-click
-/// 自动降级使用。
+/// 自动降级使用（P2-3）。
 ///
 /// 只匹配 CDP 方法名与「回包缺结果」类短语：页面脚本自己的异常（`TypeError: ...`
 /// 之类，经 `exceptionDetails` 上抛）**不在**判定集里——那种错误说明页面脚本已
@@ -211,7 +211,7 @@ pub(crate) fn is_cdp_layer_error(message: &str) -> bool {
     NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
-/// 错误是否属于「请求已经发出、但结果没回来」。
+/// 错误是否属于「请求已经发出、但结果没回来」（N1-02）。
 ///
 /// 这类错误**不能重放**：页面脚本可能已经执行过 `this.click()` / `setValue`，
 /// 只是结果在回程丢了。重试一次 = 第二次点击（重复下单、重复提交表单、
@@ -233,7 +233,7 @@ pub(crate) fn is_ambiguous_outcome(message: &str) -> bool {
     NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
-/// 「动作已发出、结果未知」的结构化错误。
+/// 「动作已发出、结果未知」的结构化错误（N1-02）。
 ///
 /// 与 `PageProtectedError` 同款：`Display` 以 `outcome_unknown:` 开头，任何只读
 /// 错误文本的消费方都能看出「不知道成没成」而不是「确定失败」；HTTP 出口
@@ -384,7 +384,7 @@ pub(crate) async fn inject(
     Json(req): Json<InjectRequest>,
 ) -> Json<Value> {
     touch(&state).await;
-    // 脚本抛错时 inject_value 会返回 `{ok:false, executed:true, threw:...}`，
+    // B3：脚本抛错时 inject_value 会返回 `{ok:false, executed:true, threw:...}`，
     // 必须让顶层 ok 跟着变 false（旧实现用 json_result 会包成 ok:true，调用方
     // 以为执行成功）。同时把执行结果字段提到顶层，形状与改进意见文档一致。
     let value = inject_value(&state, req).await;
@@ -462,7 +462,7 @@ pub(crate) async fn inject_value(state: &AppState, req: InjectRequest) -> Result
     if req.all_frames {
         payload["allFrames"] = json!(true);
     }
-    // 清理参数对 run / persist 都有效（扩展在真正执行前先跑清理）。
+    // A3：清理参数对 run / persist 都有效（扩展在真正执行前先跑清理）。
     // 字段始终下发（空数组 / null），新旧扩展都不需要区分「缺省」与「清空」。
     payload["cleanupSelectors"] = json!(req.cleanup_selectors);
     payload["cleanupCode"] = req
@@ -476,7 +476,7 @@ pub(crate) async fn inject_value(state: &AppState, req: InjectRequest) -> Result
         .filter(|namespace| !namespace.trim().is_empty())
         .map_or(Value::Null, |namespace| json!(namespace));
     match action.as_str() {
-        // `--persist` 默认 2 小时 TTL；永久必须显式 --persist-forever。
+        // B1：`--persist` 默认 2 小时 TTL；永久必须显式 --persist-forever。
         // 旧扩展忽略这两个字段（保持旧行为：永久），新扩展按 TTL 落库。
         "persist" => {
             // 显式 --ttl 才下发 ttlSec；否则下发 defaultTtlSec，让扩展优先采用
@@ -497,7 +497,7 @@ pub(crate) async fn inject_value(state: &AppState, req: InjectRequest) -> Result
         }
         _ => {}
     }
-    // 不用 extension_control：它把 `ok:false` 一律收敛成 `Err`，会丢掉需要的
+    // 不用 extension_control：它把 `ok:false` 一律收敛成 `Err`，会丢掉 B3 需要的
     // executed / returned / threw / duration_ms 结构。这里自己组包并保底判错；
     // 其余行为（会话锁、tabId 解析、错误文案）与 extension_control 一致。
     let tab_id = session_tab_id(state, &session_key).await?;
@@ -518,13 +518,13 @@ pub(crate) async fn inject_value(state: &AppState, req: InjectRequest) -> Result
     .await
     .map_err(|err| anyhow!(humanize_extension_error(&err.to_string())))?;
     let mut value = response.data.or(response.result).unwrap_or(Value::Null);
-    // inject 正常只回对象；数组/标量一律判错。
+    // inject 正常只回对象；数组/标量一律判错（与 extension_control 的 NET-13 口径一致）。
     if !value.is_object() {
         return Err(anyhow!(
             "invalid extension payload: inject 返回了非对象，期望对象 {{ok, ...}}"
         ));
     }
-    // 兼容旧扩展（回包没有 executed）：run 成功时补出字段，CLI 不用按扩展版本分支。
+    // 兼容旧扩展（回包没有 executed）：run 成功时补出 B3 字段，CLI 不用按扩展版本分支。
     if action == "run"
         && value.get("executed").is_none()
         && value.get("ok").and_then(Value::as_bool) != Some(false)
@@ -542,7 +542,7 @@ pub(crate) async fn inject_value(state: &AppState, req: InjectRequest) -> Result
         .map(|error| !error.is_null())
         .unwrap_or(false);
     let failed = value.get("ok").and_then(Value::as_bool) == Some(false) || has_error;
-    // 脚本已经执行后抛错（executed=true 且 threw 非空）保留完整结构，
+    // B3：脚本已经执行后抛错（executed=true 且 threw 非空）保留完整结构，
     // 交给 CLI 决定退出码；注入/编译阶段失败仍按 Err 返回（沿用退出码 1）。
     let script_threw = value.get("executed").and_then(Value::as_bool) == Some(true)
         && value
@@ -650,7 +650,7 @@ pub(crate) async fn dom_set_files(
         .await?;
     } else if let Some(selector) = object_id.strip_prefix("__selector:") {
         // 用 nodeId 而不是 objectId：部分 Chrome 版本会「接受 objectId 但什么都不做」，
-        // 命令返回成功、文件却没挂上（另一个真实触发面）。
+        // 命令返回成功、文件却没挂上（P0-01 的另一个真实触发面）。
         // getDocument → querySelector → setFileInputFiles 是文档化的标准链路。
         batch_cdp_call(
             state,
@@ -668,7 +668,7 @@ pub(crate) async fn dom_set_files(
     }
     // 证据校验：CDP 对「不是 file input」的目标不一定会报错，扩展的 batch 也可能把
     // 失败吞在 results[i].ok 里。对 CSS 选择器目标，直接回读 `el.files.length`，
-    // 只有真的挂上了才报成功——否则 Agent 会以为附件已上传并继续点提交。
+    // 只有真的挂上了才报成功——否则 Agent 会以为附件已上传并继续点提交（P0-01）。
     // `@e` 引用（backendNodeId）走 CDP 自身的错误，不做回读：那条链路在部分页面上
     // 无法解析对象（跨扩展 iframe），硬校验会把正常的上传也判失败。
     let mut attached: Option<usize> = None;
@@ -762,7 +762,7 @@ pub(crate) async fn run_target_operation(
     finish_operation(state, tab_id, action, monitor, options).await
 }
 
-// 「目标不存在」类错误：页面动作**从未落到 DOM 上**的失败。
+/// 「目标不存在」类错误：页面动作**从未落到 DOM 上**的失败（P1-13 第 2 点配套判据）。
 ///
 /// 只有这种失败可以安全地「重新定位 + 重试」：`page_action.js` 在 `__abcAct` 开头
 /// 就做 `querySelector`，命中不到时直接 `{ok:false, error:'target not found: ...'}`，
@@ -782,7 +782,7 @@ pub(crate) fn is_target_missing_error(message: &str) -> bool {
 /// 所有失败都以 `Err` 返回而不是就地 `return Err(...)` 之后跳过清理——
 /// 观察器的回收统一由 `finish_operation` 处理，成功失败都会走到。
 ///
-/// 复核（哪些 Err 分支不许重放）：
+/// P0-02 复核（哪些 Err 分支不许重放）：
 /// 1. 超时 / 回包缺失 / `batch 回包缺少` 在**任何**重定位、页面回退、`dom_mouse_click`
 ///    之前短路（本函数 Err 分支的第一条判断，以及 selector 早返回分支的同款判断）；
 /// 2. `@e` 带 selector 的早返回分支同样先判歧义，再考虑「目标不存在」的重定位重试；
@@ -863,10 +863,10 @@ pub(crate) async fn run_target_action(
     // JS 快照产生的 @e 带 CSS 选择器：直接走页面内动作，避免为了一个 ref
     // 去调 CDP（在部分页面上 CDP 根本 attach 不上）。
     if let Some(selector) = lookup.as_ref().and_then(|value| value.selector.clone()) {
-        // 第 2 点：URL 没变，但节点被 SPA 整体重渲染时旧 selector 一样会失效
+        // P1-13 第 2 点：URL 没变，但节点被 SPA 整体重渲染时旧 selector 一样会失效
         // （`document.querySelector` 报 target not found）。这种失败是**确定没派发**的，
         // 可以安全地按 role/name 语义重定位一次再试；结果未知（超时 / 回包丢失）
-        // 一律不重放 —— 重放等于第二次点击 / 二次输入。
+        // 一律不重放 —— 重放等于第二次点击 / 二次输入（P0-02）。
         let mut operation = page_action_for(
             kind,
             state,
@@ -927,7 +927,7 @@ pub(crate) async fn run_target_action(
             )
             .await
         }
-        // 受限页面上 `@e` 只有 backendNodeId 时两条回落都不可用 ——
+        // ACT-15：受限页面上 `@e` 只有 backendNodeId 时两条回落都不可用 ——
         // CDP 的 Input.* 被 Chrome 拒绝，页面内合成事件又只接受 CSS 选择器。
         // 失败后按快照里的 role/name 重定位出唯一 selector，再走
         // `mouse_click_selector`（CDP 仍不可用时它内部会回落合成事件）。
@@ -977,7 +977,7 @@ pub(crate) async fn run_target_action(
     let operation = match operation {
         Ok(value) => value,
         Err(err) => {
-            // 先分类，再决定要不要「补救」。
+            // N1-02：先分类，再决定要不要「补救」。
             //
             // 恢复链里每一条都会**重新执行一次动作**（语义重定位后走页面脚本、
             // no-eval 降级、mouse-click 降级）。对「结果未知」的错误来说这是
@@ -996,7 +996,7 @@ pub(crate) async fn run_target_action(
             // SPA 重渲染后 backendNodeId 会失效；这里再试一次语义重定位，
             // 让「页面没换但节点被重建」的场景不必重新 snapshot。
             // `retry_relocate_selector` 在「多个同名候选」时返回 ref_ambiguous（Err），
-            // 绝不在歧义里挑一个点。
+            // 绝不在歧义里挑一个点（P1-13）。
             if let Some(selector) = retry_relocate_selector(state, tab_id, target, timeout).await? {
                 let mut value =
                     page_action_for(kind, state, tab_id, selector.clone(), payload, timeout)
@@ -1012,7 +1012,7 @@ pub(crate) async fn run_target_action(
             }
             // CDP 不可用（其他扩展 iframe）且页面禁 eval 时，至少把 CSS 选择器类操作救回来。
             // 只对 click / fill 有「等价的页面内实现」：mouse-click 的页面内等价物就是
-            // JS click，那会静默换掉语义，所以这里明确排除。
+            // JS click，那会静默换掉语义（P1-09），所以这里明确排除。
             if !is_ref_target(target) && matches!(kind, OperationKind::Click | OperationKind::Fill)
             {
                 let (op, params) = match kind {
@@ -1043,7 +1043,7 @@ pub(crate) async fn run_target_action(
                     return Ok(value);
                 }
             }
-            // CDP 层错误（协议 / 批回包缺结果，如 "Runtime.callFunctionOn
+            // P2-3：CDP 层错误（协议 / 批回包缺结果，如 "Runtime.callFunctionOn
             // response missing"）时，click 自动降级走 mouse-click 路径
             // （Input.dispatchMouseEvent 真实鼠标事件，链路完全不同：bringToFront +
             // resolveNode + 量坐标 + Input 事件）。降级成功带 `used_fallback` /
@@ -1051,7 +1051,7 @@ pub(crate) async fn run_target_action(
             // 原始错误 + 降级错误一起报。页面内点击路径（@e 带 selector、--frame）
             // 在上面已提前 return，不会走到这里，符合「页面内路径不降级」的约定。
             //
-            // 之后这条降级只在「确定没派发」的 CDP 层错误上生效：
+            // N1-02 之后这条降级只在「确定没派发」的 CDP 层错误上生效：
             // 凡是命中 `is_ambiguous_outcome` 的（exec_timeout / timeout /
             // response missing / batch 回包缺少）已经在函数开头直接上抛，
             // 不再走到这里 —— 那些错误意味着页面脚本可能已经执行过，
@@ -1105,7 +1105,7 @@ pub(crate) fn ensure_page_action_ok(operation: &Value) -> Result<()> {
                 .unwrap_or("page action failed")
         )),
         // 没有 `ok` 字段 = 页面脚本没有给出结论。以前这里直接放行，于是
-        // `null` / `{}` / 失联扩展的空回包全被当成成功。
+        // `null` / `{}` / 失联扩展的空回包全被当成成功（P0-05 / P2-01）。
         // 只接受显式 `success:true` 这一种等价写法。
         None => {
             if operation.get("success").and_then(Value::as_bool) == Some(true) {
@@ -1124,7 +1124,7 @@ pub(crate) fn ensure_page_action_ok(operation: &Value) -> Result<()> {
 /// 对不可聚焦元素（`<div>` / `<span>` / 没有 tabindex 的容器，或 `focus` 被页面
 /// `preventDefault`）调用 `el.focus()` 是 no-op：页面脚本照样回 `ok:true`，但
 /// `active:false`。daemon 放行后 `dispatch_keys` 会把按键发给**当前实际聚焦的元素**
-/// （通常是 body），命令却报 `success` + `dispatched:N` —— 按键全废且完全静默。
+/// （通常是 body），命令却报 `success` + `dispatched:N` —— 按键全废且完全静默（C-01）。
 ///
 /// 缺 `active` 字段（旧扩展）时按「无法证明失败」放行，保持向后兼容。
 pub(crate) fn ensure_focus_landed(operation: &Value, target: &str) -> Result<()> {
@@ -1138,7 +1138,7 @@ pub(crate) fn ensure_focus_landed(operation: &Value, target: &str) -> Result<()>
     }
 }
 
-/// 目标在页面上无法用真实鼠标点击时的结构化错误。
+/// 目标在页面上无法用真实鼠标点击时的结构化错误（P1-09）。
 ///
 /// `mouse-click` 的语义是「派发可信鼠标事件」（`Input.dispatchMouseEvent`）。
 /// 拿不到节点 / 量不到几何 / 元素零尺寸时，正确的结论是「这个目标不支持 mouse-click」，
@@ -1170,7 +1170,7 @@ pub(crate) async fn page_action_for(
     let (op, params) = match kind {
         OperationKind::Fill => ("setValue", payload.unwrap_or_else(|| json!({}))),
         OperationKind::Click => ("click", json!({})),
-        // mouse-click 以前落到 `_ => click`，实际执行的是页面内 JS click。
+        // P1-09：mouse-click 以前落到 `_ => click`，实际执行的是页面内 JS click。
         // 真实鼠标事件走 CDP（Input.dispatchMouseEvent），必须由 `dom_mouse_click` 完成。
         OperationKind::MouseClick => {
             return mouse_click_selector(state, tab_id, &selector, timeout).await
@@ -1179,7 +1179,7 @@ pub(crate) async fn page_action_for(
     page_action_with_fallback(state, tab_id, op, json!(selector), params, timeout, None).await
 }
 
-/// 用真实鼠标事件点一个 CSS 选择器。
+/// 用真实鼠标事件点一个 CSS 选择器（P1-09）。
 ///
 /// 拿不到节点 / 量不到几何时返回 `unsupported_target`，**不**退化成页面内 JS click：
 /// 那会把「真实鼠标点击」悄悄变成「合成 DOM 事件」，语义、命中测试、遮挡判断全都变了。
@@ -1260,13 +1260,13 @@ pub(crate) async fn retry_relocate_selector(
     };
     let selector = match relocate_ref_selector(state, session_key, &entry, timeout).await {
         Ok(selector) => selector,
-        // 多个候选：不能挑一个用，原样把结构化错误交回调用方。
+        // 多个候选：不能挑一个用（P1-13），原样把结构化错误交回调用方。
         Err(err) if is_ref_ambiguous(&err) => return Err(err),
         // 找不到：让调用方继续走其它恢复路径 / 报原始错误。
         Err(_) => return Ok(None),
     };
     {
-        // 写回前校验 generation/URL：重定位期间有人重新 snapshot 或
+        // 写回前校验 generation/URL（P1-13 第 3 点）：重定位期间有人重新 snapshot 或
         // 页面导航，写回就会把新快照的 @e 指向错误节点。
         let mut driver = state.driver.write().await;
         write_back_relocated_selector(
@@ -1363,7 +1363,7 @@ pub(crate) async fn run_send_keys_action(
                     run_page_action(state, tab_id, "focus", json!(selector), json!({}), timeout)
                         .await?;
                 // 页面动作可能以 ok:false 返回而不是 Err；而且「元素找到了、但没聚焦
-                // 成功」（`active:false`）也必须拦——否则按键会静默打进 body。
+                // 成功」（`active:false`）也必须拦——否则按键会静默打进 body（C-01）。
                 ensure_focus_landed(&focused, &selector).map_err(|err| {
                     anyhow!("无法把焦点移到目标元素（{selector}），按键未发送：{err}")
                 })?;
@@ -1421,7 +1421,7 @@ pub(crate) async fn finish_operation(
     if let Some(wait_js) = options.wait_js.as_deref() {
         // --wait-js 必须和动作落在同一个 frame：`frame_id` 就在 options 里，旧实现丢掉它，
         // 条件在主框架求值 —— 子 frame 里的动作要么假命中（主框架恰好满足）、
-        // 要么永远等不到而误报超时。
+        // 要么永远等不到而误报超时（P3）。
         let wait_target = ExecTargetOptions {
             frame_id: options.frame_id,
             ..Default::default()

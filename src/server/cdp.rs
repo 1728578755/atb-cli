@@ -1,17 +1,17 @@
 use super::*;
 
-/// 受限站点（页面内嵌其他扩展的 iframe / 扩展隔离）时 Chrome debugger 的报错原文。
-/// 用**精确子串**匹配：这是 chrome.debugger 对「attach 到含其他扩展
+/// 受限站点（页面内嵌其他扩展的 iframe / 扩展隔离）时 Chrome debugger 的报错原文
+/// （P2-4）。用**精确子串**匹配：这是 chrome.debugger 对「attach 到含其他扩展
 /// iframe 的页面」的固定文案，不会出现在普通页面错误里，几乎不可能误判。
 const PAGE_PROTECTED_NEEDLE: &str =
     "cannot access a chrome-extension:// url of different extension";
 
-/// 判断原始 CDP / 扩展错误是否为受限站点错误。
+/// 判断原始 CDP / 扩展错误是否为受限站点错误（P2-4）。
 pub(crate) fn is_page_protected_error(message: &str) -> bool {
     message.to_lowercase().contains(PAGE_PROTECTED_NEEDLE)
 }
 
-/// 受限站点错误的结构化形态。
+/// 受限站点错误的结构化形态（P2-4）。
 ///
 /// 旧实现把 Chrome 原文（"Cannot access a chrome-extension:// URL of different
 /// extension"）原样抛出：调用方既不知道这是页面隔离问题，也不知道 CDP 之外还有
@@ -74,7 +74,7 @@ pub(crate) async fn cdp_call(
     }
     let tab_id = session_tab_id(state, session_key).await?;
     let script = json!({ "cmd": "cdp", "tabId": parse_tab_id(&tab_id)?, "method": method, "params": params }).to_string();
-    // 注入 / 传输层错误出口做受限站点翻译（原样错误是 Chrome debugger 的
+    // P2-4：注入 / 传输层错误出口做受限站点翻译（原样错误是 Chrome debugger 的
     // 英文原文，智能体无法分支判断）。
     let response = match execute_raw_js_on_tab(state, &script, session_key, timeout).await {
         Ok(response) => response,
@@ -93,7 +93,7 @@ pub(crate) async fn cdp_call(
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .or_else(|| Some(value.to_string()));
-            // CDP 协议层报「跨扩展 iframe 禁止访问」时，这条 CDP 调用在该页面上
+            // P2-4：CDP 协议层报「跨扩展 iframe 禁止访问」时，这条 CDP 调用在该页面上
             // 不可能成功。转成 Err（而不是 Ok(ok:false)）让上层统一走各自的降级链：
             // snapshot → JS 快照回退、action → 无 eval 通道，且 HTTP 出口能带出
             // 结构化 error_code。
@@ -113,7 +113,7 @@ pub(crate) async fn cdp_call(
             })
         }
         None => {
-            // 缺 `ok` 的回包以前一律当成功。对象载荷（旧扩展就是这样回包的）
+            // C1-05：缺 `ok` 的回包以前一律当成功。对象载荷（旧扩展就是这样回包的）
             // 照旧兼容；标量 / 数组 / null 说明这条回包根本没法判成败
             // （典型：只剩一句 "response missing" 文本），把它当 data 继续解析
             // 只会退化成难以归因的空结果 —— 这里直接报 invalid_response。
@@ -161,7 +161,7 @@ pub(crate) async fn batch_cdp_call(
         "commands": commands,
     })
     .to_string();
-    // 与 cdp_call 同判据，batch 的三个错误出口（传输 / 顶层 ok:false /
+    // P2-4：与 cdp_call 同判据，batch 的三个错误出口（传输 / 顶层 ok:false /
     // 单步失败汇总）都做受限站点翻译。
     let response = match execute_raw_js_on_tab(state, &script, session_key, timeout).await {
         Ok(response) => response,
@@ -169,7 +169,7 @@ pub(crate) async fn batch_cdp_call(
     };
     let raw = response.data.or(response.result).unwrap_or(Value::Null);
     // 兼容「裸数组」回包：部分旧扩展 / 页面注入通道直接返回 `results` 数组本身，
-    // 没有 `{ok, results, failed}` 外壳。先补壳再走同一套校验，既不放松
+    // 没有 `{ok, results, failed}` 外壳。先补壳再走同一套校验，既不放松 P1-15
     // 的条数/index 检查，也不会把正常回包误判成协议错误。
     let value = if let Some(array) = raw.as_array() {
         let failed = array
@@ -188,7 +188,7 @@ pub(crate) async fn batch_cdp_call(
             .unwrap_or("batch cdp failed")
             .to_string())));
     }
-    // 缺 `ok` 的 batch 回包同样不能默认成功（只有 `Some(false)` 才判失败的
+    // C1-05：缺 `ok` 的 batch 回包同样不能默认成功（只有 `Some(false)` 才判失败的
     // 写法会把标量垃圾载荷当成成功）。对象载荷（带 results）兼容旧扩展，
     // 非对象一律报 invalid_response 并带截断原文。
     if ok_flag != Some(true) && !value.is_object() {
@@ -199,8 +199,8 @@ pub(crate) async fn batch_cdp_call(
     }
     // 扩展的 `batch` 回包恒为 `{ok:true, results:[...], failed:N}`：单条命令失败只记在
     // `results[i].ok=false`，顶层照样 ok。以前这里只查顶层，于是「文件没挂上去」
-    // 「鼠标事件没发出去」全都报成功。
-    // 先校验结构自洽：条数 / index / failed 计数任一对不上，下面所有
+    // 「鼠标事件没发出去」全都报成功（P0-01 / P0-02）。
+    // 先校验结构自洽（P1-15）：条数 / index / failed 计数任一对不上，下面所有
     // 「按位置取第 N 步结果」的读法都会静默取到别的步骤的结果，比直接失败更危险。
     validate_batch_response(&value, expected)?;
     let failures = batch_step_failures(&value);
@@ -213,7 +213,7 @@ pub(crate) async fn batch_cdp_call(
     Ok(value)
 }
 
-/// 校验 `batch` 回包的结构自洽性。
+/// 校验 `batch` 回包的结构自洽性（P1-15）。
 ///
 /// 扩展约定：`{ok:true, results:[{index, ok, ...}], count, failed}`，`results` 与
 /// `commands` **一一对应且同序**，`index` 就是下发时的位置。下游全部按位置取值
@@ -365,7 +365,7 @@ pub(crate) struct RefLookup {
 /// 2. URL 未变 + CDP 引用 → 返回 backendNodeId
 /// 3. URL 变了（导航 / SPA 换页）→ 旧节点已失效，用 role+name 在当前页面重新定位
 ///
-// 缓存写回受 generation/URL 校验保护（第 3 点，见
+/// 缓存写回受 generation/URL 校验保护（P1-13 第 3 点，见
 /// [`write_back_relocated_selector`]）：重定位要跨一次进程往返，期间可能有人重新
 /// snapshot 过，写回旧快照的 refs 会把新编号覆盖掉。
 pub(crate) async fn resolve_ref_lookup(
@@ -448,7 +448,7 @@ pub(crate) fn is_ref_ambiguous(err: &anyhow::Error) -> bool {
         .is_some_and(|typed| typed.code == "ref_ambiguous")
 }
 
-// 把语义重定位的结果写回快照缓存 —— **只有还是同一份快照时**才写。
+/// 把语义重定位的结果写回快照缓存 —— **只有还是同一份快照时**才写（P1-13 第 3 点）。
 ///
 /// 重定位是一次跨进程往返（页面脚本最长等 timeout）。这期间用户可能又 snapshot 了
 /// 一次（generation +1，@e 重新编号），或者页面已经导航（url 变了）。此时写回会把
@@ -462,7 +462,7 @@ pub(crate) fn write_back_relocated_selector(
     expected_url: &str,
     selector: &str,
 ) -> bool {
-    // 快照缓存里的 url 是「拍快照那一刻」的值，重定位是一次跨进程往返，
+    // ACT-16：快照缓存里的 url 是「拍快照那一刻」的值，重定位是一次跨进程往返，
     // 期间页面完全可能已经导航。只比缓存自身的字段等于「自己跟自己比」，
     // 挡不住写回过期 selector。这里先读实时 URL（clone 出来，避免和下面的可变借用冲突）。
     let live_url = driver
@@ -490,7 +490,7 @@ pub(crate) fn write_back_relocated_selector(
 
 /// 在当前页面按 role + name 重新定位引用，返回**唯一**的 CSS 选择器。
 ///
-/// 重定位必须唯一。
+/// P1-13：重定位必须唯一。
 /// 旧实现返回第一个 role+name 匹配的候选：页面上有两个同名元素（列表里一排
 /// 「删除」、页头页脚各一个「提交」）时会把 @e 指到第一个，而且结果会被写回
 /// 快照缓存 —— 错一次就永久粘住，后续每个动作都打在错误的元素上。
@@ -684,7 +684,7 @@ pub(crate) async fn call_function_resolved(
             )
         })?;
     // 页面脚本抛异常时 CDP 仍然回 ok，只是没有 result、异常文本在 exceptionDetails 里。
-    // 旧实现不查它，所有页面异常统一退化成 "response missing value"。
+    // 旧实现不查它，所有页面异常统一退化成 "response missing value"（P3）。
     if let Some(message) = cdp_exception_text(step) {
         return Err(anyhow!("{steps}: {message}"));
     }
@@ -719,7 +719,7 @@ pub(crate) fn cdp_exception_text(step: &Value) -> Option<String> {
 ///
 /// 代价是它**无视遮挡**：元素被 cookie 弹窗 / 登录浮层 / 全屏 click-catcher 盖住时，
 /// `this.click()` 照样派发到元素本身，而真实用户点下去只会点到遮罩上。以前这里
-/// 直接返回 success，调用方完全无从得知（daemon 侧另一半）。
+/// 直接返回 success，调用方完全无从得知（v5 审阅 JS-06 的 daemon 侧另一半）。
 /// 现在顺带做一次命中测试，被遮住时把 blocked / covered_by 带回去，
 /// 由 finish_operation 提升成顶层 warnings。
 pub(crate) async fn dom_click(
@@ -796,7 +796,7 @@ pub(crate) async fn dom_fill(
         return {{ success: true, tag: el.tagName, mode: 'value', value_length: __value.length }};
       }}
       // role=textbox / role=searchbox 的自定义组件（div + 自管 caret）：只能靠 insertText。
-      // 旧实现无论成功与否都 return success:true，内容没写进去调用方也无从得知。
+      // 旧实现无论成功与否都 return success:true，内容没写进去调用方也无从得知（C1-03）。
       let inserted = false;
       let insert_error = null;
       try {{ inserted = document.execCommand('insertText', false, __value); }}
@@ -827,7 +827,7 @@ pub(crate) async fn dom_fill(
     let value = call_function_resolved(state, tab_id, object_id, &script, timeout).await?;
     if let Some(error) = value.get("error").and_then(Value::as_str) {
         // 读回不一致时把长度差一起带出来：「写失败」和「只写进去一半」是两种
-        // 完全不同的排障方向，只回一个 error 码看不出区别。
+        // 完全不同的排障方向，只回一个 error 码看不出区别（C1-03）。
         let lengths = (
             value.get("expected_length").and_then(Value::as_u64),
             value.get("actual_length").and_then(Value::as_u64),
@@ -879,7 +879,7 @@ async fn dom_mouse_click_cdp(
             tab_id,
             vec![
                 // 真实鼠标事件必须落在前台标签上：以前不发 bringToFront，扩展侧
-                // `allowFocus=false` 会静默跳过，鼠标事件打到后台标签仍报成功。
+                // `allowFocus=false` 会静默跳过，鼠标事件打到后台标签仍报成功（P0-02）。
                 json!({ "cmd": "cdp", "method": "Page.bringToFront", "allowFocus": true }),
                 json!({ "cmd": "cdp", "method": "DOM.resolveNode", "params": { "backendNodeId": backend } }),
                 json!({ "cmd": "cdp", "method": "Runtime.callFunctionOn", "params": { "objectId": "$1.object.objectId", "functionDeclaration": "function() { this.scrollIntoView({ block: 'center', inline: 'center' }); }", "returnByValue": true } }),
@@ -906,7 +906,7 @@ async fn dom_mouse_click_cdp(
         )
         .await?
     } else {
-        // （残留）：旧实现是 focus_scroll（一次 WS 往返 + 一次页面执行）
+        // C1-09（C-05 残留）：旧实现是 focus_scroll（一次 WS 往返 + 一次页面执行）
         // 再 DOM.getBoxModel（第二次往返）。两次之间页面可能重排（惰性图片撑开、
         // 吸顶条出现），量到的坐标与滚动落定后的真实位置对不上，真实鼠标就点到
         // 旁边去了。这里把 scrollIntoView + getBoundingClientRect 合并成**单个**
@@ -942,7 +942,7 @@ async fn dom_mouse_click_cdp(
         });
     if rect.is_none() {
         // 页面脚本在量位置时抛异常（元素被 React 卸载、getBoundingClientRect 被改写等）：
-        // 旧实现一律报 "no layout box"，把「页面报错」误诊成「元素不可见」（同族）。
+        // 旧实现一律报 "no layout box"，把「页面报错」误诊成「元素不可见」（P3 同族）。
         if let Some(message) = box_data
             .get("results")
             .and_then(Value::as_array)
@@ -989,7 +989,7 @@ async fn dom_mouse_click_cdp(
             None,
         )
     };
-    // 之后的往返结构（三条路径一致）：
+    // C1-09 之后的往返结构（三条路径一致）：
     //   第 1 批 = 定位 + scrollIntoView + 量 rect（一条 batch，页面侧一次执行完成）
     //   第 2 批 = Input.dispatchMouseEvent × 3（移动 / 按下 / 抬起）
     // 为什么不是一次往返：扩展的 batch 协议只支持把上一步的 objectId / nodeId
@@ -1001,7 +1001,7 @@ async fn dom_mouse_click_cdp(
     // 真遇到该场景应在扩展批协议里加「等滚动稳定」的原语，而不是再拆往返。
     // 三次事件合并成一条 batch：原来每次一个 WS 往返（还各带一次 alarm 抖动）。
     // 同时补 pointerType，避免部分站点依赖 pointer 事件判定真实用户操作。
-    // 两批之间可能被别的标签抢走前台（用户切换、扩展自身切页、站点
+    // ACT-11：两批之间可能被别的标签抢走前台（用户切换、扩展自身切页、站点
     // window.focus()），第二批必须再抢一次前台 —— 否则 Input.* 会打到后台标签，
     // 扩展侧标成 skipped 而命令仍可能被当成成功。该批只判成败、不按 index 取值，
     // 在最前面插入 bringToFront 不影响后续逻辑。
@@ -1093,7 +1093,7 @@ pub(crate) async fn focus_object(
     timeout: Duration,
 ) -> Result<()> {
     // 老脚本恒 `return true`，返回值被直接丢弃：对不可聚焦元素 `focus()` 是 no-op，
-    // 调用方却以为焦点已经进去了，随后 `dispatch_keys` 把按键打进 body。
+    // 调用方却以为焦点已经进去了，随后 `dispatch_keys` 把按键打进 body（C-01）。
     // 这里把落点算出来带回去，由调用方决定失败。
     // `getRootNode()` 兼顾 shadow DOM：document.activeElement 在那种情况下是宿主元素。
     let script = "function() { \
@@ -1161,7 +1161,7 @@ pub(crate) async fn dispatch_keys(
     }
     // 先**整体**解析、再逐个发送。`parse_key_segment` 是纯函数，没有副作用：
     // 旧实现边发边解析，靠后的键名写错时前几个键已经打出去了，既不能回滚、
-    // 错误里也不说「已经发了几段」，调用方重试就变成双打。
+    // 错误里也不说「已经发了几段」，调用方重试就变成双打（C-03）。
     let parsed: Vec<KeySegment> = segments
         .iter()
         .map(|segment| parse_key_segment(segment, platform))
@@ -1277,7 +1277,7 @@ pub(crate) fn key_spec(input: &str) -> Result<KeySpec> {
         "end" => ("End".to_string(), "End".to_string(), 35, None),
         _ if input.len() == 1 && input.chars().all(|c| c.is_ascii_alphabetic()) => {
             // 单字符字母必须按用户给的大小写原样发送：旧实现 key/text 都取 lower，
-            // 只有 code 用 upper，于是 `send-keys "A"` 实际输入的是小写 `a`。
+            // 只有 code 用 upper，于是 `send-keys "A"` 实际输入的是小写 `a`（P3）。
             // code 仍然保持 `KeyA` 形式（KeyboardEvent.code 不区分大小写）。
             let upper = input.to_ascii_uppercase();
             (
@@ -1316,7 +1316,7 @@ pub(crate) async fn dispatch_key_segment(
         key,
     } = segment;
     // 修饰键的 keyUp 必须无条件执行：CDP 的按键状态是浏览器级的，漏抬一次
-    // Ctrl/Shift/Meta，此后该标签的所有操作都等同按住修饰键。
+    // Ctrl/Shift/Meta，此后该标签的所有操作都等同按住修饰键（C-03）。
     // 所以「按下」逐条记录，「抬起」统一收尾，中间任何一步失败都不跳过释放。
     let mut active_bits = 0;
     let mut pressed: Vec<KeySpec> = Vec::with_capacity(modifiers.len());
@@ -1397,7 +1397,7 @@ pub(crate) async fn dispatch_key_event(
     if let Some(text) = text {
         params["text"] = json!(text);
     }
-    // 与挑战点击同一条判据 —— 扩展回的 `ok:false` 是失败，不是「已派发」。
+    // P1-12：与挑战点击同一条判据 —— 扩展回的 `ok:false` 是失败，不是「已派发」。
     let result = cdp_call(state, tab_id, "Input.dispatchKeyEvent", params, timeout).await?;
     result.into_ok("Input.dispatchKeyEvent")?;
     Ok(())
@@ -1460,7 +1460,7 @@ pub(crate) fn truncate_text(value: &str, max: usize) -> String {
     }
 }
 
-/// CDP 快照（AX 树）侧的「可操作角色」判定集。
+/// CDP 快照（AX 树）侧的「可操作角色」判定集（C-04）。
 ///
 /// 与 JS 快照（`assets/page_snapshot.js` 的 `OPERABLE` 集合）必须对齐，否则同一
 /// 页面两种模式下 `@e` 集合与编号不同。这里取**并集**：JS 侧的 `file` 已并入，
@@ -1489,7 +1489,7 @@ pub(crate) fn is_operable_role(role: &str) -> bool {
             | "switch"
             | "tab"
             | "treeitem"
-            // JS 快照 OPERABLE 里有 file（`<input type=file>`），CDP 侧补齐，
+            // C-04：JS 快照 OPERABLE 里有 file（`<input type=file>`），CDP 侧补齐，
             // 保证同一文件上传控件在两种模式下都能拿到 @e 引用。
             | "file"
     )
@@ -1529,7 +1529,7 @@ mod regression_tests {
         assert_eq!(strip_outer_quotes("\"a'"), "\"a'");
     }
 
-    /// 单字符字母按原样（大写）发送，`code` 仍是 `KeyX`。
+    /// P3：单字符字母按原样（大写）发送，`code` 仍是 `KeyX`。
     #[test]
     fn single_letter_keeps_its_case() {
         let upper = key_spec("A").expect("A");

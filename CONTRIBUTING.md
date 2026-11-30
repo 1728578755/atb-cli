@@ -105,6 +105,7 @@ E2E 占用 `18766` 与 `18767` 端口，必须串行执行。并行会互相抢�
 | 新增命令（0.8.0） | `focus` / `use` / `env` / `extensions` / `measure` / `userscript` 共 6 个顶层命令；`job tail` / `job result` 是子命令。新增命令必须同时进 `args.rs`、`cmd_schema.rs`、`README` 命令表与 `skills/atb/references/commands.md` |
 | `resolved_target` | 单目标页面命令顶层字段只增不改（`tab_id` / `session_key` / `url` / `title` / `browser_id` / `profile_id` / `browser` / `profile` / `active` / `visible`）；`/open` `/multi` `/run` `/batch` `/scrape` `/broadcast` 按设计不富化 |
 | 本轮新增 / 明确的 `error_code` | `target_ambiguous`（exit 2）、`permission_required` / `extension_outdated` / `focus_failed` / `inject_script_threw` / `exec_result_not_found` / `special_scheme_open_failed` / `daemon_outdated`（exit 1）、`unsupported_selector`（exit 2）；全部带 `hint` |
+| 2026-11-30 新增 `error_code` | `login_required`（`scrape` 跳登录页，exit 1，不重试）、`out_write_failed`（`exec --out` 写盘失败，exit 1）；`output_path_collision` 沿用旧码（多目标 `--out` 缺占位符，exit 2） |
 | optional 权限 | `management` 只能放 `optional_permissions`，由用户在扩展设置页授权；未授权时 `atb extensions` 返回 `permission_required`，不得静默降级 |
 | inject TTL | 新 daemon 的 `--persist` 默认 7200s；旧 daemon 不传 TTL 字段时扩展保持旧行为「永久」；永久必须显式 `--persist-forever --i-know-this-is-long-lived` |
 
@@ -147,19 +148,19 @@ docs(skill): rewrite failure handling table
 - [ ] 改过页面脚本时，`npm run sync:extension` 已执行且 `npm run check:extension` 通过
 - [ ] 文档里的版本锚点逐字未变，或已随版本一起更新
 - [ ] 中英 README 同步：改一边就改另一边
-- [ ] 行为、命令、契约、扩展或构建流程有变化时，相关文档与测试已同步更新
+- [ ] 行为、命令、契约、扩展或构建流程有变化时，[`AGENTS.md`](./AGENTS.md) 已按 §16 同步更新（开发信息权威入口）
 
 PR 描述写清三件事：改了哪一层、为什么改、怎么验证。输出或行为有变化时贴前后对比。
 
 ## 版本与发布
 
 - 版本唯一真相源是 `package.json`。
-- 改版本后跑 `npm run sync-version`，它按 [`scripts/version-docs.json`](./scripts/version-docs.json) 的落点清单改写 `Cargo.toml`、`README.md`、`README_EN.md` 等当前真相文档，并 `git add`；新增“当前版本”文档时必须把落点加进清单，否则守卫会空转。
-- 平台包清单必须四处一致：`package.json` 的 `optionalDependencies`、`scripts/platforms.json`、`.github/workflows/publish.yml` 的 matrix（由 `scripts/platforms.mjs` 生成）、`npm/bin/atb.js` 的平台解析。
+- 改版本后跑 `npm run sync-version`，它按 [`scripts/version-docs.json`](./scripts/version-docs.json) 的落点清单改写 `Cargo.toml`、`README.md`、`README_EN.md`、`AGENTS.md` 等当前真相文档，并 `git add`；新增“当前版本”文档时必须把落点加进清单，否则守卫会空转。
+- 平台包清单必须四处一致：`package.json` 的 `optionalDependencies`、`scripts/sync-optional-deps.mjs`、`.github/workflows/publish.yml` 的 matrix、`npm/bin/atb.js` 的 `platformPackageName`。
 - 扩展版本独立维护：改 `assets/atb_bridge/manifest.json`，同步文档里的版本断言。
 - 发布由 push tag `v*` 触发，也可手动 dispatch。workflow 构建 5 个平台包后发布 npm。
 
-`node scripts/sync-version.mjs` 同时校验 `package-lock.json` 与 `Cargo.lock` 的根包版本。锁文件不由它写入：前者用 `node scripts/sync-version.mjs --deps`，后者交给 cargo。
+`node scripts/sync-version.mjs` 同时校验 `package-lock.json` 与 `Cargo.lock` 的根包版本。锁文件不由它写入：前者用 `node scripts/sync-optional-deps.mjs`，后者交给 cargo。
 
 ## 文档规则
 

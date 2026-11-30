@@ -2,25 +2,25 @@
 // 生成与 AX 快照同形的可操作元素列表，每个元素带可直接复用的 CSS 选择器。
 // @e 引用在 daemon 侧会映射到这个选择器，后续动作走页面内执行，不再依赖 CDP。
 //
-// ---- shadow DOM / iframe 边界----
+// ---- shadow DOM / iframe 边界（v10 审阅 PG-02）----
 // 与 page_find.js 同一套口径：open shadow root 一起遍历（opts.shadowDom = auto|off），
 // 元素带 scope:'shadow' + pierce 选择器（"<host 路径> >>> <shadow 内相对路径>"），
 // page_action.js 的 __abcResolve 认这种写法。closed shadow root 页面 JS 不可达，
 // 只能靠 CDP pierce；iframe 的内容同样扫不到，两者都在回包里显式标注，
 // 不再用 ok:true + 空 items 假装「页面上没有可操作元素」。
 //
-// 选择器必须**唯一**：长度上限 + 只在撞上 id 时锚定，得到的是
+// 选择器必须**唯一**（v5 审阅 JS-01）：长度上限 + 只在撞上 id 时锚定，得到的是
 // 相对路径，在重复结构（卡片/列表/表格行）里指向第一个同构位置 —— @e 引用于是
 // 静默点错元素且返回 ok:true。这里逐层验唯一，不唯一就继续往上加祖先。
 // 唯一性只在**元素所属的 root** 内判定（shadow 里的同名路径在主文档可能重复）。
 //
-// 已知边界（协议级限制，本轮不修）：CDP 引擎只给可操作角色发 `@e`
+// C-04 已知边界（协议级限制，本轮不修）：CDP 引擎只给可操作角色发 `@e`
 // （ref_scheme=operable-only），本脚本给所有「有名字」的结构节点发 `@e`
 // （ref_scheme=all-named），非可操作节点（heading / img / label / generic 角色等）
 // 也会占号。两个引擎的 `@eN` **不保证指向同一元素**，跨模式复用 `@e` 前必须重新
 // snapshot；daemon 用回包里的 ref_scheme 区分口径。
 
-// ---- 入口挂载----
+// ---- 入口挂载（v11 审阅 P1-03 / v12 P1-3）----
 // 扩展侧每次调用前都重新注入本文件（background.js 的 handlePageOp），同一 world
 // 里会执行多次。classic script 顶层的 const/let 会跨脚本持久，第二次注入直接
 // 「Identifier ... has already been declared」早期错误 → 整个 pageOp reject
@@ -151,7 +151,7 @@ function __abcSnapCssPath(el) {
   return __abcSnapPath(el).selector;
 }
 
-/// 口令类字段的值不返回明文：快照会进 CLI 输出 / agent 上下文。
+/// 口令类字段的值不返回明文（v5 审阅 JS-10）：快照会进 CLI 输出 / agent 上下文。
 function __abcSnapSecretField(el) {
   if (!el || el.nodeType !== 1) return false;
   const type = String(el.type || '').toLowerCase();
@@ -160,7 +160,7 @@ function __abcSnapSecretField(el) {
   return /current-password|new-password|cc-number|cc-csc|one-time-code/.test(autocomplete);
 }
 
-// 派生文本掩码：口径与 page_find.js 的 __abcMaskDerived
+/// 派生文本掩码（PG-17 / v10 收口 A8）：口径与 page_find.js 的 __abcMaskDerived
 /// **逐字对齐**，两份文件语义相同但各留一份、各叫各的名字（见 page_action.js
 /// 头部的命名约定）。快照的 name 是**无障碍名**（可能来自 placeholder / label
 /// 正文），secret 字段上它常常就是半个明文（"请输入密码"、"卡号后四位"），必须一起掩码。
@@ -228,7 +228,7 @@ function __abcSnapName(el) {
 }
 
 // 可见性判断顺带把 rect 返回给调用方：回包里要用同一个 rect，以前在产出阶段
-// 又调一次 getBoundingClientRect（同一元素每轮只读一次布局）。
+// 又调一次 getBoundingClientRect（E1-14：同一元素每轮只读一次布局）。
 function __abcSnapRect(el) {
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
@@ -242,14 +242,14 @@ function __abcSnapshot(opts) {
   const maxItems = Math.max(1, Math.min(Number(opts.limit) || 400, 1000));
   // `offset`：跳过前 N 个可操作元素，从第 N+1 个开始返回（0 基，与 CLI 的 --offset 同义）。
   // 旧实现完全忽略 offset、永远从文档开头取 limit 条：daemon 侧只能本地切片，
-  // offset≥1000 时页面只给前 1000 条，切完一条不剩（深分页）。
+  // offset≥1000 时页面只给前 1000 条，切完一条不剩（P3 深分页）。
   const offset = Math.max(0, Math.floor(Number(opts.offset) || 0));
   const skipGeneric = opts.skipGeneric !== false;
   const interactiveOnly = opts.interactiveOnly === true;
   const shadowMode = __abcSnapShadowMode(opts);
   const shadow = __abcSnapShadowRoots(shadowMode);
   // XML / SVG 文档没有 body：旧实现拿到空列表后照样返回 ok:true + 0 条，
-  // 调用方于是以为「页面上没有可操作元素」，实际是这份脚本根本没看到内容。
+  // 调用方于是以为「页面上没有可操作元素」，实际是这份脚本根本没看到内容（P3）。
   // 结构不可用必须明确报错，而不是用一个空成功掩盖。
   if (!document.body) {
     return {
@@ -259,14 +259,14 @@ function __abcSnapshot(opts) {
       url: location.href,
       title: document.title,
       mode: 'js',
-      // JS 侧编号口径，见文件头「已知边界」。
+      // C-04：JS 侧编号口径，见文件头「已知边界」。
       ref_scheme: 'all-named',
       total: 0,
       truncated: false,
       items: []
     };
   }
-  // 与 Rust `is_operable_role` 对齐的 18 个角色（此前只有 11 个，
+  // C-04：与 Rust `is_operable_role` 对齐的 18 个角色（此前只有 11 个，
   // interactiveOnly 会漏掉 listbox / menuitem* / option / spinbutton / treeitem）。
   const OPERABLE = new Set([
     'button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox',
@@ -335,7 +335,7 @@ function __abcSnapshot(opts) {
       if (el.disabled) item.disabled = true;
       if (typeof el.checked === 'boolean' && (el.type === 'checkbox' || el.type === 'radio')) item.checked = el.checked;
       if (typeof el.value === 'string' && el.value && (tag === 'input' || tag === 'textarea' || tag === 'select')) {
-        // 口令类字段只回传占位符：快照会被写进 CLI 输出与 agent 对话上下文。
+        // 口令类字段只回传占位符：快照会被写进 CLI 输出与 agent 对话上下文（JS-10）。
         item.value = secret ? '•••' : el.value.slice(0, 160);
       }
       if (tag === 'select') {
@@ -352,9 +352,9 @@ function __abcSnapshot(opts) {
     url: location.href,
     title: document.title,
     mode: 'js',
-    // 与 CDP 引擎（operable-only）区分编号口径。
+    // C-04：与 CDP 引擎（operable-only）区分编号口径。
     ref_scheme: 'all-named',
-    // 扫描覆盖范围：iframe 内容扫不到，shadow 的 open/closed 也要说清。
+    // 扫描覆盖范围（PG-02）：iframe 内容扫不到，shadow 的 open/closed 也要说清。
     scope: shadow.roots.length > 0 ? 'main-frame+shadow' : 'main-frame-only',
     frame_count: __abcSnapFrameCount(),
     shadow_mode: shadowMode,
@@ -363,7 +363,7 @@ function __abcSnapshot(opts) {
     // 只有真的见到 open shadow root 才提示「可能有 closed root」：页面完全不用
     // shadow DOM 时无条件置 true，会让每一份 js 快照都被判成「覆盖不完整」。
     shadow_closed_unreachable: shadowMode === 'auto' && shadow.roots.length > 0,
-    // 显式回传分页窗口：daemon 侧据此确认「这一批的起点」而不是靠猜。
+    // 显式回传分页窗口：daemon 侧据此确认「这一批的起点」而不是靠猜（P3）。
     offset: offset,
     limit: maxItems,
     returned: items.length,
@@ -371,7 +371,7 @@ function __abcSnapshot(opts) {
     total: hasMore ? null : index,
     total_known: !hasMore,
     has_more: hasMore,
-    // next_offset 与「已消费候选数」严格对齐：序号只在通过全部过滤
+    // next_offset 与「已消费候选数」严格对齐（P1-11 复核）：序号只在通过全部过滤
     // （含 name 判定，E1-14b）之后才 +1，所以 offset+1 .. offset+items.length 这段
     // 一定是连续产出、没有空洞 —— 下一次从 next_offset+1 开始既不重复也不跳号。
     // 最后一批时 total === offset + items.length，与 items.length 自洽；还有下一批

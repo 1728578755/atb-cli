@@ -22,6 +22,8 @@
 | `inject --list` 有残留 / 持久注入过期 | TTL 与 `--remove` | 16 |
 | 截图截到别的标签 / 整页固定元素重复 | `captured_tab` 与 fixed/sticky | 17 |
 | `@1` 打错标签 | `@N` 与 `@latest` 语义 | 18 |
+| 每条命令都冷启动 / `daemon.persistent:false` | 调用方 Job Object 与 `atb daemon` | 19 |
+| `exec` 超时但目标在后台 | 先 `focus --tab <id>` 再重试 | 20 |
 
 ## 1. daemon 没起来
 
@@ -196,14 +198,14 @@ cp -r skills/atb/. ~/.workbuddy/skills/atb/
 atb schema --json
 ```
 
-## 12. 新增错误码（0.8.0）
+## 12. 新增错误码（0.8.1）
 
 | 错误码 | 症状 | 判断 | 处理 |
 | --- | --- | --- | --- |
 | `wait_js_failed` | `exec --wait-js` 返回 `ok:false`，但脚本已经执行 | 等待条件没满足；`js_return` 里可能已有结果，`wait.ok=false` / `matched=false` | 按失败处理，不要当成功继续；加 `--wait-timeout`、改谓词（保持轻量），或先 `wait` 再取结果 |
 | `challenge_probe_failed` | `challenge status` 返回 `probed:false`、`status_usable:false` | 挑战探测拿不到可用载荷：扩展断连、注入被拒、或页面已导航 | 重试一次；持续失败看 `atb doctor`，**不要**当成「没有挑战」继续操作 |
 | `host_not_allowed` | CLI 连 daemon 返回 403 | 请求的 `Host` 不是 `127.0.0.1` / `localhost` / `[::1]` | 用回环地址访问；不要用局域网 IP、自定义域名或反代主机名 |
-| `ws_backpressure` | 命令偶发失败，扩展侧卡顿 | 目前只把 pong 控制通道改成有界（`ATB_WS_OUTBOUND_MAX`），命令通道仍是 `unbounded`，所以该错误码目前是**预留**，正常不会出现 | 偶发卡顿等几秒重试；持续出现重载扩展或 `atb restart`；大量并发改用 `batch` 控制并发 |
+| `ws_backpressure` | 命令偶发失败，扩展侧卡顿 | v10 只把 pong 控制通道改成有界（`ATB_WS_OUTBOUND_MAX`），命令通道仍是 `unbounded`，所以该错误码目前是**预留**，正常不会出现 | 偶发卡顿等几秒重试；持续出现重载扩展或 `atb restart`；大量并发改用 `batch` 控制并发 |
 | `outcome_unknown` | 退出码 4，`outcome_unknown:true` | 请求已发出但响应丢失（超时/断连），动作**可能已执行** | 带同一个 `--idempotency-key` 重发；不要换 key 重试副作用命令；先 `status` 看会话是否还活着 |
 | `agent_no_default` | `target_lost`，`reason:"agent_no_default"` | `ATB_SESSION_ISOLATION=strict`，具名 agent 没有自己的默认目标 | 先 `atb open <url>` 建默认；或临时改回 `legacy`（`ATB_SESSION_ISOLATION=legacy`） |
 | `focus_failed` | `atb focus` 返回失败 | 标签可能已关闭、扩展过旧，或窗口/标签切换被浏览器拒绝 | `tabs --ids` 确认标签仍在；重载扩展；只想切标签不抢系统焦点时加 `--no-window` |
@@ -216,6 +218,8 @@ atb schema --json
 | `cdp_required` | `screenshot --require-cdp` 失败 | CDP 不可用（页面嵌了别的扩展 iframe，或 `ATB_NO_DEBUGGER=1`） | 去掉 `--require-cdp` 接受回落，或让用户临时关闭挡路扩展 |
 | `invalid_encoding` | `exec --file` / `inject --file` 失败 | 脚本文件不是 UTF-8 | 转成 UTF-8；或用 `--file -` 从 stdin 传入 |
 | `script_file_too_large` | 读取脚本文件失败 | 文件超过 `ATB_SCRIPT_FILE_MAX_MB`（默认 32MiB） | 拆成多个 `--file`，或提高 `ATB_SCRIPT_FILE_MAX_MB` |
+| `login_required` | `scrape` 某行失败，`error` 里是「登录墙」+ 真实 URL | 目标 302 到登录页（URL 含 `/login` / `passport` / `/signin`，或标题像登录页且正文极短） | **不要重试**（重试不会改变登录态）：换有登录态的 profile（`--browser` / `--profile`），或先手动登录后在同一 profile 重跑 |
+| `out_write_failed` | `exec --out` 返回 `ok:false` | 本地写盘失败（目录不可建、磁盘满、权限不足） | 看 `error` 里的绝对路径；换成可写目录后重试（命令本身可能已执行，副作用类脚本不要盲目重跑） |
 
 ## 13. 后台标签页懒加载 / 动画不触发
 
@@ -337,3 +341,40 @@ atb click --tab @1 --dry-run    # 先看 targets 再执行
 - 需要「刚才打开的那个」用 `@latest`；需要「列表第 1 个」才用 `@1`。
 - `use <tabId>` 之后，裸命令固定打到该标签；换目标时重新 `use`。
 - 多目标 `@1,@3` / `@1-@3` 已支持逐 token 解析，但仍建议先 `--dry-run` 核对 `targets`。
+
+## 19. daemon 被调用方回收（每条命令都冷启动）
+
+**症状**：每条 `atb` 命令都很慢（1~2 秒以上）、`status.uptime` 总是很小、日志里反复出现 `atb rust server listening on`；`status` 的 `daemon.persistent` 为 `false`（或直接看 `warning` 里「未脱离调用方的 Job Object」）。
+
+**判断**：Windows 上 CLI 用 `CREATE_BREAKAWAY_FROM_JOB` 拉起 daemon；调用方（智能体框架 / PowerShell / CI / 任务计划程序）的 Job Object 允许「关闭即杀」时，这个标志可能被拒绝（`ERROR_ACCESS_DENIED`）。CLI 会回退成普通 spawn，daemon 从此挂在那条 Job 里，CLI 一退出就被一起回收。回退时 stderr 会有一行 `warning:`；daemon 通过环境变量 `ATB_DAEMON_BREAKAWAY=fallback` 在 `/health` 里报 `daemon.persistent:false`。
+
+**处理**：
+
+```bash
+atb status                        # 看 daemon.persistent / warning / next_steps
+atb stop
+atb daemon                        # 在独立终端常驻（不挂在任何 Job Object 下）
+atb status                        # 确认 daemon.persistent: true 且 uptime 持续增长
+```
+
+- Unix 没有 Job Object，`persistent` 恒为 `true`，本节不适用。
+- 这是 OS 的 Job 策略，atb 不能自愈；只能换启动方式（独立终端 / 服务管理器）。
+- 不要靠反复 `atb restart` 解决：新 daemon 仍会被同一个 Job 回收。
+
+## 20. exec 超时但目标在后台
+
+**症状**：`exec` / `action` 返回 `exec_timeout`，hint 里以「目标标签页在后台（Chrome 会冻结后台标签的定时器）」开头；同一条脚本在前台标签秒回。
+
+**判断**：Chrome 会把后台标签的定时器节流到分钟级，并暂停 rAF / IntersectionObserver。脚本里有 `setTimeout` 等待、轮询或依赖渲染时，超时不是脚本写错，而是标签不可见。`resolved_target.active` / `visible` 为 `false` 就是后台。
+
+**处理**：
+
+```bash
+atb focus --tab <tab_id>          # hint 里给的是真实 tab_id，可直接复制
+atb exec '<同一个脚本>'
+atb exec '<同一个脚本>' --async    # 确实需要后台长任务时
+```
+
+- 先 `focus` 再重试，不要直接加大 `--timeout`：后台标签的定时器可能仍被节流到远超预算。
+- 已经超时的脚本可能还在跑：结果未知时先用 `atb job result <exec_id> --wait 60` 取回，不要盲目重放副作用脚本。
+- 后台长任务优先 `--async` + `job wait`，避免 CLI 侧超时。

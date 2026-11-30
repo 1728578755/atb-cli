@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 /// 外部命令（tasklist / powershell / ps / which）的最长等待时间。
 ///
 /// 这些命令都在「动手杀进程 / 确认进程是否还在」的关键路径上：一旦卡住（WMI 卡死、
-// 杀软拦截），调用方会无限期挂着。默认 5s 上限，超时就当查询失败处理。
-// 可用 `ATB_PROC_CMD_TIMEOUT_MS` 调整。
+/// 杀软拦截），调用方会无限期挂着。默认 5s 上限，超时就当查询失败处理（R1-06）。
+/// 可用 `ATB_PROC_CMD_TIMEOUT_MS` 调整（100..=60000，ROOT-08）。
 fn command_timeout() -> Duration {
     let millis = crate::settings::proc_cmd_timeout_ms();
     Duration::from_millis(millis)
@@ -33,7 +33,7 @@ fn command_timeout() -> Duration {
 ///
 /// 旧实现硬编码 900ms：慢机 / 冷启动下浏览器还没完成初始化就被判定为「参数没生效」，
 /// 或者反之太快把转发误判成失败。默认 800ms，可用 `ATB_LAUNCH_SETTLE_MS` 调整
-// 。
+/// （0..=10000，ROOT-08）。
 fn launch_settle() -> Duration {
     let millis = crate::settings::launch_settle_ms();
     Duration::from_millis(millis)
@@ -158,7 +158,7 @@ impl Kind {
                 Kind::Edge => "msedge.exe",
                 // Chromium 的二进制在 Windows 上也叫 chrome.exe
                 // （`resolve_exe` 打开的是 `Chromium\Application\chrome.exe`）。
-                // 这里返回 chromium.exe 会让 `instances` 永远空。
+                // 这里返回 chromium.exe 会让 `instances()` 永远空（P3）。
                 Kind::Chromium => "chrome.exe",
             }
         }
@@ -264,7 +264,7 @@ pub struct Executed {
 
 /// 启动失败的类别。
 ///
-// `run()` 过去对所有 `execute()` 失败都套同一句「确认装了扩展」的 hint，
+/// `run()` 过去对所有 `execute()` 失败都套同一句「确认装了扩展」的 hint（ROOT-02），
 /// 但真正的原因可能是枚举进程失败、新进程立刻退出、或关闭旧实例失败。按类别给
 /// 「下一步做什么」的提示，才不会再把人往错方向带。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,7 +341,7 @@ pub fn execute(
     let alive = running.iter().any(|item| item.pid == pid);
     if !alive {
         // 旧实例本来就带静默开关：新进程把 URL 转过去后退出，这是成功的转发，
-        // 不能报「参数没生效」——否则 `atb launch <url>` 永远打不开页面。
+        // 不能报「参数没生效」——否则 `atb launch <url>` 永远打不开页面（P3）。
         // 只在「没有要求重启」时成立：重启路径上进程退出说明关闭失败/参数没生效。
         if plan.already_silent && urls_requested && !restart {
             return Ok(Executed {
@@ -421,7 +421,7 @@ pub fn run(req: &Request) -> serde_json::Value {
 
     // 已经在用这条参数跑（进程命令行里有），再重启一次只会打断用户，直接如实回答。
     // 但**有 URL 时必须继续往下走**：早退会把 `atb launch https://example.com` 的
-    // URL 整个丢掉，只返回 launched:false 让调用方以为已打开。旧条件只看
+    // URL 整个丢掉，只返回 launched:false 让调用方以为已打开（P3）。旧条件只看
     // extra_args，不看 req.urls。
     if plan.already_silent && req.extra_args.is_empty() && req.urls.is_empty() {
         return json!({
@@ -503,7 +503,7 @@ pub fn run(req: &Request) -> serde_json::Value {
             }
         }),
         Err(fail) => {
-            // 按失败类别给「下一步做什么」。三种失败都可能发生在浏览器
+            // 按失败类别给「下一步做什么」（ROOT-02）。三种失败都可能发生在浏览器
             // 已经启动之后：枚举超时/新进程秒退时旧实例往往还在跑，所以提示里必须
             // 包含「先 stop / 检查实例」，否则用户会反复重试并把同一 profile 越搞越乱。
             let hint = match fail.kind {
@@ -596,7 +596,7 @@ fn spawn_detached(plan: &Plan) -> Result<std::process::Child> {
 
 /// 校验 `ATB_BROWSER_EXE`：必须是**普通文件**，而且当前平台能把它当程序执行。
 ///
-// 为什么不能只判 `exists()`/`is_file()`：
+/// 为什么不能只判 `exists()`/`is_file()`（P2-19）：
 /// - 目录、文本文件、符号链接目标缺失的路径都能通过 `exists()`，直到 `spawn` 才失败；
 ///   那时浏览器会话、临时 profile 都已经准备好，错误位置离真正原因很远；
 /// - `is_file()` 只解决「是目录」这一种，Windows 上把 `chrome.txt` 之类的非可执行
@@ -641,7 +641,7 @@ fn validate_browser_exe(path: &Path) -> Result<()> {
         use std::os::unix::ffi::OsStrExt;
         // `access(X_OK)` 用**当前进程的真实 uid/gid** 判断，比「任意一个执行位」准确：
         // 0644 root 文件、或 ACL 允许但 mode 位不匹配的文件，旧判定会给出相反结论
-        //。拿不到 C 字符串时退回 mode 位近似。
+        // （ROOT-14）。拿不到 C 字符串时退回 mode 位近似。
         let executable = match std::ffi::CString::new(path.as_os_str().as_bytes()) {
             Ok(value) => {
                 // SAFETY: `value` 以 NUL 结尾且在调用期间存活。
@@ -713,7 +713,7 @@ pub fn resolve_exe(kind: Kind) -> Result<PathBuf> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         // WSL 下 `which` 找到的是 Linux 侧浏览器（通常没装），用户真正想用的是
-        // Windows 侧那个（`/mnt/c/...`）。先探测挂载点，再退回 which。
+        // Windows 侧那个（`/mnt/c/...`）。先探测挂载点，再退回 which（ROOT-07）。
         if is_wsl() {
             for candidate in wsl_browser_candidates(kind) {
                 tried.push(candidate.display().to_string());
@@ -734,7 +734,7 @@ pub fn resolve_exe(kind: Kind) -> Result<PathBuf> {
             if let Some(output) = run_with_timeout(&mut command, command_timeout()) {
                 if output.status.success() {
                     // 不再 `from_utf8_lossy`：非 UTF-8 路径会被替换成 U+FFFD，随后
-                    // spawn 必然报「文件不存在」，错误位置远离真实原因。
+                    // spawn 必然报「文件不存在」，错误位置远离真实原因（ROOT-14）。
                     if let Some(path) = path_from_which_output(&output.stdout) {
                         return Ok(path);
                     }
@@ -805,7 +805,7 @@ fn wsl_browser_candidates(kind: Kind) -> Vec<PathBuf> {
 /// 把 `which` 的原始 stdout 转成 PathBuf，全程不经过 UTF-8。
 ///
 /// 旧实现 `String::from_utf8_lossy` 会把非 UTF-8 字节替换成 U+FFFD，得到的路径
-// 一定不存在。这里只取第一行并裁掉首尾 ASCII 空白。
+/// 一定不存在（ROOT-14）。这里只取第一行并裁掉首尾 ASCII 空白。
 #[cfg(all(unix, not(target_os = "macos")))]
 fn path_from_which_output(stdout: &[u8]) -> Option<PathBuf> {
     use std::ffi::OsStr;
@@ -865,7 +865,7 @@ pub fn default_user_data_dir(kind: Kind) -> Result<PathBuf> {
 /// 把相对路径按**调用进程**的 cwd 绝对化。
 ///
 /// 注意：`/launch` 是由常驻 daemon 执行的，daemon 由 CLI 以 `current_dir(home)`
-/// 拉起，所以这里的 cwd 很可能不是用户 shell 的 cwd。CLI 侧下发绝对的
+/// 拉起，所以这里的 cwd 很可能不是用户 shell 的 cwd（P3）。CLI 侧下发绝对的
 /// `--user-data-dir` 才是最优解；这里绝对化是为了至少不再把相对路径直接塞给浏览器
 /// （否则浏览器按自己的 cwd 解析，同一个参数在两次启动里可能指向不同 profile）。
 fn absolutize(path: &Path) -> Result<PathBuf> {
@@ -879,7 +879,7 @@ fn absolutize(path: &Path) -> Result<PathBuf> {
 /// 去掉尾部分隔符、`.` / `..`，方便做路径比较（Windows 上还要忽略大小写）。
 ///
 /// 栈空时遇到 `..` **必须保留**：`..\profile` 与 `profile` 是两个不同目录，旧实现
-/// 直接 `pop` 会把前者悄悄变成后者。
+/// 直接 `pop()` 会把前者悄悄变成后者（R1-05）。
 fn normalize(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -913,7 +913,7 @@ fn same_dir(a: &str, b: &Path) -> bool {
     let left = normalize(Path::new(a));
     let right = normalize(b);
     // Windows 与 macOS 的默认文件系统都大小写不敏感（NTFS / APFS），只按字节比较会
-    // 把 `C:/Prof` 与 `C:/prof` 当成两个目录 → 漏判实例冲突。Linux 保留
+    // 把 `C:/Prof` 与 `C:/prof` 当成两个目录 → 漏判实例冲突（ROOT-06）。Linux 保留
     // 精确比较（ext4 默认大小写敏感）。
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -1012,8 +1012,8 @@ fn instances_windows(kind: Kind) -> Result<Vec<Instance>> {
     // 到 PowerShell 手里就变成了 `-Filter name='chrome.exe'`（语法错误，静默返回空）。
     // 用 Where-Object 过滤，全程单引号，跨 shell 都稳。
     //
-    // 输出编码固定 zh-CN 系统默认 cp936，`--user-data-dir` 里的中文会变成
-    // mojibake，`same_dir` 比对失败 → 误判「没有实例在跑」。
+    // 输出编码固定 UTF-8：zh-CN 系统默认 cp936，`--user-data-dir` 里的中文会变成
+    // mojibake，`same_dir` 比对失败 → 误判「没有实例在跑」（P3）。
     let script = format!(
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; \
          Get-CimInstance Win32_Process | Where-Object {{ $_.Name -eq '{name}' }} | \
@@ -1023,7 +1023,7 @@ fn instances_windows(kind: Kind) -> Result<Vec<Instance>> {
     command
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .creation_flags_no_window();
-    // 超时：WMI 卡住时宁可如实报「查不到」，也不能让启动流程无限期挂着。
+    // 超时：WMI 卡住时宁可如实报「查不到」，也不能让启动流程无限期挂着（R1-06）。
     let Some(output) = run_with_timeout(&mut command, command_timeout()) else {
         return Err(anyhow!(
             "枚举浏览器进程超时（powershell 超过 {:?} 没有返回，ATB_PROC_CMD_TIMEOUT_MS 可调）。无法确认是否已有实例在跑，不能盲目启动",
@@ -1032,7 +1032,7 @@ fn instances_windows(kind: Kind) -> Result<Vec<Instance>> {
     };
     // PowerShell 失败时 stdout 一般是空的。旧实现只读 stdout，于是把「查询失败」
     // 当成「没有实例在跑」：`--restart` 不关旧实例、`count_alive` 恒 0，最后报
-    // 「启动参数没有生效」，把用户引向完全错误的方向。
+    // 「启动参数没有生效」，把用户引向完全错误的方向（P2-38）。
     if !output.status.success() {
         let code = output
             .status
@@ -1107,7 +1107,7 @@ fn unix_bundle_prefixes(kind: Kind) -> &'static [&'static str] {
 ///
 /// 只看 argv[0] 的可执行文件名（或 macOS 包前缀），不做裸子串匹配：旧实现用
 /// `command.contains("chromium")`，会把 `python3 -m http.server --directory
-/// ~/chromium-downloads` 也当成浏览器并 SIGTERM。
+/// ~/chromium-downloads` 也当成浏览器并 SIGTERM（P3）。
 // Windows 上生产代码走 Win32_Process.Name，这里只有单元测试用到；逻辑本身跨平台，
 // 所以不加 cfg 门，避免 Unix 的正确性只能靠 CI 验证。
 #[cfg_attr(windows, allow(dead_code))]
@@ -1238,7 +1238,7 @@ fn close_instances(kind: Kind, targets: &[Instance], force: bool) -> Result<Vec<
         ));
     }
     // 强杀：从上面那次核对到这里已经过去几秒，PID 更可能被复用。`signal_close` 会在
-    // 每个 `/F` 之前**再核一次**身份，临杀前发现不是那个浏览器的直接跳过。
+    // 每个 `/F` 之前**再核一次**身份，临杀前发现不是那个浏览器的直接跳过（R1-03）。
     skipped.extend(signal_close(kind, &live, true));
     if wait_gone(kind, &live, kill_wait_budget())? {
         return Ok(skipped);
@@ -1269,7 +1269,7 @@ fn reused_hint(skipped: &[u32]) -> String {
 /// 按「这个 PID 现在还是不是那个浏览器实例」把目标分成可操作 / 需跳过两组。
 ///
 /// 一次枚举就够了：`instances()` 已经按映像名筛过，再比对命令行里的
-/// `--user-data-dir`，不必每个 PID 起一个 tasklist/powershell。
+/// `--user-data-dir`，不必每个 PID 起一个 tasklist/powershell（R1-06）。
 /// 枚举失败时按「全都不是它」处理：宁可跳过、不杀，也不能误杀。
 fn split_by_identity(kind: Kind, targets: &[Instance]) -> (Vec<Instance>, Vec<u32>) {
     let running = instances(kind).unwrap_or_default();
@@ -1291,7 +1291,7 @@ fn split_by_identity(kind: Kind, targets: &[Instance]) -> (Vec<Instance>, Vec<u3
 /// 同一个实例的判定：PID 相同只是必要条件，命令行里的 `--user-data-dir` 也必须一致。
 ///
 /// 原实例带 profile 参数、现在这个 PID 的命令行却没有（或指向别的目录），说明 PID
-/// 已经被系统回收给别的进程，应当当作「已经退出」。
+/// 已经被系统回收给别的进程，应当当作「已经退出」（R1-04）。
 fn same_instance_command(expected: &str, actual: &str) -> bool {
     let Some(expected_dir) = flag_value(expected, "--user-data-dir") else {
         // 原实例本来就用默认目录，命令行里没有可比对的锚点，只能按 PID 认。
@@ -1353,7 +1353,7 @@ fn process_image_is_browser(kind: Kind, pid: u32) -> bool {
 /// 发信号前的身份核对：PID 可能已经被别的进程复用。
 ///
 /// 除了映像名，还要比对命令行里的 `--user-data-dir`：同机可能同时开着 Chrome 与
-/// Edge、或同一个浏览器的两个 profile，只看进程名不足以确认「还是不是它」。
+/// Edge、或同一个浏览器的两个 profile，只看进程名不足以确认「还是不是它」（R1-03）。
 #[cfg(target_os = "windows")]
 fn process_is_browser(kind: Kind, instance: &Instance) -> bool {
     match process_command_line(instance.pid) {
@@ -1405,7 +1405,7 @@ fn process_is_browser(kind: Kind, instance: &Instance) -> bool {
 ///
 /// 强杀（`/F` 或 SIGKILL）不可撤销，所以每个 PID 在动手前都**再核一次身份**：从
 /// `close_instances` 最初那次核对到这一刻可能已经过去好几秒，PID 完全可能被回收。
-/// 返回临杀前发现「已经不是这个浏览器」而跳过的 PID。
+/// 返回临杀前发现「已经不是这个浏览器」而跳过的 PID（R1-03）。
 fn signal_close(kind: Kind, targets: &[Instance], force: bool) -> Vec<u32> {
     let mut skipped = Vec::new();
     for item in targets {
@@ -1441,7 +1441,7 @@ fn count_alive(kind: Kind, targets: &[Instance]) -> Result<usize> {
     Ok(count_alive_in(&instances(kind)?, targets))
 }
 
-/// 在一份已有的枚举结果里比对，避免为每个目标重复启动枚举进程。
+/// 在一份已有的枚举结果里比对，避免为每个目标重复启动枚举进程（R1-06）。
 fn count_alive_in(running: &[Instance], targets: &[Instance]) -> usize {
     running
         .iter()
@@ -1458,7 +1458,7 @@ fn wait_gone(kind: Kind, targets: &[Instance], budget: Duration) -> Result<bool>
     let deadline = Instant::now() + budget;
     loop {
         // 一轮只枚举一次：PowerShell 冷启动本身就要几百毫秒，之前每 200ms 全量枚举
-        // 一次既拖慢关闭，也让轮询频率形同虚设。
+        // 一次既拖慢关闭，也让轮询频率形同虚设（R1-06）。
         let running = instances(kind)?;
         if count_alive_in(&running, targets) == 0 {
             return Ok(true);
@@ -1489,7 +1489,7 @@ mod tests {
 
     #[test]
     fn normalize_keeps_leading_parent_dir() {
-        // `..\x` 与 `x` 是两个不同目录，不能被折叠成同一个。
+        // `..\x` 与 `x` 是两个不同目录，不能被折叠成同一个（R1-05）。
         let normalized = normalize(Path::new("../x"));
         assert!(
             normalized.to_string_lossy().starts_with(".."),
@@ -1514,7 +1514,7 @@ mod tests {
         let original = r#""chrome.exe" --user-data-dir=C:/prof/a --no-first-run"#;
         let same = r#""chrome.exe" --user-data-dir=C:/prof/a --restore-last-session"#;
         let other = r#""chrome.exe" --user-data-dir=C:/prof/b --no-first-run"#;
-        // PID 被复用给「同一个 exe、但没有 profile 参数」的进程：视为已退出。
+        // PID 被复用给「同一个 exe、但没有 profile 参数」的进程：视为已退出（R1-04）。
         let without_profile = r#""chrome.exe" --no-first-run"#;
         assert!(same_instance_command(original, same));
         assert!(!same_instance_command(original, other));
@@ -1577,8 +1577,8 @@ mod tests {
 
     #[test]
     fn uses_dir_honors_explicit_flag() {
-        let dir = Path::new("C://temp//atb-lprof");
-        let command = r#""chrome.exe" --user-data-dir=C:/temp/atb-lprof --no-first-run"#;
+        let dir = Path::new("E://workbuddyspace//lprof");
+        let command = r#""chrome.exe" --user-data-dir=E:/workbuddyspace/lprof --no-first-run"#;
         assert!(uses_dir(command, dir, Some(Path::new("C://default"))));
         let other = r#""chrome.exe" --user-data-dir=E:/another --no-first-run"#;
         assert!(!uses_dir(other, dir, None));
@@ -1629,7 +1629,7 @@ mod tests {
             &chrome,
             &[]
         ));
-        // 旧实现按裸子串匹配，会把这行也当成浏览器并 SIGTERM。
+        // 旧实现按裸子串匹配，会把这行也当成浏览器并 SIGTERM（P3）。
         assert!(!command_uses_exe(
             "python3 -m http.server --directory /home/me/chromium-downloads",
             &["chromium"],
@@ -1653,7 +1653,7 @@ mod tests {
     #[test]
     fn chromium_process_name_matches_its_exe() {
         // resolve_exe 打开的是 `Chromium\Application\chrome.exe`，进程名必须一致，
-        // 否则 instances 永远为空。
+        // 否则 instances() 永远为空（P3）。
         assert_eq!(Kind::Chromium.process_name(), "chrome.exe");
     }
 
@@ -1661,7 +1661,7 @@ mod tests {
     #[test]
     fn same_dir_is_case_insensitive_on_default_filesystems() {
         // NTFS / 默认 APFS 都大小写不敏感：`C:/Prof` 与 `C:/prof` 是同一个目录，
-        // 漏判会导致实例冲突检测失败。
+        // 漏判会导致实例冲突检测失败（ROOT-06）。
         assert!(same_dir(
             "C:/Prof/User Data",
             Path::new("c:/prof/user data")
@@ -1671,7 +1671,7 @@ mod tests {
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn which_output_keeps_non_utf8_paths() {
-        // 非 UTF-8 字节不能被替换成 U+FFFD，否则返回的路径一定不存在。
+        // 非 UTF-8 字节不能被替换成 U+FFFD，否则返回的路径一定不存在（ROOT-14）。
         let mut raw = b"/opt/chr".to_vec();
         raw.push(0xFF);
         raw.extend_from_slice(b"ome\n");
@@ -1683,7 +1683,7 @@ mod tests {
 
     #[test]
     fn browser_exe_must_be_an_executable_file() {
-        // 目录：不是普通文件，必须在启动前就报 not_a_file。
+        // 目录：不是普通文件，必须在启动前就报 not_a_file（P2-19）。
         let dir = std::env::temp_dir();
         let err = validate_browser_exe(&dir).unwrap_err().to_string();
         assert!(err.contains("not_a_file"), "{err}");

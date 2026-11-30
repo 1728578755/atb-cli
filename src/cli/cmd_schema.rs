@@ -225,7 +225,7 @@ const ERROR_CODE_HINTS: &[(&str, &str, bool)] = &[
 ];
 
 /// 会把操作下发到扩展页面的命令：都可能收到 WS 下行通道的两类失败
-// 。集中在这里补，避免每加一条页面命令都漏。
+/// （CORE-11 背压 / BG-02 断连）。集中在这里补，避免每加一条页面命令都漏。
 const PAGE_OP_COMMANDS: &[&str] = &[
     "click",
     "mouse-click",
@@ -291,7 +291,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "--full": flag(),
             // --fields / --limit / --mine：精简输出三件套（未知字段 exit 2）。
             "--fields": opt("string"),
-            // clap 侧是 `Option<usize>`（无默认值）。以前写成 default 0，
+            // CLIC-08：clap 侧是 `Option<usize>`（无默认值）。以前写成 default 0，
             // Agent 照表传 `--limit 0` 会拿到空列表；这里改为无默认的可选整数。
             "--limit": opt("int"),
             "--mine": flag(),
@@ -342,7 +342,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         json!({
             "<subcommand>": { "type": "enum", "required": true, "enum": ["tab", "browser", "profile"] },
             "<arg>": required("string"),
-            // 子命令各自的必填位置参数与专属 flag（上层是扁平表，这里补细节）。
+            // CLIC-11：子命令各自的必填位置参数与专属 flag（上层是扁平表，这里补细节）。
             "<subcommand_args>": {
                 "tab": { "<arg>": required("string"), "--browser": opt("string"), "--profile": opt("string") },
                 "browser": { "<arg>": required("string") },
@@ -397,7 +397,7 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--include-hidden": flag(),
                 "--budget-ms": opt("number"),
                 "--max-nodes": opt("number"),
-                // daemon 侧 `ReadRequest.inner_text_limit`（DOM 节点数阈值，非字符数）。
+                // X-15：daemon 侧 `ReadRequest.inner_text_limit`（DOM 节点数阈值，非字符数）。
                 // 不传或传 0 → 页面用默认 30000；正整数由 daemon clamp 到 1000..=500000。
                 // 字符量看 --max-chars（daemon clamp 1000..=400000）；本项越小越偏向
                 // 近似可见文本（visible-approx：更快但可能少内容），是精度/速度旋钮。
@@ -457,7 +457,7 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--js": flag(),
                 "--interactive-only": flag(),
                 "--max-nodes": with_default("number", json!(0)),
-                // 保留无障碍树里的 generic 容器节点（默认跳过）。
+                // X-15：保留无障碍树里的 generic 容器节点（默认跳过）。
                 "--no-skip-generic": flag(),
             }),
             page_args(30.0),
@@ -488,11 +488,14 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--file": variadic("path", false),
                 "--max-bytes": opt("number"),
                 "--no-preflight": flag(),
-                // v11：clap 侧只接受 main/isolated（大小写不敏感），表里必须
+                // v11 P1-07：clap 侧只接受 main/isolated（大小写不敏感），表里必须
                 // 同步 enum，否则 `atb schema` 会告诉 Agent「任意字符串都行」。
                 "--world": with_enum("string", "main", &["main", "isolated"]),
                 "--frame": opt("int"),
                 "--all-frames": flag(),
+                // P2-3：大结果落盘；stdout 只留前 500 字预览。多目标必须带
+                // {tab} / {index} 占位符，否则 exit 2（output_path_collision）。
+                "--out": opt("path"),
             }),
             merge_args(wait_common.clone(), page_args(60.0)),
         ),
@@ -503,9 +506,12 @@ fn schema_entries() -> Vec<CmdSchema> {
             "extension_outdated",
             "invalid_world",
             "invalid_frame",
-            // 位置参数脚本与 --file 同时给。
+            // L1-13：位置参数脚本与 --file 同时给。
             "unsupported_combination",
-            // ：组合 wait 失败与受限页面必须能被调用方按码归类。
+            // P2-3：多目标 --out 缺占位符 / 写盘失败。
+            "output_path_collision",
+            "out_write_failed",
+            // ACT-01 / P2-4：组合 wait 失败与受限页面必须能被调用方按码归类。
             "wait_js_failed",
             // CONTRACT §3.2：页面禁 eval 时 daemon 回退 CDP，走到这里说明回退也失败。
             "wait_js_eval_blocked",
@@ -724,7 +730,7 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--confirm-ms": opt("number"),
                 "--frame": opt("int"),
             }),
-            // `challenge` 的 `--timeout` 在 clap 里是 `Option<f64>`（不传时由
+            // CLIC-09：`challenge` 的 `--timeout` 在 clap 里是 `Option<f64>`（不传时由
             // 服务端按 action 取默认：wait 30s / solve 120s）。以前复用了
             // `page_args(15.0)`，把「未指定」静默写成默认 15s，语义被这个表带偏。
             // 这里显式列三项通用参数，保留 `--timeout` 的「无可选默认」。
@@ -739,7 +745,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "target_not_found",
             "challenge_blocked",
             "wait_timeout",
-            // /：探测不可用与整条点击链超时。
+            // CHL-01 / CHL-10 / CHL-03：探测不可用与整条点击链超时。
             "challenge_probe_failed",
             "challenge_click_timeout",
             // CLI 侧把「超时未达成」改写成这个码（wait/solve 的终态判据）。
@@ -785,7 +791,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         &[
             "invalid_open_target",
             "invalid_timeout",
-            // open_target 解析器与 --wait-for 实际可发的码，以前表里漏了。
+            // DQ-01：open_target 解析器与 --wait-for 实际可发的码，以前表里漏了。
             "unsupported_scheme",
             "invalid_file_url",
             "unsupported_file_host",
@@ -793,7 +799,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "wait_for_timeout",
             "target_not_found",
             "target_out_of_range",
-            // --challenge-timeout 越界/非法。
+            // L1-06：--challenge-timeout 越界/非法。
             "invalid_argument",
             "no_tabs",
             "extension_outdated",
@@ -824,14 +830,14 @@ fn schema_entries() -> Vec<CmdSchema> {
             "--all-agents": flag(),
             "--dry-run": flag(),
         }),
-        // 清理任务 panic 不再算 timeout，回包必须有稳定码与 hint。
+        // P2-6：清理任务 panic 不再算 timeout，回包必须有稳定码与 hint。
         &["task_panicked"],
     );
     push(
         "back",
         "浏览器后退",
         page_args(30.0),
-        // 导航命令的超时校验发 invalid_timeout；目标解析发 invalid_argument。
+        // DQ-01：导航命令的超时校验发 invalid_timeout；目标解析发 invalid_argument。
         &[
             "no_tabs",
             "target_not_found",
@@ -863,7 +869,7 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--format": with_enum("string", "png", &["png", "jpeg", "webp"]),
                 "--quality": opt("int"),
                 "--full-page": flag(),
-                // CDP 主路径与拼图回落都按此上限截断（超出回 truncated:true）。
+                // ACT-05：CDP 主路径与拼图回落都按此上限截断（超出回 truncated:true）。
                 "--max-height": opt("int"),
                 // 2026-11-13：截图前等待与禁止静默降级。
                 "--settle-ms": opt("int"),
@@ -877,7 +883,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "output_path_collision",
             "no_tabs",
             "target_not_found",
-            // ：字节上限与调试器被占用。
+            // ACT-06 / ACT-08：字节上限与调试器被占用。
             "capture_too_large",
             "debugger_blocked",
             "page_protected",
@@ -887,7 +893,7 @@ fn schema_entries() -> Vec<CmdSchema> {
     );
     push(
         "save-pdf",
-        // +：`--max-height` 现在在常规 CDP 打印路径也生效（超出截断并回
+        // DIF-10 + ACT-05：`--max-height` 现在在常规 CDP 打印路径也生效（超出截断并回
         // truncated:true），不再只是图片型回落时的旋钮。
         "把当前页面另存为 PDF（--max-height 限制输出高度，CDP 主路径与图片型回落均生效）",
         merge_args(
@@ -906,7 +912,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "output_path_collision",
             "no_tabs",
             "target_not_found",
-            // ：超长页切片失败与输出字节上限。
+            // ACT-04 / ACT-06：超长页切片失败与输出字节上限。
             "pdf_too_tall",
             "capture_too_large",
             "debugger_blocked",
@@ -932,7 +938,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         "抓取页面网络请求",
         json!({
             "<subcommand>": { "type": "enum", "required": true, "enum": ["start", "list", "detail", "clear", "stop"] },
-            // detail 需要 request_id；list 支持 --filter/--limit。
+            // CLIC-11：detail 需要 request_id；list 支持 --filter/--limit。
             "<subcommand_args>": {
                 "start": {},
                 "list": { "--filter": opt("string"), "--limit": with_default("number", json!(100)) },
@@ -979,7 +985,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         "网络拦截：fetch / hook / mock / log",
         json!({
             "<subcommand>": { "type": "enum", "required": true, "enum": ["fetch", "hook", "log", "mock", "routes", "unroute", "reset"] },
-            // net 的必填位置参数按子命令区分（fetch <url> / mock|unroute <pattern>）；
+            // CLIC-11：net 的必填位置参数按子命令区分（fetch <url> / mock|unroute <pattern>）；
             // 扁平表只有 <subcommand>，Agent 不知道后面还要跟一个参数。
             "<subcommand_args>": {
                 "fetch": { "<url>": required("string") },
@@ -990,7 +996,7 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "unroute": { "<pattern>": required("string") },
                 "reset": {}
             },
-            // 只对 net fetch 生效的两个页面侧开关（其余子命令忽略）。
+            // X-15：只对 net fetch 生效的两个页面侧开关（其余子命令忽略）。
             "--credentials": with_enum("string", "include", &["include", "omit", "same-origin"]),
             "--no-parse-json": flag(),
             // 由反射测试补齐：net 是**扁平表项 + 子命令**，下面这些 flag 分散在
@@ -1032,7 +1038,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "no_tabs",
             "target_not_found",
             "invalid_argument",
-            // 每 profile 规则条数上限（page 引擎与 CDP 引擎同源校验）。
+            // P1-7：每 profile 规则条数上限（page 引擎与 CDP 引擎同源校验）。
             "too_many_rules",
             // 单条 body 超字节上限（与条数满同族，但语义不同：改 payload 而不是清规则）。
             "net_rule_too_large",
@@ -1065,7 +1071,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         &[
             "no_tabs",
             "target_not_found",
-            // ：文件名净化拒绝。
+            // CMD-05 / NET-10：文件名净化拒绝。
             "invalid_filename",
         ],
     );
@@ -1087,7 +1093,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         &[
             "no_tabs",
             "wait_timeout",
-            // 关闭自动认领后必须显式 --id。
+            // NET-08：关闭自动认领后必须显式 --id。
             "download_id_required",
         ],
     );
@@ -1099,7 +1105,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         json!({
             "<subcommand>": { "type": "enum", "required": true, "enum": ["list", "get", "wait", "cancel", "tail", "result"] },
             "<id>": optional("string"),
-            // get / wait / cancel 必须带 <id>（list 不需要）。
+            // CLIC-11：get / wait / cancel 必须带 <id>（list 不需要）。
             "<subcommand_args>": {
                 "list": { "--limit": with_default("number", json!(20)) },
                 "get": { "<id>": required("string") },
@@ -1114,7 +1120,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "--human": flag(),
             "--wait": opt("number"),
         }),
-        // 后台任务 panic 是 bug，不是超时；job get/wait 会看到该状态。
+        // P2-6：后台任务 panic 是 bug，不是超时；job get/wait 会看到该状态。
         &[
             "job_not_found",
             "wait_timeout",
@@ -1129,7 +1135,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "<file>": required("path"),
             "--continue-on-error": flag(),
         }),
-        // --continue-on-error 与文件里的 stop_on_error 冲突；invalid_steps = 文件格式错。
+        // L1-12：--continue-on-error 与文件里的 stop_on_error 冲突；invalid_steps = 文件格式错。
         &["file_not_found", "invalid_steps", "unsupported_combination"],
     );
     push(
@@ -1143,7 +1149,7 @@ fn schema_entries() -> Vec<CmdSchema> {
     );
     push(
         "broadcast",
-        // 路径绝对化默认开启；无同名 CLI flag，用 ATB_ALLOW_RELATIVE_OUT=1 保留旧行为。
+        // CMD-01：路径绝对化默认开启；无同名 CLI flag，用 ATB_ALLOW_RELATIVE_OUT=1 保留旧行为。
         "对所有或指定 browser/profile 并发执行同一操作（ATB_ALLOW_RELATIVE_OUT=1 可关闭输出路径绝对化）",
         json!({
             "<op>": required("string"),
@@ -1180,7 +1186,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         "status",
         "健康状态（退出码即结论）",
         json!({}),
-        // summary 直接当 error_code：这里列的是「一眼能分支」的那几种。
+        // summary 直接当 error_code（CLIC-18）：这里列的是「一眼能分支」的那几种。
         &[
             "daemon_not_running",
             "daemon_token_mismatch",
@@ -1310,7 +1316,7 @@ fn schema_entries() -> Vec<CmdSchema> {
             "--batch": with_default("number", json!(4)),
             "--timeout": with_default("number", json!(30.0)),
             "--group-title": opt("string"),
-            // 默认每个 URL 只写一条最终记录；逐次写法只在诊断时用。
+            // 默认每个 URL 只写一条最终记录；逐次写法只在诊断时用（P1-14）。
             "--record-attempts": flag(),
         }),
         &[
@@ -1318,6 +1324,8 @@ fn schema_entries() -> Vec<CmdSchema> {
             "no_tabs",
             "invalid_argument",
             "outcome_unknown",
+            // P2-2：目标站点 302 到登录页，重试同一命令不会成功（换有登录态的 profile）。
+            "login_required",
         ],
     );
 
@@ -1360,7 +1368,7 @@ pub(crate) fn cmd_schema(args: SchemaArgs, is_async: bool) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// 反射一致性测试
+// 反射一致性测试（P2-15）
 // ---------------------------------------------------------------------------
 //
 // 上面那张静态表是 `atb schema --json` 的唯一数据源，而 Agent 恰恰只信这张表：
@@ -1532,7 +1540,7 @@ mod schema_reflection_tests {
     }
 
     // -----------------------------------------------------------------------
-    // ：名称集合一致只是最低要求。
+    // CLIC-10 / DQ-05：名称集合一致只是最低要求。
     // 下面再逐项比对 default / type / enum / required / variadic / 位置参数，
     // 并断言命令总数；表里写错默认值（如 tabs --limit 默认 0）也会失败。
     // -----------------------------------------------------------------------
@@ -1586,7 +1594,7 @@ mod schema_reflection_tests {
             .collect()
     }
 
-    // 表里声明的 error_codes 至少要覆盖这些「实际会发」的码。
+    /// 表里声明的 error_codes 至少要覆盖这些「实际会发」的码（DQ-01 / CLIC-18）。
     ///
     /// 无法在测试里静态推导 daemon 端会发哪些码，所以这里列出本轮新增/易漂移的
     /// 关键对；新增分支时应同步往这里加一行。
@@ -1892,7 +1900,7 @@ mod schema_reflection_tests {
         }
     }
 
-    // v11：`--world` 只接受 main / isolated（大小写不敏感），非法值解析期 exit 2。
+    /// v11 P1-07：`--world` 只接受 main / isolated（大小写不敏感），非法值解析期 exit 2。
     ///
     /// exec 与 inject 都走扩展的 world 选择：自由字符串会被静默落成 MAIN，
     /// 用户以为切到了 isolated（不受页面 CSP 影响）其实没有。

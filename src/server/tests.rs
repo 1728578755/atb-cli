@@ -1,7 +1,7 @@
 use super::*;
 use axum::http::HeaderValue;
 
-// 测试用下行队列容量：给足空间，只有专门测背压的
+/// 测试用下行队列容量（CORE-11 之后通道有界）：给足空间，只有专门测背压的
 /// 用例才会用小容量把队列填满。
 const TEST_WS_QUEUE: usize = 64;
 
@@ -39,9 +39,10 @@ fn test_state_with_shutdown() -> (AppState, mpsc::UnboundedReceiver<()>) {
         ext_restart_seq: Arc::new(Mutex::new(HashMap::new())),
         cleanup_done: Arc::new(AtomicBool::new(false)),
         ext_warnings: Arc::new(Mutex::new(Vec::new())),
-        // 新增状态字段：与生产构造点保持同步。
+        // V8-03 / A1-09 新增状态字段：与生产构造点保持同步。
         idempotency: Arc::new(Mutex::new(HashMap::new())),
         late_results: Arc::new(Mutex::new(HashMap::new())),
+        daemon_persistent: true,
     };
     (state, shutdown_rx)
 }
@@ -87,6 +88,21 @@ fn insert_test_session(
         },
     );
     receiver
+}
+
+/// P1-3：`/health.daemon.persistent` 的判据。
+///
+/// 环境变量缺失时默认 `true`（Unix 没有 Job Object；老 CLI 也走 breakaway）；
+/// 只有 CLI 明确写 `fallback`（Windows 上 `CREATE_BREAKAWAY_FROM_JOB` 被拒）才是
+/// `false`。其它值（含空串、`ok`）都按常驻处理，不因为未知值误报。
+#[test]
+fn daemon_breakaway_env_defaults_to_persistent() {
+    assert!(daemon_breakaway_is_ok(None), "缺失时默认常驻");
+    assert!(daemon_breakaway_is_ok(Some("ok")));
+    assert!(!daemon_breakaway_is_ok(Some("fallback")));
+    assert!(!daemon_breakaway_is_ok(Some("  fallback  ")));
+    assert!(daemon_breakaway_is_ok(Some("")));
+    assert!(daemon_breakaway_is_ok(Some("unknown-value")));
 }
 
 #[test]
@@ -438,7 +454,7 @@ fn handshake_query_token_is_parsed_and_decoded() {
     assert_eq!(query_param(Some("token="), "token").as_deref(), Some(""));
     assert_eq!(query_param(None, "token"), None);
     assert_eq!(query_param(Some("token=abc"), "other"), None);
-    // query 语义里裸 `+` 不是空格；空格只能来自 `%20`。
+    // query 语义里裸 `+` 不是空格；空格只能来自 `%20`（A1-03）。
     assert_eq!(
         query_param(Some("token=a+b"), "token").as_deref(),
         Some("a+b")
@@ -451,7 +467,7 @@ fn handshake_query_token_is_parsed_and_decoded() {
 
 /// 两段式变更观察的「线上契约」：`tests/mock_extension.mjs` 靠
 /// `__abcMonitor__` 与 `status: 'watching'` 这两处字面量识别脚本并回包，
-// 改动这两个哨兵必须同步改 mock，否则 的守卫会红得莫名其妙。
+/// 改动这两个哨兵必须同步改 mock，否则 BUG-27 的守卫会红得莫名其妙。
 #[test]
 fn monitor_scripts_keep_their_wire_contract() {
     let start = monitor_start_script("monitor-1");
@@ -472,7 +488,7 @@ fn monitor_scripts_keep_their_wire_contract() {
     assert!(stop.contains("\"monitor-1\""), "令牌不匹配时判 superseded");
 }
 
-/// ：`track_inflight` 必须是最外层（401 也计入在途、请求结束后
+/// BUG-02 / CQ-07：`track_inflight` 必须是最外层（401 也计入在途、请求结束后
 /// 计数归零），但 401/403 属于「鉴权失败」**不是业务活动**，不能续期
 /// `last_activity`——否则拿着旧 token 的进程每次轮询都能把空闲计时清零。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -527,12 +543,12 @@ async fn unauthorized_api_request_is_tracked_and_released() {
     );
     assert!(
         probe.last_activity.lock().await.elapsed() >= Duration::from_secs(55),
-        "401 是鉴权失败不是业务活动：不能续期 last_activity"
+        "401 是鉴权失败不是业务活动：不能续期 last_activity（CQ-07）"
     );
     server.abort();
 }
 
-// 未授权请求必须被鉴权层短路，**既不能占位也不能写幂等缓存**。
+/// CORE-01：未授权请求必须被鉴权层短路，**既不能占位也不能写幂等缓存**。
 ///
 /// 旧层序是 `idempotency_replay` 在 `require_api_access` 外层：无 token 的 POST
 /// 先占位、401 被当成可回放结果缓存，随后带正确 token 的同 key 请求直接回放
@@ -885,7 +901,7 @@ async fn page_execution_reports_the_session_that_received_the_command() {
 fn pending_default_session_does_not_match_another_browser_tab() {
     let mut driver = DriverState {
         preferred_default_session_key: Some("browser-a:profile-a:42".to_string()),
-        // key 与时间戳必须同生共死，只有 key 的记忆现在视为无效。
+        // DQ-07：key 与时间戳必须同生共死，只有 key 的记忆现在视为无效。
         preferred_default_session_at: Some(epoch_secs()),
         ..DriverState::default()
     };
@@ -1188,7 +1204,7 @@ fn site_match_pattern_strips_query_and_keeps_regular_hosts() {
         site_match_pattern("https://example.com:8443/a?b=1#c").as_deref(),
         Some("*://example.com/*")
     );
-    // 以前 `starts_with("chrom")` 会误杀这两个正常域名。
+    // 以前 `starts_with("chrom")` 会误杀这两个正常域名（B-10）。
     assert_eq!(
         site_match_pattern("https://chromium.org/docs").as_deref(),
         Some("*://chromium.org/*")
@@ -1230,7 +1246,7 @@ fn net_hook_name_is_profile_scoped_and_stable() {
     assert_eq!(a, "__net_hook_dfbead77ec260ece");
 }
 
-// `--browser Edge` 同时命中 `Edge` 与 `Edge-Beta` 时必须报歧义，
+/// P1-07：`--browser Edge` 同时命中 `Edge` 与 `Edge-Beta` 时必须报歧义，
 /// 而不是按 default → latest → connected_at 静默挑一个。
 #[test]
 fn browser_label_ambiguity_is_reported_not_guessed() {
@@ -1268,7 +1284,7 @@ fn agent_identity_header_shape_is_validated() {
     assert!(!is_valid_agent_id(&"a".repeat(81)));
 }
 
-// `ext_ready.restartSeq` 必须能被取出来；字段缺失/类型不对时当作没上报。
+/// P1-11：`ext_ready.restartSeq` 必须能被取出来；字段缺失/类型不对时当作没上报。
 #[test]
 fn restart_seq_is_parsed_from_ext_ready() {
     assert_eq!(
@@ -1325,7 +1341,7 @@ fn multi_browser_hint_requires_two_browsers_and_implicit_target() {
 }
 
 // ---------------------------------------------------------------------------
-// / / / 补充用例
+// CORE-05 / CORE-07 / CORE-12 / CORE-06 / SEC-01 补充用例
 // ---------------------------------------------------------------------------
 
 /// 构造一条指定下行通道的测试会话（`insert_test_session` 自己建通道，覆盖不到
@@ -1376,7 +1392,7 @@ fn registry_with(keys: &[String]) -> std::sync::Mutex<HashSet<String>> {
     std::sync::Mutex::new(set)
 }
 
-// 会话已被新连接（conn 2）接管时，conn 1 送来的 Result 必须被丢弃，
+/// CORE-06：会话已被新连接（conn 2）接管时，conn 1 送来的 Result 必须被丢弃，
 /// 而且**不能**把 pending 取走——否则真正属于 conn 2 的结果永远没有接收者，
 /// 调用方只能拿到泛化的 RecvError。
 #[tokio::test]
@@ -1439,7 +1455,7 @@ async fn late_result_from_stale_generation_keeps_pending() {
     );
 }
 
-/// ：refresh 路径可能以 `conn_id = 0` 登记会话。旧判据
+/// CORE-05 / CORE-07：refresh 路径可能以 `conn_id = 0` 登记会话。旧判据
 /// `conn_id != 0` 直接 continue，这类会话永远清不掉（`/health.ready` 谎报、
 /// 空闲自杀判不出来）。现在必须按 sender 兜底。
 #[tokio::test]
@@ -1490,7 +1506,7 @@ async fn disconnect_cleanup_falls_back_to_sender_for_zero_conn_id() {
     cleanup_conn_sessions(&state, 7, &sender, &registry).await;
 }
 
-// 的反向断言：不同通道的 `conn_id = 0` 会话不能误伤
+/// CORE-05 的反向断言：不同通道的 `conn_id = 0` 会话不能误伤
 /// （sender 兜底必须真的比对通道，而不是「0 就清」）。
 #[tokio::test]
 async fn disconnect_cleanup_skips_zero_conn_id_other_sender() {
@@ -1518,7 +1534,7 @@ async fn disconnect_cleanup_skips_zero_conn_id_other_sender() {
     );
 }
 
-/// ：关机清理必须 drain 在途 oneshot（给结构化错误）、
+/// CORE-12 / CORE-09：关机清理必须 drain 在途 oneshot（给结构化错误）、
 /// 把 running job 标成 daemon_shutdown 终态，且重复调用保持幂等。
 #[tokio::test]
 async fn shutdown_cleanup_drains_pending_and_aborts_running_jobs() {
@@ -1579,7 +1595,7 @@ async fn shutdown_cleanup_drains_pending_and_aborts_running_jobs() {
     assert_eq!(again["skipped"], json!(true));
 }
 
-// 握手信任档位（纯函数）。默认 compat 必须保持旧行为，其余三档
+/// SEC-01：握手信任档位（纯函数）。默认 compat 必须保持旧行为，其余三档
 /// fail-closed 且拒绝原因带稳定 error_code。
 #[test]
 fn ws_handshake_trust_modes_enforce_identity() {
@@ -1637,10 +1653,10 @@ fn ws_handshake_trust_modes_enforce_identity() {
 }
 
 // ---------------------------------------------------------------------------
-// / / 补充用例
+// CORE-11 / CORE-09 / BG-02 / P1-4 补充用例
 // ---------------------------------------------------------------------------
 
-// 下行队列有界。满了必须给出 `ws_backpressure`（可重试），
+/// CORE-11：下行队列有界。满了必须给出 `ws_backpressure`（可重试），
 /// 对端关闭必须给出 `ws_disconnected`——两者都不能是"静默丢弃"或"无限等待"。
 #[tokio::test]
 async fn send_downstream_reports_backpressure_and_disconnect() {
@@ -1674,7 +1690,7 @@ async fn send_downstream_reports_backpressure_and_disconnect() {
     );
 }
 
-// WS 入站 90s 静默判定的纯函数。定时分支与单测共用同一个判据，
+/// CORE-09：WS 入站 90s 静默判定的纯函数。定时分支与单测共用同一个判据，
 /// 不会出现"测的和跑的两条线"。
 #[test]
 fn inbound_silence_turns_half_open_only_after_ninety_seconds() {
@@ -1688,7 +1704,7 @@ fn inbound_silence_turns_half_open_only_after_ninety_seconds() {
     assert!(inbound_is_half_open(Duration::from_secs(91)));
 }
 
-// `ws_hello` 的 proof 必须能用"配置里的 token"复算出来，
+/// BG-02：`ws_hello` 的 proof 必须能用"配置里的 token"复算出来，
 /// 且没配 token 时 `auth_required:false` + `proof:null`。
 #[test]
 fn ws_hello_proves_token_possession() {
@@ -1732,11 +1748,11 @@ fn ws_hello_proves_token_possession() {
     }
 }
 
-// 线协议固定向量：锁住 `nonce|extension_id` 的**拼接顺序与分隔符**。
+/// BG-02 线协议固定向量：锁住 `nonce|extension_id` 的**拼接顺序与分隔符**。
 ///
 /// 上面的 `ws_hello_proves_token_possession` 是自证（同一份 HMAC 算自己拼的串），
 /// 改分隔符/换顺序也测不出来。这条用固定 nonce 断言一条与三方对拍过的完整 proof：
-/// `src/hmac.rs` ↔ Node/OpenSSL `createHmac` ↔ 扩展 WebCrypto（`tests/closeout_ext.test.mjs`
+/// `src/hmac.rs` ↔ Node/OpenSSL `createHmac` ↔ 扩展 WebCrypto（`tests/v10close_ext.test.mjs`
 /// 里固化的 known-answer 是同一条向量）。任一侧改了 hex 大小写、补零或拼接格式，
 /// Rust 侧与 JS 侧会同时红，不必等真机。
 #[test]
@@ -1764,7 +1780,7 @@ fn ws_hello_wire_vector_matches_the_extension_known_answer() {
     );
 }
 
-// 空闲退出判定的单轮驱动（直接用生产函数 `idle_tick`）。
+/// CORE-09：空闲退出判定的单轮驱动（直接用生产函数 `idle_tick`）。
 ///
 /// 覆盖三条必须成立的语义：有扩展连接不退、有在途请求不退、都没有时走完
 /// 宽限期才退。
@@ -1840,7 +1856,7 @@ async fn idle_tick_keeps_running_until_nothing_is_connected() {
     ));
 }
 
-// `cleanup_conn_sessions` 重复调用必须幂等，且只收拾"本连接登记的"会话。
+/// CORE-09：`cleanup_conn_sessions` 重复调用必须幂等，且只收拾"本连接登记的"会话。
 #[tokio::test]
 async fn cleanup_conn_sessions_is_idempotent_and_owner_scoped() {
     let state = test_state();
@@ -1896,7 +1912,7 @@ async fn cleanup_conn_sessions_is_idempotent_and_owner_scoped() {
         .contains_key(&foreign_key));
 }
 
-// 连接已经收尾（登记表里没有它）之后才到的 tabs 快照，落库必须是
+/// P1-4：连接已经收尾（登记表里没有它）之后才到的 tabs 快照，落库必须是
 /// **已断开**，不能插成 active 的幽灵会话——否则 daemon 永不空闲退出。
 #[tokio::test]
 async fn snapshot_from_a_closed_connection_is_stored_as_disconnected() {
@@ -1971,7 +1987,7 @@ async fn snapshot_from_a_closed_connection_is_stored_as_disconnected() {
     let late = driver.sessions.get(&late_key).expect("迟到的会话仍要落库");
     assert!(
         late.disconnected_at.is_some(),
-        "连接已注销时快照晚到必须落成 disconnected（幽灵会话）"
+        "连接已注销时快照晚到必须落成 disconnected（P1-4 幽灵会话）"
     );
     assert!(
         driver
@@ -2000,7 +2016,7 @@ async fn idempotency_failing_probe() -> Response {
         .into_response()
 }
 
-/// ：失败响应不能进缓存，同 key 重发必须真的重跑
+/// DIF-01 / CORE-09：失败响应不能进缓存，同 key 重发必须真的重跑
 /// （否则幂等键会变成"永久失败锁"）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idempotency_does_not_cache_error_responses() {
@@ -2056,7 +2072,7 @@ async fn idempotency_slow_probe() -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
-/// ：同一个 key 并发时，只有首个请求真正执行，第二个等它的
+/// P0-01 / CORE-09：同一个 key 并发时，只有首个请求真正执行，第二个等它的
 /// 完成通知后回放（不能"两个都执行一次"）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idempotency_concurrent_same_key_executes_once() {
@@ -2107,7 +2123,7 @@ async fn idempotency_concurrent_same_key_executes_once() {
     server.abort();
 }
 
-/// /：首个请求被取消（客户端断开、task abort）时，
+/// CORE-02 / CQ-01 / CORE-09：首个请求被取消（客户端断开、task abort）时，
 /// `Pending` 占位必须由 Drop 守卫释放，否则同 key 会被永久钉在 504 上。
 #[tokio::test]
 async fn idempotency_pending_slot_is_released_when_the_lead_is_cancelled() {

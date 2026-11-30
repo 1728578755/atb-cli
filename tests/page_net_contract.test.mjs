@@ -1,4 +1,4 @@
-// page_net.js 的返回字段契约（上游）。
+// page_net.js 的返回字段契约（BUG-08 的上游）。
 //
 // daemon 侧持久化规则时要读「真实数组」，而页面脚本在不同 action 下把数组放在
 // 不同字段里：
@@ -6,11 +6,11 @@
 //   hook    / routes  → routes_list:<array>  （hook 没有 all）
 // 且 hook 的 routes 历史上是**计数**（数字），保留它只是为了不打断旧调用方。
 //
-// 这几条一旦漂移，daemon 要么存进一个数字、要么永远读到空数组—— 就是
+// 这几条一旦漂移，daemon 要么存进一个数字、要么永远读到空数组——BUG-08 就是
 // 「把 hook 的 routes 计数当数组存下去」造成的规则丢失。这里不靠读源码猜，直接
 // 把 page_net.js 放进 vm 执行，调用 __abcNet 观察真实回包。
 //
-// 每个逻辑用例都重建 context，不再共享模块级单例——否则前面的 route/
+// TST-13：每个逻辑用例都重建 context，不再共享模块级单例——否则前面的 route/
 // unroute 会改变后面断言看到的规则集合，用例顺序一变就红/绿翻转。
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -64,7 +64,7 @@ function createContext(beforeRun) {
 
 /// 每个用例的入口：真实取到 __abcNet 并记录它属于哪个 context。
 /// 返回 null 表示脚本没暴露入口——调用方必须显式判红，不能因为 `typeof` 不是
-// function 就跳过断言。
+/// function 就跳过断言（TST-01 的恒绿就是这么来的）。
 function loadPageNet(beforeRun) {
   const context = createContext(beforeRun);
   const fn = context.__abcNet || context.window.__abcNet;
@@ -164,7 +164,7 @@ const rule = { match: '/api/contract/*', status: 201, body: '{"ok":1}' };
 // 槽位定位是「按名字 + 描述符找」，不能退化成 window[name] 读取。否则页面放一个
 // 求值即报错/计数的 getter，我们每条命令都会踩上去 —— 那本身就是可检测的行为。
 // 关键：必须真的调用被测函数。旧写法在 `typeof probeNet !== 'function'` 时直接
-// 跳过调用，slotReads 天然是 0，整条断言恒绿。
+// 跳过调用，slotReads 天然是 0，整条断言恒绿（TST-01）。
 {
   let slotReads = 0;
   const loaded = loadPageNet((context) => {
@@ -181,7 +181,7 @@ const rule = { match: '/api/contract/*', status: 201, body: '{"ok":1}' };
   }
 }
 
-// ---- 用例 7：delete 能真的删掉入口 ----
+// ---- 用例 7：delete 能真的删掉入口（TST-13：旧断言在 delete 失败时也恒真） ----
 {
   const loaded = loadPageNet();
   const net = requireNet('delete 入口', loaded);

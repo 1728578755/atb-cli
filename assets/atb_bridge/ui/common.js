@@ -183,7 +183,7 @@
    * 为什么不能直接 query({active:true})：options 是标签页，popup 页面模式
    * （popup.html?page=1）也是标签页，而且它们自己就是当前窗口里 active 的那个。
    * 那样取到的 url 是 chrome-extension://，cookie 分区会把扩展 ID 当站点、
-   * 查询永远为空。两处必须共用同一套选取口径。
+   * 查询永远为空（P2-17）。两处必须共用同一套选取口径。
    */
   async function pickCookieTab() {
     const tabs = await chrome.tabs.query({ currentWindow: true });

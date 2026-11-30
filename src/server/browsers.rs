@@ -13,7 +13,7 @@ pub(crate) struct BrowserTarget {
     pub(crate) extension_version: Option<String>,
 }
 
-/// `/browsers` 的查询参数。
+/// `/browsers` 的查询参数（NET-18）。
 ///
 /// `force_refresh=true` 时跳过快照 TTL 缓存，强制向扩展拉一次（旧行为的逃生口）。
 #[derive(Debug, Deserialize, Default)]
@@ -23,7 +23,7 @@ pub(crate) struct BrowsersQuery {
     pub(crate) force_refresh: bool,
 }
 
-/// 上次成功拉取标签快照的单调时刻。
+/// 上次成功拉取标签快照的单调时刻（NET-18）。
 ///
 /// `browsers` 原本每次调用都强制拉一次快照：`atb browsers` / `status` 这类轮询命令
 /// 会不断打断扩展的 debugger 会话（每次刷新都要一次 tabs 往返），而且拉取失败时
@@ -33,7 +33,7 @@ static SNAPSHOT_REFRESHED_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mut
 
 /// 枚举当前所有 (browser, profile) 目标；每个组合取一个代表标签页。
 ///
-// 代表标签 = **数值最小的 tab_id**。旧实现取 `sessions.first()`，
+/// 代表标签 = **数值最小的 tab_id**（NET-18）。旧实现取 `sessions.first()`，
 /// 而 `groups` 的 value 来自 `HashMap::values()` 的迭代顺序——同一份状态多跑两次
 /// 可能给出不同的代表标签，`atb browsers` 的输出因此不可复现。
 pub(crate) async fn browser_targets(state: &AppState) -> Vec<BrowserTarget> {
@@ -82,7 +82,7 @@ pub(crate) async fn browsers(
     // 调用方据此判定「没有浏览器」——其实只是快照还没到（tabs 早已这样对齐）。
     // 只读档等待，避免浏览器真的没开时白等 5 秒。
     wait_for_sessions(&state, WAIT_SESSIONS_READ).await;
-    // 快照按 TTL 复用，不再每次强制拉取；`force_refresh` 可绕过。
+    // NET-18：快照按 TTL 复用，不再每次强制拉取；`force_refresh` 可绕过。
     let ttl = Duration::from_secs(crate::settings::browsers_snapshot_ttl_sec());
     let now = Instant::now();
     let cache_fresh = {
@@ -142,7 +142,7 @@ pub(crate) async fn browsers(
         "profile_count": targets.len(),
         "browsers": browsers,
         "targets": targets,
-        // 快照是否本次真的拉过、TTL 多长。调用方可据此判断 `targets`
+        // NET-18：快照是否本次真的拉过、TTL 多长。调用方可据此判断 `targets`
         // 是「刚查到的」还是「几秒内的缓存」。
         "snapshot_refreshed": refreshed,
         "snapshot_ttl_sec": ttl.as_secs(),

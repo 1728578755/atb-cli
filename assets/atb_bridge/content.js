@@ -10,7 +10,7 @@ if (window.__agentBrowserCliObserverCleanup) window.__agentBrowserCliObserverCle
 /**
  * 清理旧版本残留的角标节点。
  *
- * 只在 **top frame** 执行：manifest 里本脚本是 all_frames:true，
+ * 只在 **top frame** 执行（v10 审阅 PG-15）：manifest 里本脚本是 all_frames:true，
  * 旧实现无条件在每个 iframe 里跑 querySelectorAll('#atb-ind,#atb-style') 并 remove ——
  * 一是白付一次全文档查询（每个子框架一次），二是如果站点自己在 iframe 里用了
  * 同名 id（模板/第三方组件），会被我们删掉，属于越界改页面 DOM。
@@ -24,7 +24,7 @@ if (window.self === window.top) {
 }
 
 /**
- * 补做 persist_boot.js 没送达的持久注入。
+ * 补做 persist_boot.js 没送达的持久注入（v10 审阅 PG-09）。
  *
  * document_start 阶段 SW 常常还在启动（或刚被回收），persist-apply 消息会失败；
  * persist_boot 已本地重试 2 次，仍失败时把「URL → 条目名」写进
@@ -100,12 +100,12 @@ if (window.self === window.top) flushPersistPending();
 
   // 宿主 id 用中性名字：旧 id 本身就是现成的自动化指纹，不再复用。
   const HOST_ID='atb-status-host';
-  // 角标状态刷新策略（注释按实现写，不再宣称「纯事件驱动」）。
+  // 角标状态刷新策略（E1-15：注释按实现写，不再宣称「纯事件驱动」）。
   //
   // 早期版本每个 top frame 每 5s 无条件发一条 runtime 消息，等于把 MV3 的 Service Worker
   // 钉在常驻状态（30s 无活动才允许回收），多标签用户既费电也让 SW 生命周期失去意义。
   //
-  // 现在的行为：
+  // 现在的行为（v10 审阅 PG-08 修订）：
   //   1) 轮询与**渲染**解耦：只要角标实例还在且没被用户手动关闭，就保留一个 30s 的
   //      低频状态刷新；是否真的显示由「最近 10s 内有没有命令」决定；
   //   2) 旧实现用「当前是否可见」控制是否轮询 —— 角标因 10s 无命令而隐藏后轮询就停了，
@@ -204,7 +204,7 @@ if (window.self === window.top) flushPersistPending();
     /**
      * 只更新状态与**渲染**，不碰定时器。
      * 显示条件：已连接 + 用户没手动关闭 + 最近 10s 内有命令。
-     * 隐藏不等于「不轮询」—— 轮询由 ensurePolling 独立维持。
+     * 隐藏不等于「不轮询」—— 轮询由 ensurePolling 独立维持（PG-08）。
      */
     function setBadgeState(connected, detail, lastCommandAt) {
       // 手动关闭只在当前连接周期生效；断开后下次重新连接会再次显示。
@@ -287,7 +287,7 @@ if (window.self === window.top) flushPersistPending();
       if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
     }
     /**
-     * 轮询与显示解耦：只要角标实例还在、且没被用户手动关闭，就一直保留
+     * 轮询与显示解耦（PG-08）：只要角标实例还在、且没被用户手动关闭，就一直保留
      * 30s 的低频状态刷新；**是否渲染**由 setBadgeState 里的 activeRecently 决定。
      * 旧实现按「当前是否可见」启停轮询：角标因 10s 无命令而隐藏后轮询就停了，
      * 下一次命令若没有触发 visibility/focus（后台标签页 / 脚本直接下发的命令），

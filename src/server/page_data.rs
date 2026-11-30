@@ -28,7 +28,7 @@ pub(crate) async fn get_html(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        // 降级路径也必须再过一次 maxchars —— 页面侧 maxChars 只是请求值，
+        // NET-16：降级路径也必须再过一次 maxchars —— 页面侧 maxChars 只是请求值，
         // 老版本扩展 / 文本抽取都可能给回超预算的内容。
         return Ok(truncate_output(clean_text(&text), maxchars));
     }
@@ -128,7 +128,7 @@ pub(crate) async fn get_html(
     Ok(page)
 }
 
-/// 统一的 `maxchars` 二次截断。
+/// NET-16：统一的 `maxchars` 二次截断。
 ///
 /// 主路径与三条降级路径（text_only / 超大页面 / 页面侧 TOO_LARGE）都走这里，
 /// 避免「只有主路径截断、降级路径原样返回超长内容」。
@@ -160,7 +160,7 @@ pub(crate) fn clean_text(input: &str) -> String {
     out
 }
 
-/// 内部扩展命令的显式标记。
+/// 内部扩展命令的显式标记（NET-17）。
 ///
 /// 只有 daemon 自己构造的控制帧才带这个字段；用户脚本里自然写出的
 /// `{"cmd":"..."}` 不再被当成控制命令（以前会绕过 `wrap_user_script` 直接下发）。
@@ -206,7 +206,7 @@ const INTERNAL_CMD_WHITELIST: &[&str] = &[
 
 /// 这一段字符串是否是 daemon 内部的扩展控制命令。
 ///
-/// 旧判据只要求「JSON 形状 + 含 cmd」，用户脚本 `{"cmd":"..."}`
+/// NET-17：旧判据只要求「JSON 形状 + 含 cmd」，用户脚本 `{"cmd":"..."}`
 /// 会被原样直送扩展、绕过用户脚本包装与错误上抛；现在必须同时满足
 /// 1. 带显式内部标记 `__atb_internal_cmd: true`；
 /// 2. `cmd` 在内部白名单内。
@@ -249,7 +249,7 @@ pub(crate) fn internal_extension_cmd(mut command: Value) -> String {
 /// **先编译、后执行**：通道选择只依赖编译结果，不依赖运行期抛出的异常。
 /// 旧实现是「eval 抛 SyntaxError 且消息含 return/await 就用 AsyncFunction 重跑」——
 /// 用户脚本自己 `throw new SyntaxError('await ...')`、或先 POST 再抛错，都会导致整段脚本
-/// 执行两次（副作用翻倍），第二次侥幸成功还会把失败报成成功。
+/// 执行两次（副作用翻倍），第二次侥幸成功还会把失败报成成功（P0-03）。
 /// 现在：
 /// 1. 以 `return` 开头 → 脚本上下文必然 SyntaxError，直接走 AsyncFunction（静态判断）；
 /// 2. 其余先用 `new Function` 编译一次（**只编译不执行**），编译不过 = 顶层 await
@@ -276,7 +276,7 @@ pub(crate) fn wrap_user_script(script: &str) -> String {
   }}
   let __abcStarted = false;
   try {{
-    // 探针与用户代码拆成两次 eval，用户代码不再带任何前缀 ——
+    // ACT-13：探针与用户代码拆成两次 eval，用户代码不再带任何前缀 ——
     // 旧实现 `eval('__abcStarted = true;\n' + code)` 会让首行 `"use strict"`
     // 不再是「指令序言」（整段退化成非严格模式），行号也整体 +1。
     eval('__abcStarted = true');

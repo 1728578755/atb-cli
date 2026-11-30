@@ -4,10 +4,10 @@ use super::*;
 ///
 /// 只有「调用方没有自己的超时语义」的简单控制命令（cookies / frames /
 /// network 启停）才用它兜底；pageOp 等长命令一律传调用方的 timeout，
-/// 否则 `snapshot --timeout 300` 落到 CSP 回退通道上会被硬编码的 30s 截断。
+/// 否则 `snapshot --timeout 300` 落到 CSP 回退通道上会被硬编码的 30s 截断（C-13）。
 pub(crate) const DEFAULT_EXTENSION_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// payload 形状摘要：用于「扩展回了非对象」时的报错。
+/// payload 形状摘要：用于「扩展回了非对象」时的报错（NET-13）。
 ///
 /// 只带类型与一两个规模数字，不带内容——这里往往就是异常值本身，原样回显
 /// 会把一个几 MB 的字符串塞进错误消息。
@@ -55,7 +55,7 @@ pub(crate) async fn extension_control(
     if value.is_array() {
         return Ok(value);
     }
-    // 非对象 payload 一律判错：旧实现只在 `ok===false` 时报错，
+    // 非对象 payload 一律判错（NET-13）：旧实现只在 `ok===false` 时报错，
     // 扩展返回 null / 数组 / 纯字符串时被当成成功，调用方拿着 `Value::Null`
     // 继续往下走，最终表现成「命令成功但没有结果」。
     if !value.is_object() {
@@ -114,7 +114,7 @@ pub(crate) fn humanize_extension_error(raw: &str) -> String {
     text
 }
 
-/// `network_list` / `console_list` 的 limit 钳制。
+/// `network_list` / `console_list` 的 limit 钳制（NET-14）。
 ///
 /// 扩展侧对 `limit` 只有 `Math.max(1, ...)` 一级保护，daemon 以前原样透传，
 /// 于是 `--limit 1000000` 会让扩展把整份缓冲序列化回来。这里统一夹到 `[1, 500]`，
@@ -309,7 +309,7 @@ pub(crate) async fn console_start(
     .await;
     Json(match result {
         Ok(value) => {
-            // 把「本次 start 之前是否已经在采集」显式提到顶层。扩展在
+            // B8：把「本次 start 之前是否已经在采集」显式提到顶层。扩展在
             // idempotent 已运行时回 `already_running:true`，`console history`
             // 据此决定采样后要不要 stop（不能把别人开的采集停掉）。
             let already_running = value
@@ -351,7 +351,7 @@ pub(crate) async fn console_list(
     .await;
     Json(match result {
         Ok(value) => {
-            // 扩展的 `consoleList` 回 `{status:"started"|"stopped", count, logs}`
+            // B8：扩展的 `consoleList` 回 `{status:"started"|"stopped", count, logs}`
             // （没有 `active` 布尔）。这里补一个顶层的 `active`，让
             // `console history` 不必解析扩展私有字段；不认识 status 时给 null
             // （= 未知），调用方按「未知不擅自 stop」处理。

@@ -139,7 +139,7 @@ test('closed shadow root 里的 Turnstile：判为可交互，且不判 stalled'
 });
 
 test('真·closed shadow root：所有 DOM 查询为空，只靠 turnstile + _cf_chl_opt 仍能识别', () => {
-  // 上一个用例用 `present` 模拟一个隐藏响应字段（本质仍能 querySelector
+  // TST-11：上一个用例用 `present` 模拟一个隐藏响应字段（本质仍能 querySelector
   // 到）。真实形态是 closed shadow root —— 页面 JS 对 iframe/stage/响应字段
   // 一律查不到，只有 turnstile 实例、_cf_chl_opt 和编排脚本可见。
   const out = run({

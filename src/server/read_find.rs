@@ -39,7 +39,7 @@ pub(crate) async fn read_value(state: &AppState, req: ReadRequest) -> Result<Val
     // `innerTextLimit` 是 page_read.js 的**节点数**阈值（页面侧默认 30000），
     // 不是字符数：节点数 <= 该值时用 innerText 精确抽取，超过则退化为近似可见
     // 文本（textMode:'visible-approx'）。此前 daemon 侧根本没有下发通道，
-    // CLI 传什么都不会生效（read 侧）。
+    // CLI 传什么都不会生效（X-15 read 侧）。
     // - None 不下发，保持页面默认；
     // - `0` 视为「未指定」而不是「最小上限」：页面脚本的约定就是 <=0 用默认
     //   （见 page_read.js 的参数约定注释），把它夹成 1000 会让「顺手写 0」的
@@ -64,11 +64,11 @@ pub(crate) async fn read_value(state: &AppState, req: ReadRequest) -> Result<Val
         execute_page_js_with_target(state, &script, selector.clone(), true, timeout, &target).await;
     match executed {
         Ok(result) => {
-            // v11：页面脚本明确回 `ok:false`（非法选择器 / 找不到文档）时，
+            // v11 P1-06：页面脚本明确回 `ok:false`（非法选择器 / 找不到文档）时，
             // 旧实现照样包成顶层 `ok:true`，CLI 以退出码 0 结束 —— 调用方以为读到了。
             ensure_page_result_ok(&result, "read")?;
             let mut payload = page_payload(result, "page");
-            // 多浏览器并存且本次走隐式默认时，在顶层说明「默认落在哪个浏览器」。
+            // A2：多浏览器并存且本次走隐式默认时，在顶层说明「默认落在哪个浏览器」。
             attach_multi_browser_hint(state, &mut payload, &selector).await;
             if let Some(note) = &clamped_note {
                 payload["clamped"] = note.clone();
@@ -93,7 +93,7 @@ pub(crate) async fn read_value(state: &AppState, req: ReadRequest) -> Result<Val
                 "page": page,
                 "via": "no-eval",
             });
-            // 同一条 read 的降级路径也要给同样的提示（顶层附加字段）。
+            // A2：同一条 read 的降级路径也要给同样的提示（顶层附加字段）。
             attach_multi_browser_hint(state, &mut payload, &selector).await;
             if let Some(note) = &clamped_note {
                 payload["clamped"] = note.clone();
@@ -270,7 +270,7 @@ pub(crate) async fn wait_page(
 ) -> Json<Value> {
     touch(&state).await;
     // 等待超时的真实结论在内层 `ok` 上；用外层恒 true 的 `json_result` 会让
-    // `atb wait --selector .never` 退出码 0。
+    // `atb wait --selector .never` 退出码 0（P0-03）。
     Json(json_result_with_inner_ok(
         wait_value(&state, req, None).await,
     ))
@@ -285,7 +285,7 @@ pub(crate) async fn wait_value(
     req: WaitRequest,
     cancel: Option<&AtomicBool>,
 ) -> Result<Value> {
-    // `wait` 是唯一没做 clamp 的入口 —— `--interval 0` 会忙轮询把页面
+    // NET-07：`wait` 是唯一没做 clamp 的入口 —— `--interval 0` 会忙轮询把页面
     // 主线程占满，极大 / NaN 的 `--timeout` 会把 Duration 饱和成近乎无限等。
     // 统一在这里收敛，并把实际生效值回显在回包里（timeout / interval）。
     let mut req = req;
@@ -304,7 +304,7 @@ pub(crate) async fn wait_value(
     // 失败码要区分 js 条件与 selector/text 条件（下文的 `wait_failure_code`）：
     // 两者对调用方的含义不同（一个是谓词没成立，一个是元素/文本没出现）。
     //
-    // 模式优先级：js > selector > text > dom-stable > network-idle。
+    // A10 模式优先级：js > selector > text > dom-stable > network-idle。
     // 同时给多个条件时只执行优先级最高的那个，并在回包里用 `mode_used` 说明；
     // 不做 exit 2 拒绝，避免改变「selector + text 同时给」这类旧调用的行为。
     let js_condition = req
@@ -356,7 +356,7 @@ pub(crate) async fn wait_value(
     } else if let Some(text) = text.as_deref() {
         if req.visible {
             // `--text --visible` 以前被静默忽略（visible 只服务 selector 分支），
-            // 隐藏文案也判命中。这里直接生成「按文本节点回溯到元素、
+            // 隐藏文案也判命中（P2-05）。这里直接生成「按文本节点回溯到元素、
             // 再逐层判可见」的条件：不依赖页面脚本，也不改 assets/**。
             format!(
                 concat!(
@@ -451,7 +451,7 @@ pub(crate) async fn wait_value(
             frame_id: req.frame_id,
             ..Default::default()
         };
-        // 观察器是「一次注入、页面里等几十秒」——注入完就放锁。
+        // P1-07：观察器是「一次注入、页面里等几十秒」——注入完就放锁。
         // 旧实现让整段等待都占着会话串行锁：一个 `wait --selector .never`
         // （默认 30s）能把同一标签上的 read / click 全部堵到超时，
         // 而等待本身并不需要串行。锁不在手上，超时/取消也能尽快返回。
@@ -498,7 +498,7 @@ pub(crate) async fn wait_value(
             "tab_id": tab_id_of_session(&session_key),
             "session_key": session_key,
             "condition": condition,
-            // 回显实际生效的预算（可能已被 clamp）。
+            // NET-07：回显实际生效的预算（可能已被 clamp）。
             "timeout": req.timeout,
             "interval": req.interval,
             "matched": outcome.get("matched").cloned().unwrap_or(Value::Bool(false)),
@@ -507,11 +507,11 @@ pub(crate) async fn wait_value(
             "value": outcome.get("value").cloned().unwrap_or(Value::Null),
             "error": outcome.get("error").cloned().unwrap_or(Value::Null),
             "mode": outcome.get("mode").cloned().unwrap_or(json!("observer")),
-            // 说明本次实际执行的是哪个条件（多条件同时给时按优先级取一个）。
+            // A10：说明本次实际执行的是哪个条件（多条件同时给时按优先级取一个）。
             "mode_used": outcome.get("mode_used").cloned().unwrap_or(json!(mode_used)),
             "elapsed_ms": started.elapsed().as_millis() as u64,
         });
-        // dom-stable / network-idle 的诊断字段，以及 --text 的取样方式。
+        // A10：dom-stable / network-idle 的诊断字段，以及 --text 的取样方式。
         // 白名单重建：页面没给的字段保持“不出现”，不要用 null 占位。
         for key in [
             "reason",
@@ -561,7 +561,7 @@ pub(crate) async fn wait_value(
         "tab_id": session_key.rsplit(':').next().unwrap_or_default(),
         "session_key": session_key,
         "condition": condition,
-        // 回显实际生效的预算（可能已被 clamp）。
+        // NET-07：回显实际生效的预算（可能已被 clamp）。
         "timeout": req.timeout,
         "interval": req.interval,
         "matched": outcome.get("matched").cloned().unwrap_or(Value::Bool(false)),
@@ -576,7 +576,7 @@ pub(crate) async fn wait_value(
         "mode_used": outcome.get("mode_used").cloned().unwrap_or(json!("js")),
         "elapsed_ms": started.elapsed().as_millis() as u64,
     });
-    // `wait --js` 超时的最近 5 次求值（值或错误）。CDP 回退路径不记录
+    // A10：`wait --js` 超时的最近 5 次求值（值或错误）。CDP 回退路径不记录
     // 历史时也给空数组，保证超时回包的字段形状稳定。
     if let Some(history) = outcome.get("last_values").filter(|value| !value.is_null()) {
         body["last_values"] = history.clone();
@@ -590,7 +590,7 @@ pub(crate) async fn wait_value(
     {
         body["text_match_mode"] = mode.clone();
     }
-    // 结构化错误码原样上提（起 wait 也会产出 `wait_js_eval_blocked` /
+    // 结构化错误码原样上提（PG-04 起 wait 也会产出 `wait_js_eval_blocked` /
     // `wait_js_failed`）：CLI 只认 `error_code` 分支，别让等待失败退化成纯文本。
     if let Some(code) = outcome.get("error_code").filter(|value| !value.is_null()) {
         body["error_code"] = code.clone();
@@ -606,7 +606,7 @@ pub(crate) async fn wait_value(
     Ok(body)
 }
 
-// `wait --js` 的页面内观察器等待，额外收集最近 5 次求值。
+/// `wait --js` 的页面内观察器等待，额外收集最近 5 次求值（A10）。
 ///
 /// 与 [`wait_for_js_condition_with_target`] 的轮询/切片逻辑一致，差别只有两点：
 /// - 每次注入要求页面脚本记录 `last_values`（值或错误的安全摘要）；
@@ -864,7 +864,7 @@ pub(crate) fn wait_failure_code(is_js_condition: bool) -> &'static str {
     }
 }
 
-/// 页面脚本回包的 `ok:false` 必须提升为 daemon 失败。
+/// 页面脚本回包的 `ok:false` 必须提升为 daemon 失败（v11 P1-06）。
 ///
 /// `read` / `find` 以前只看 `execute_page_js*` 的 `Ok`，不看页面自己的结论：
 /// 非法选择器 / 文档没有 body 时页面回 `{ok:false,error_code:"invalid_selector"}`，
@@ -913,7 +913,7 @@ fn ensure_page_result_ok(result: &Value, op: &str) -> Result<()> {
 mod page_ok_contract_tests {
     use super::*;
 
-    // v11 契约：页面脚本回 `ok:false` 时 daemon 必须报失败，且 `error_code`
+    /// v11 P1-06 契约：页面脚本回 `ok:false` 时 daemon 必须报失败，且 `error_code`
     /// 原样保留（CLI 的 `is_usage_error_code` 会把它映射成退出码 2）。旧实现无条件
     /// 当成成功，非法选择器会以 `ok:true` + exit 0 结束。
     #[test]

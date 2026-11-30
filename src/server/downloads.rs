@@ -2,7 +2,7 @@ use super::*;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
-/// 每个调用方（agent）最近若干次 `download` 启动的下载 id。
+/// 每个调用方（agent）最近若干次 `download` 启动的下载 id（NET-08）。
 ///
 /// 旧实现每个 agent 只存**一个** id：同一 agent 连续发起 A、B 两个下载时，
 /// A 的 id 被 B 覆盖，`download-wait`（不带 `--id`）就去等 B 的文件；
@@ -65,7 +65,7 @@ const WINDOWS_RESERVED_NAMES: [&str; 22] = [
 /// 文件名保留的最大字符数（不含路径）。
 const MAX_DOWNLOAD_NAME_CHARS: usize = 180;
 
-/// 净化下载文件名。
+/// 净化下载文件名（NET-10）。
 ///
 /// 修的是「daemon 侧原样透传」：`--filename ../../etc/passwd` 会一路拼到
 /// `${dir}/${fileName}`，只剩 Chrome 兜底。这里在到达扩展之前就取 basename、
@@ -190,7 +190,7 @@ pub(crate) struct DownloadsRequest {
     /// wait 的超时（秒）与轮询间隔（秒）。
     pub(crate) wait_timeout: Option<f64>,
     pub(crate) interval: Option<f64>,
-    /// wait 超时时是否取消这条下载。缺省读
+    /// wait 超时时是否取消这条下载（NET-09）。缺省读
     /// `ATB_DOWNLOAD_CANCEL_ON_TIMEOUT`（默认 false，避免杀掉用户仍想要的文件）。
     #[serde(default, alias = "cancelOnTimeout")]
     pub(crate) cancel_on_timeout: Option<bool>,
@@ -208,7 +208,7 @@ pub(crate) async fn downloads(
     Json(req): Json<DownloadsRequest>,
 ) -> Json<Value> {
     touch(&state).await;
-    // wait 的超时 / interrupted 是业务失败，外层 ok 必须跟随内层。
+    // wait 的超时 / interrupted 是业务失败，外层 ok 必须跟随内层（B-02）。
     Json(json_result_with_inner_ok(
         downloads_value(&state, req).await,
     ))
@@ -234,7 +234,7 @@ pub(crate) async fn downloads_value(state: &AppState, req: DownloadsRequest) -> 
         if let Some(url) = req.url {
             payload["url"] = json!(url);
         }
-        // 文件名在 daemon 侧就净化：
+        // 文件名在 daemon 侧就净化（NET-10 / CMD-05 的 daemon 侧对应项）：
         // 旧实现原样拼进 `${dir}/${fileName}` 交给扩展，只剩 Chrome 兜底，
         // `--filename ../../x` 会写到下载目录之外。
         let mut filename_note: Option<Value> = None;
@@ -284,7 +284,7 @@ pub(crate) async fn downloads_value(state: &AppState, req: DownloadsRequest) -> 
                 object.insert("filename_sanitized".to_string(), note);
             }
         }
-        // 记住本次 start 的 id，供同一 agent 的 `download-wait` 精确认领。
+        // P1-06：记住本次 start 的 id，供同一 agent 的 `download-wait` 精确认领。
         if action == "start" {
             let id = data
                 .get("item")
@@ -301,9 +301,9 @@ pub(crate) async fn downloads_value(state: &AppState, req: DownloadsRequest) -> 
     // wait：在 daemon 侧轮询，避免扩展 Service Worker 在长下载期间被回收。
     let timeout = req.wait_timeout.unwrap_or(120.0).clamp(1.0, 3600.0);
     let interval = req.interval.unwrap_or(0.5).clamp(0.05, 5.0);
-    // 列表条数可配：固定 50 会让「较早的 id」落在窗口外，只能一路等到超时。
+    // 列表条数可配（NET-09）：固定 50 会让「较早的 id」落在窗口外，只能一路等到超时。
     let list_limit = crate::settings::download_wait_limit();
-    // 超时处理：默认只报超时，不取消——文件可能还在下，杀掉更难恢复。
+    // 超时处理（NET-09）：默认只报超时，不取消——文件可能还在下，杀掉更难恢复。
     let cancel_on_timeout = req
         .cancel_on_timeout
         .unwrap_or_else(crate::settings::download_cancel_on_timeout);
@@ -314,7 +314,7 @@ pub(crate) async fn downloads_value(state: &AppState, req: DownloadsRequest) -> 
     let mut polls: u64 = 0;
     let mut last: Value = Value::Null;
 
-    // 认领顺序：
+    // 认领顺序（NET-08）：
     // 1) `--id` 精确匹配（唯一可信的归属证明）；
     // 2) 本 agent 最近 N 次 `download` 启动的 id（VecDeque，新的优先）；
     // 3) 循环内再退回「最新一条仍在进行中」→「wait 期间新出现的记录」→「认领窗口内完成的记录」。
@@ -343,11 +343,11 @@ pub(crate) async fn downloads_value(state: &AppState, req: DownloadsRequest) -> 
     //
     // 旧实现直接取 `items.first()`：只要列表里还有一条**历史的** complete 记录，
     // 第一次轮询就命中并返回 `ok:true`——等待类命令的假成功比超时更难发现，
-    // 调用方会拿着一份旧文件当成本次下载的产物。
+    // 调用方会拿着一份旧文件当成本次下载的产物（B-16）。
     // 现在的规则：进循环时记下列表里的最大 id，之后只认「id 比基线大」的记录；
     // 唯一例外是**最新一条仍在进行中**（`download` 紧接着 `download-wait` 的常见路径）。
     //
-    // 上面这条规则修掉了假成功，却把主流路径变成了假超时：
+    // 上面这条规则修掉了假成功，却把主流路径变成了假超时（N1-01）：
     // `download && download-wait` 里目标条目在 wait 首轮就已存在（id == 基线），
     // 一旦完成就被 `id > 基线` 排除，兜底过滤器又把 complete/interrupted 排除，
     // 于是一路空转到 120s 超时。补两条通道：
@@ -369,7 +369,7 @@ pub(crate) async fn downloads_value(state: &AppState, req: DownloadsRequest) -> 
         .unwrap_or(0);
     loop {
         polls += 1;
-        // 每轮控制调用与 sleep 都必须吃「剩余预算」，否则声明 1s 的等待
+        // P1-06：每轮控制调用与 sleep 都必须吃「剩余预算」，否则声明 1s 的等待
         // 可能因为一次扩展往返就拖到 30s 以上（deadline 只在调用后检查）。
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -543,7 +543,7 @@ pub(crate) async fn downloads_value(state: &AppState, req: DownloadsRequest) -> 
     }
 }
 
-/// 组装 `download-wait` 的超时回包，必要时先取消这条下载。
+/// 组装 `download-wait` 的超时回包，必要时先取消这条下载（NET-09）。
 ///
 /// 旧实现超时只报一句 `download_wait_timeout`：临时文件留在磁盘里、
 /// 下载还在后台跑，调用方既拿不到产物也不知道该不该清理。`cancel_on_timeout`

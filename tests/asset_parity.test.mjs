@@ -1,4 +1,4 @@
-// 资源一致性守卫。
+// 资源一致性守卫（BUG-19 / N-02 / TST-02 / TST-17）。
 //
 // assets/page_*.js 是「源文件」，assets/atb_bridge/ops/page_*.js 是扩展里
 // 真正被 scripting.executeScript 注入的那一份。两份靠复制同步，历史上就出现过
@@ -6,7 +6,7 @@
 // 这里做逐字节比对，并给出差异偏移，方便定位。
 //
 // 页面清单不再手工维护：`assets/page_*.js` 出现一个新脚本就自动纳入比对，
-// 避免「新增 page_xxx.js 却忘了加进 PAGES」的静默漏洞。
+// 避免「新增 page_xxx.js 却忘了加进 PAGES」的静默漏洞（TST-17）。
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,7 +111,7 @@ if (!existsSync(challengePath)) {
 
 // 扩展版本漂移守卫：manifest.json 是唯一真相源。
 //
-// v6 的实锤：manifest 早已是 5.2.1，README 三处仍写「扩展 5.0.0」，用户按文档
+// v6 P3 的实锤：manifest 早已是 5.2.1，README 三处仍写「扩展 5.0.0」，用户按文档
 // 判断「我装的是不是新的」会得到错误结论。这里直接拿 manifest 的版本去比对文案。
 const manifest = JSON.parse(readFileSync(join(ASSETS, 'atb_bridge', 'manifest.json'), 'utf8'));
 const extVersion = manifest.version;
@@ -137,9 +137,9 @@ for (const [label, ok] of versionChecks) {
 
 // 更强的守卫：**当前文档**里出现的任何 `5.x.y` 都必须等于 manifest 版本。
 // 只查固定句式会漏掉「安装文档里 7 处 5.2.5」这种整篇漂移（v11 实测踩到）。
-// 历史记录（CHANGELOG_ARCHIVE）不在此列。
+// 历史快照（CODE_REVIEW_* / WORKLOG_* / REMEDIATION_* / CHANGELOG_ARCHIVE）不在此列。
 //
-// 清单来源：
+// 清单来源（TST-02）：
 //   1. scripts/version-docs.json 的 extension[] —— 打包脚本与文档共用同一份落点，
 //      新增文档自动纳入；文件缺失时回落到内置清单（离线 / 局部检出也能跑）。
 //   2. 内置清单必须包含 SECURITY.md / PRIVACY.md：这两份是用户与审计判断扩展

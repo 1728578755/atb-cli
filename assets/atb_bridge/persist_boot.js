@@ -8,7 +8,7 @@
     const allEntries = Object.entries(store.persistInjections || {});
     if (!allEntries.length) return;
 
-    // 过期条目不再重放。清理交给 SW（内容脚本不能直接写整份 map，
+    // B1：过期条目不再重放。清理交给 SW（内容脚本不能直接写整份 map，
     // 会覆盖并发的 persist）；这里只发一条消息、不等结果，绝不阻塞本次注入。
     const entries = allEntries.filter(([, entry]) => {
       if (!entry || typeof entry !== 'object') return false;
@@ -116,7 +116,7 @@
       }));
     if (!hits.length) return;
 
-    // 旧实现 `sendMessage(...).catch(()=>{})` —— 既不 await 也不看回包。
+    // v10 审阅 PG-09：旧实现 `sendMessage(...).catch(()=>{})` —— 既不 await 也不看回包。
     // document_start 阶段 SW 常常还在启动（或刚被回收），消息会失败；
     // 那时这页的持久注入就**永久丢失**了，连一条日志都没有。
     // 现在：await + 校验 ok / applied，本地重试 2 次（50/150ms 退避），

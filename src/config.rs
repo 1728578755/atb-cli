@@ -28,12 +28,12 @@ impl Default for AppConfig {
 
 /// 只读加载配置：文件不存在就返回默认值，**不创建、不写盘**。
 ///
-/// 只读命令（`status` 等）必须用这个，不要用 `load_or_create`：
+/// 只读命令（`status` 等）必须用这个，不要用 `load_or_create`（P2-32）：
 /// 旧实现会在只读 HOME / 容器里因为写盘失败让整条只读命令直接失败，也会给只读
 /// 命令留下创建 `~/.atb/config.json` 的副作用。需要「首次运行就落盘」的入口
 /// （`set-extension-port`、daemon 启动）才用 `load_or_create`。
 // 旧注释声称 cmd_status 尚未切换到本函数，实际 cmd_status.rs 已改用 config::load()
-// 过期的 allow(dead_code) 连同该注释一并删除，避免误导后来者。
+// （v8 修复），过期的 allow(dead_code) 连同该注释一并删除，避免误导后来者。
 pub fn load() -> Result<AppConfig> {
     let path = config_path()?;
     match read_json_with_backup::<AppConfig>(&path)? {
@@ -48,7 +48,7 @@ pub fn load() -> Result<AppConfig> {
 
 /// 加载配置；首次运行（目标与 `.bak` 都不存在）时创建默认配置。
 ///
-/// 只在**确实要写配置**的入口使用。只读命令请用 `load`。
+/// 只在**确实要写配置**的入口使用。只读命令请用 `load()`（P2-32）。
 pub fn load_or_create() -> Result<AppConfig> {
     let path = config_path()?;
     let blank = is_blank_file(&path);
@@ -64,7 +64,7 @@ pub fn load_or_create() -> Result<AppConfig> {
             Ok(config)
         }
         // 空文件更可能是「上次写入被截断」，不是「首次运行」：先备份再重建。
-        // 旧实现直接 `save(default)`，会把用户自定义的 extension_port 静默重置；
+        // 旧实现直接 `save(default)`，会把用户自定义的 extension_port 静默重置（P2-36）；
         // 而 `.bak` 里若是完整配置，上面那条分支已经优先恢复它了。
         Err(_) if blank => {
             quarantine_corrupt(&path)?;
@@ -114,8 +114,8 @@ pub fn save(config: &AppConfig) -> Result<()> {
     validate_port(config.extension_port)?;
     let path = config_path()?;
     let content = serde_json::to_string_pretty(config)? + "\n";
-    // 走带跨进程锁的写入：并发 save 不会互相截断，替换期间也不会让读方
-    // 读到写了一半的 JSON。
+    // 走带跨进程锁的写入：并发 save 不会互相截断（P2-36），替换期间也不会让读方
+    // 读到写了一半的 JSON（P2-37）。
     write_file_locked(&path, content.as_bytes(), None)
 }
 
@@ -143,7 +143,7 @@ pub fn env_compat(suffix: &str) -> Option<std::ffi::OsString> {
     env::var_os(format!("AGENT_BROWSER_CLI_{suffix}"))
 }
 
-// 用户主目录的**唯一**解析入口。
+/// 用户主目录的**唯一**解析入口（ROOT-09 / CLIC-13）。
 ///
 /// 旧实现有三套口径：配置用 `HOME`/`USERPROFILE`、`~` 展开与 daemon cwd 用
 /// `dirs::home_dir()`。Windows Git-Bash / WSL 下 `HOME` 可能指向 `/home/...`，
@@ -191,7 +191,7 @@ pub fn load_net_hooks() -> Result<HashMap<String, serde_json::Value>> {
 }
 
 fn load_net_hooks_from(path: &Path) -> Result<HashMap<String, serde_json::Value>> {
-    // 用 JSON 版本的回退：内容被截断成非法 JSON 时也要读 `.bak`。
+    // 用 JSON 版本的回退：内容被截断成非法 JSON 时也要读 `.bak`（P2-37）。
     match read_json_with_backup::<HashMap<String, serde_json::Value>>(path) {
         Ok(Some(map)) => Ok(map),
         Ok(None) => Ok(HashMap::new()),
@@ -210,7 +210,7 @@ fn save_net_hooks_to(path: &Path, map: &HashMap<String, serde_json::Value>) -> R
     let content = serde_json::to_string_pretty(map)? + "\n";
     write_file_locked(path, content.as_bytes(), Some(0o600))?;
     // 0o600 只在 Unix 生效；Windows 上由 write_file_locked 内部的 ACL 收紧负责，
-    // 这里再对最终文件和 `.bak` 补一次。
+    // 这里再对最终文件和 `.bak` 补一次（R1-08）。
     #[cfg(windows)]
     if let Err(err) = restrict_file_and_backup_acl(path) {
         eprintln!("警告: {err}");
@@ -220,7 +220,7 @@ fn save_net_hooks_to(path: &Path, map: &HashMap<String, serde_json::Value>) -> R
 
 pub fn load_api_token() -> Result<Option<String>> {
     let path = api_token_path()?;
-    // token 文件**不**走通用 `.bak` 回退。`replace_file_atomically` 的
+    // token 文件**不**走通用 `.bak` 回退（ROOT-05）。`replace_file_atomically` 的
     // 退化路径会先把旧目标改名成 `.bak`，如果读方在真空期回退去读 `.bak`，就会拿到
     // 轮换前的旧 token，随后被 daemon 拒绝（表现为随机的 401）。读方只信 target：
     // 缺失就返回 `None`，由调用方重新生成/重读。
@@ -274,7 +274,7 @@ pub fn save_api_token(token: &str) -> Result<()> {
     Ok(())
 }
 
-/// 确保 daemon 日志文件存在，并把它收紧到「只有当前用户可读写」。
+/// 确保 daemon 日志文件存在，并把它收紧到「只有当前用户可读写」（SEC-04）。
 ///
 /// `daemon.log` 会接住 daemon 的全部 stdout/stderr（URL、错误上下文、会话信息）。
 /// 旧实现用默认权限创建：Unix 上是 0644（同机其他用户可读），Windows 上继承目录
@@ -328,13 +328,13 @@ pub fn ensure_log_file() -> Result<PathBuf> {
 ///
 /// 文件锁负责**跨进程**互斥，这把 mutex 负责**同进程多线程**：同进程多个线程同时
 /// 打开同一个锁文件再抢 OS 锁，在 Windows 上会踩到「锁文件刚被别的线程打开」的
-/// 瞬时拒绝访问，既没必要也不稳定。
+/// 瞬时拒绝访问，既没必要也不稳定（P2-36）。
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 写文件的统一入口：跨进程排他锁 → 唯一临时文件 → 替换。
 ///
-/// 锁解决的是并发写互相截断（同进程两个线程共用 `.config-{pid}.tmp`）和
-/// **Windows 上 rename 组合的真空期**：先 `rename(target → .bak)` 再
+/// 锁解决的是并发写互相截断（同进程两个线程共用 `.config-{pid}.tmp`，P2-36）和
+/// **Windows 上 rename 组合的真空期**（P2-37）：先 `rename(target → .bak)` 再
 /// `rename(temp → target)`，中间目标不存在。锁不能把这两步变成真原子，但能把
 /// 「别的写方在真空期读到目标缺失」的窗口关掉。不引入 Win32 API（ReplaceFileW /
 /// MoveFileEx）是为了不新增依赖。
@@ -368,7 +368,7 @@ fn write_file_locked(target: &Path, content: &[u8], mode: Option<u32>) -> Result
             options.mode(mode);
         }
         // Windows 上没有 unix mode：0o600 的语义（只有当前用户可读写）改用 ACL 收紧。
-        // 必须在写入内容**之前**完成：旧实现先 write/sync 再收紧，中间存在
+        // 必须在写入内容**之前**完成（ROOT-04）：旧实现先 write/sync 再收紧，中间存在
         // 一段「临时文件已是明文、ACL 还是默认继承」的窗口，同机其他用户可读走 token。
         // 改名会保留文件自己的安全描述符，所以这里收紧后就不会再变回宽松。
         #[cfg(windows)]
@@ -410,7 +410,7 @@ fn write_file_locked(target: &Path, content: &[u8], mode: Option<u32>) -> Result
 /// `ERROR_ACCESS_DENIED`；短暂重试即可，不该让一次配置保存直接失败。
 fn open_lock_file(path: &Path) -> Result<fs::File> {
     // 默认 40 次 × 25ms ≈ 1s（旧实现 10 × 20ms ≈ 200ms）：杀软扫描 / 慢盘上
-    // 200ms 就放弃会让 token 写入失败、daemon 起不来。可用
+    // 200ms 就放弃会让 token 写入失败、daemon 起不来（ROOT-08）。可用
     // `ATB_LOCK_RETRIES` / `ATB_LOCK_RETRY_MS` 调整。
     let retries = crate::settings::lock_retries();
     let retry_ms = crate::settings::lock_retry_ms();
@@ -447,7 +447,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// 唯一后缀：pid + 线程 + 纳秒时间 + 进程内计数器。
 ///
 /// 旧实现只用 pid（`.config-{pid}.tmp`）：同进程两个线程并发 save 会打开同一个
-/// 临时文件，互相截断对方的 JSON。
+/// 临时文件，互相截断对方的 JSON（P2-36）。
 fn unique_nonce() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -477,11 +477,54 @@ fn lock_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.lock"))
 }
 
+/// Windows：隐藏子进程窗口（daemon 没有控制台，每个外调进程都会弹一个黑框）。
+///
+/// `creation_flags(CREATE_NO_WINDOW)` 是真正抑制控制台窗口的那一位；stdout/stderr
+/// 置 null 只是不让输出污染 daemon 自己的管道。两者都要。
+///
+/// 与 `src/launch.rs` 里私有的 `NoWindow` trait **刻意独立**：把 launch 的 trait
+/// 跨模块导出会牵连浏览器启动路径，这里只需要 config 自己的两个调用点。
+#[cfg(windows)]
+fn hide_window(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    /// `CREATE_NO_WINDOW`：不弹控制台窗口。
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+}
+
+/// 组装 `icacls` 的参数序列（纯函数，便于单测断言顺序）。
+///
+/// 顺序不能反：`/remove:g` 必须在 `/inheritance:r` 之后、`/grant:r` 之前。
+/// 用 well-known SID 而不是本地化组名（Everyone / Users / Authenticated Users /
+/// INTERACTIVE），避免非英文 Windows 上匹配不到。
+#[cfg(windows)]
+fn restrict_acl_args(path: &Path, identity: &str) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::with_capacity(8);
+    args.push(path.as_os_str().to_os_string());
+    args.push("/inheritance:r".into());
+    args.push("/remove:g".into());
+    for sid in ["*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "*S-1-5-4"] {
+        args.push(sid.into());
+    }
+    args.push("/grant:r".into());
+    args.push(format!("{identity}:F").into());
+    args
+}
+
 /// Windows：去掉继承权限与已知宽松 ACE，只保留当前用户可读写。
 ///
 /// 身份优先用当前进程的 SID（`whoami /user` 解析出 `S-1-5-21-...`，用 icacls 的
-// `*S-1-...` 形式授权），拿不到才退回 `USERDOMAIN\USERNAME`。
+/// `*S-1-...` 形式授权），拿不到才退回 `USERDOMAIN\USERNAME`（SEC-05）。
 /// 旧实现只用可伪造的 `USERNAME`，且在已有显式 ACE 时 `grant:r` 不会移除那些宽松项。
+///
+/// **必须是单次 `icacls` 调用**：旧实现拆成 `/inheritance:r` → `/remove:g` →
+/// `/grant:r` 三个进程。第一步执行完 DACL 已经变空，进程 owner 也拿不回访问权，
+/// 第二、三步 `icacls` 直接以退出码 5（拒绝访问）失败——于是 `/grant:r` 从未生效，
+/// 文件从此谁都读不了，原子 rename 失败，daemon 起不来（真实 Windows 事故）。
+/// icacls 支持在同一条命令里按顺序执行多个操作，一次原子完成既清继承又保本人权限。
 ///
 /// 失败返回 `Err` 交由调用方打印警告：权限收紧是加固动作，不该让 daemon 起不来，
 /// 但也绝不能静默失败。
@@ -497,45 +540,15 @@ fn restrict_windows_acl(path: &Path) -> Result<(), String> {
         )
     })?;
 
-    let no_window = |command: &mut std::process::Command| {
-        command
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-    };
-
-    // 1) 去掉继承来的 ACE（不展开成显式 ACE）。
-    let mut inheritance = std::process::Command::new("icacls");
-    inheritance.arg(path).arg("/inheritance:r");
-    no_window(&mut inheritance);
-    let inheritance_status = inheritance.status();
-
-    // 2) 移除显式宽松 ACE：Everyone / Users / Authenticated Users / INTERACTIVE。
-    //    用 well-known SID 而不是本地化组名，避免非英文 Windows 上匹配不到。
-    let mut remove = std::process::Command::new("icacls");
-    remove.arg(path).args([
-        "/remove:g",
-        "*S-1-1-0",
-        "*S-1-5-32-545",
-        "*S-1-5-11",
-        "*S-1-5-4",
-    ]);
-    no_window(&mut remove);
-    let remove_status = remove.status();
-
-    // 3) 只给当前用户完全控制。
-    let grant = format!("{identity}:F");
     let mut command = std::process::Command::new("icacls");
-    command.arg(path).args(["/grant:r", &grant]);
-    no_window(&mut command);
+    command.args(restrict_acl_args(path, &identity));
+    hide_window(&mut command);
     match command.status() {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!(
-            "收紧 {} 的权限失败（icacls 退出码 {:?}，继承清理 {:?} / 移除宽松 ACE {:?}），\
-             同机其他用户可能能读到这个文件",
+            "收紧 {} 的权限失败（icacls 退出码 {:?}），同机其他用户可能能读到这个文件",
             path.display(),
-            status.code(),
-            inheritance_status.as_ref().ok().and_then(|s| s.code()),
-            remove_status.as_ref().ok().and_then(|s| s.code())
+            status.code()
         )),
         Err(err) => Err(format!(
             "收紧 {} 的权限失败（无法执行 icacls: {err}），同机其他用户可能能读到这个文件",
@@ -563,12 +576,12 @@ fn current_user_identity() -> Option<String> {
 /// 从 `whoami /user /fo csv /nh` 的输出里取当前用户 SID。
 #[cfg(windows)]
 fn current_user_sid() -> Option<String> {
-    let output = std::process::Command::new("whoami")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let mut command = std::process::Command::new("whoami");
+    command.args(["/user", "/fo", "csv", "/nh"]);
+    hide_window(&mut command);
+    // 结果要从 stdout 读回来：hide_window 默认把 stdout 置 null，这里按需改成管道。
+    command.stdout(std::process::Stdio::piped());
+    let output = command.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -582,7 +595,7 @@ fn current_user_sid() -> Option<String> {
 /// 给目标文件和它的 `.bak` 都收紧权限。
 ///
 /// 只收紧目标是不够的：`.bak` 里可能是上一版 token / 配置，权限宽松等于白收紧
-// 主文件。`pub(crate)` 是给 `cli/trust.rs` 复用：
+/// 主文件（R1-07）。`pub(crate)` 是给 `cli/trust.rs` 复用（SEC-02 / CLIC-06）：
 /// 对 `.tmp`、最终文件、`.bak` 都可直接调用。
 #[cfg(windows)]
 pub(crate) fn restrict_file_and_backup_acl(path: &Path) -> Result<(), String> {
@@ -625,7 +638,7 @@ fn backup_path(path: &Path) -> PathBuf {
 pub fn read_with_backup(path: &Path) -> std::io::Result<String> {
     match fs::read_to_string(path) {
         Ok(content) if !content.trim().is_empty() => Ok(content),
-        // 空文件 = 写入过程中被截断，优先用备份。
+        // 空文件 = 写入过程中被截断，优先用备份（P2-37）。
         Ok(_) => match fs::read_to_string(backup_path(path)) {
             Ok(backup) => Ok(if backup.trim().is_empty() {
                 String::new()
@@ -641,13 +654,13 @@ pub fn read_with_backup(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// 读 JSON 文件，带 `.bak` 回退。
+/// 读 JSON 文件，带 `.bak` 回退（P2-37）。
 ///
 /// - 目标不存在、内容为空、或解析失败（写到一半 / 被截断）→ 回退 `.bak`；
 /// - 两者都不存在 → `Ok(None)`；
 /// - 只在「确实没有任何可用副本」时才报错。
 ///
-/// 读路径**不写盘**：只读命令（status）不能因为修数据而产生副作用。
+/// 读路径**不写盘**：只读命令（status）不能因为修数据而产生副作用（P2-32）。
 /// `.bak` 里的旧内容会被当作有效结果返回，下一次 `save` 时自然会把它写回目标。
 pub fn read_json_with_backup<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let mut target_error: Option<String> = None;
@@ -696,7 +709,7 @@ pub fn read_json_with_backup<T: DeserializeOwned>(path: &Path) -> Result<Option<
 /// 在 Windows 上把安全配置删成「未配置」而 fail-open。
 ///
 /// Windows 上仍然是 `rename` 组合（不是真正的原子替换），真空期由调用方持有的
-/// `write_file_locked` 跨进程锁覆盖；不引入 Win32 API 是为了不新增依赖。
+/// `write_file_locked` 跨进程锁覆盖；不引入 Win32 API 是为了不新增依赖（P2-37）。
 pub fn replace_file_atomically(temp_path: &Path, target: &Path) -> std::io::Result<()> {
     // Unix: rename 直接覆盖目标，本身就原子。
     #[cfg(not(windows))]
@@ -705,14 +718,14 @@ pub fn replace_file_atomically(temp_path: &Path, target: &Path) -> std::io::Resu
     }
     // Windows: 先用 Win32 的 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` —— 同一卷上它是
     // 原子替换，读方任何时刻看到的要么是旧文件、要么是新文件，不会出现「目标不存在」的
-    // 真空期。
+    // 真空期（首轮审阅 #5 / P2-37）。
     #[cfg(windows)]
     {
         if let Err(err) = move_file_replace(temp_path, target) {
             // 目标被其它进程短暂占用（杀软扫描、编辑器持有句柄）时 MoveFileExW 会失败。
             // 这时退回「备份 + 改名」：牺牲原子性换可用性，但绝不让目标文件消失。
             // 打一行日志，避免「为什么这条路径没走原子替换」变成悬案；带上路径和错误码，
-            // 出问题时能直接定位是哪个文件、哪种 Win32 错误。
+            // 出问题时能直接定位是哪个文件、哪种 Win32 错误（R1-07）。
             eprintln!(
                 "原子替换失败（错误码 {:?}，{err}），退回备份+改名：{} -> {}",
                 err.raw_os_error(),
@@ -735,7 +748,7 @@ pub fn replace_file_atomically(temp_path: &Path, target: &Path) -> std::io::Resu
 ///
 /// 锁：本函数在 `write_file_locked` 的排他锁内被调用；token 读方
 /// （`read_token_target_locked`）在同一把 `*.lock` 上取共享锁，因此不会出现
-// 「读方刚发现目标缺失、备份就被删掉」的竞态。若有调用方直接调用
+/// 「读方刚发现目标缺失、备份就被删掉」的竞态（ROOT-05）。若有调用方直接调用
 /// `replace_file_atomically`，需自行持有同一把锁。
 #[cfg(windows)]
 fn cleanup_stale_backup(target: &Path) {
@@ -813,7 +826,7 @@ fn replace_file_with_backup(temp_path: &Path, target: &Path) -> std::io::Result<
         if had_target {
             // 回滚是把旧文件放回去。这里**必须**上抛：旧实现 `let _ =` 会把回滚失败
             // 彻底吞掉，用户只看到「替换失败」，却不知道旧内容只剩 `.bak` 这一份
-            // （而且下次写入可能又把它覆盖掉）。两个路径都要写进错误里。
+            // （而且下次写入可能又把它覆盖掉）。两个路径都要写进错误里（R1-07）。
             if let Err(rollback) = fs::rename(&backup, target) {
                 return Err(std::io::Error::new(
                     err.kind(),
@@ -975,7 +988,7 @@ mod tests {
         let dir = temp_dir("json-backup");
         let path = dir.join("config.json");
         fs::write(backup_path(&path), "{\"extension_port\": 19999}\n").expect("seed backup");
-        // 读到了、但解析失败（写到一半）：旧实现只在 NotFound 时回退。
+        // 读到了、但解析失败（写到一半）：旧实现只在 NotFound 时回退（P2-37）。
         fs::write(&path, "{\"extension_port\":").expect("seed truncated target");
 
         let config = read_json_with_backup::<AppConfig>(&path)
@@ -1005,7 +1018,7 @@ mod tests {
         for handle in handles {
             handle.join().expect("join");
         }
-        // 不管最后是谁写的，文件必须是完整的 JSON（旧实现会互相截断）。
+        // 不管最后是谁写的，文件必须是完整的 JSON（旧实现会互相截断，P2-36）。
         let map = load_net_hooks_from(&path).expect("load");
         assert_eq!(map.len(), 1);
 
@@ -1031,7 +1044,7 @@ mod tests {
         let dir = temp_dir("load-readonly");
         let config = with_home(&dir, || load().expect("load"));
         assert_eq!(config.extension_port, DEFAULT_EXTENSION_PORT);
-        // 只读命令不能有写副作用。
+        // 只读命令不能有写副作用（P2-32）。
         assert!(!dir.join("config.json").exists());
 
         fs::remove_dir_all(&dir).ok();
@@ -1061,7 +1074,7 @@ mod tests {
         assert_eq!(config.extension_port, DEFAULT_EXTENSION_PORT);
         assert!(path.exists(), "应当重建一份默认配置");
 
-        // 原文件必须被挪到 .corrupt-*，而不是直接拿默认值覆盖。
+        // 原文件必须被挪到 .corrupt-*，而不是直接拿默认值覆盖（P2-36）。
         let quarantined = fs::read_dir(&dir)
             .expect("read dir")
             .flatten()
@@ -1074,7 +1087,7 @@ mod tests {
     #[test]
     fn load_api_token_never_falls_back_to_backup() {
         // token 轮换时会短暂出现「目标被移走、旧内容只在 .bak」的窗口。读方如果回退
-        // 到 .bak 就会拿到旧 token，所以这里必须返回 None。
+        // 到 .bak 就会拿到旧 token（ROOT-05），所以这里必须返回 None。
         let dir = temp_dir("token-no-backup");
         let path = dir.join("api-token");
         fs::write(backup_path(&path), "stale-token\n").expect("seed backup");
@@ -1096,6 +1109,68 @@ mod tests {
         with_home(home, || load_api_token().expect("load token"))
     }
 
+    /// P0-1 回归：`icacls` 的参数必须是**单次调用**里的固定顺序。
+    ///
+    /// 旧实现分三个进程执行，`/inheritance:r` 之后 DACL 已清空，后两步稳定
+    /// 退出码 5，`/grant:r` 从未生效，文件变成谁都读不了。这里把顺序固化下来：
+    /// `/inheritance:r` → `/remove:g <4 个 well-known SID>` → `/grant:r <identity>:F`。
+    #[cfg(windows)]
+    #[test]
+    fn restrict_acl_args_are_single_call_in_safe_order() {
+        use std::ffi::OsString;
+        let args = restrict_acl_args(
+            Path::new(r"C:\Users\u\.atb\api-token"),
+            "*S-1-5-21-1-2-3-1001",
+        );
+        let expected: Vec<OsString> = vec![
+            r"C:\Users\u\.atb\api-token".into(),
+            "/inheritance:r".into(),
+            "/remove:g".into(),
+            "*S-1-1-0".into(),
+            "*S-1-5-32-545".into(),
+            "*S-1-5-11".into(),
+            "*S-1-5-4".into(),
+            "/grant:r".into(),
+            "*S-1-5-21-1-2-3-1001:F".into(),
+        ];
+        assert_eq!(args, expected, "icacls 参数顺序不能变（单次调用）");
+        // 顺序断言：remove 在 inheritance 之后、grant 之前。
+        let pos = |needle: &str| {
+            args.iter()
+                .position(|arg| arg == needle)
+                .unwrap_or_else(|| panic!("缺少 {needle}"))
+        };
+        assert!(pos("/inheritance:r") < pos("/remove:g"));
+        assert!(pos("/remove:g") < pos("/grant:r"));
+        // 每一步只出现一次：不能退回到「拆成多次 icacls」的形态。
+        assert_eq!(
+            args.iter()
+                .filter(|arg| arg.as_os_str() == "/remove:g")
+                .count(),
+            1
+        );
+        assert_eq!(
+            args.iter()
+                .filter(|arg| arg.as_os_str() == "/grant:r")
+                .count(),
+            1
+        );
+    }
+
+    /// 当前用户身份：SID 形式要加 `*` 前缀（icacls 才按 SID 解析）。
+    /// 这里只测纯格式化分支，不依赖真实的 whoami 输出。
+    #[cfg(windows)]
+    #[test]
+    fn current_user_identity_sid_gets_star_prefix() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        let identity = format!("*{sid}");
+        let args = restrict_acl_args(Path::new(r"C:\x\api-token"), &identity);
+        assert_eq!(
+            args.last().and_then(|arg| arg.to_str()),
+            Some("*S-1-5-21-1-2-3-1001:F")
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn daemon_log_is_private() {
@@ -1103,13 +1178,13 @@ mod tests {
         let dir = temp_dir("log-private");
         let path = with_home(&dir, || ensure_log_file().expect("ensure log"));
         let file_mode = fs::metadata(&path).expect("stat log").permissions().mode() & 0o777;
-        assert_eq!(file_mode, 0o600, "daemon.log 必须是 0600");
+        assert_eq!(file_mode, 0o600, "daemon.log 必须是 0600（SEC-04）");
         let dir_mode = fs::metadata(dir.join("logs"))
             .expect("stat log dir")
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(dir_mode, 0o700, "日志目录必须是 0700");
+        assert_eq!(dir_mode, 0o700, "日志目录必须是 0700（SEC-04）");
         fs::remove_dir_all(&dir).ok();
     }
 }

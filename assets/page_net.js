@@ -68,7 +68,7 @@ function __abcNet(opts) {
   const STATE_PREFIX = '__atb_net_';
   const LEGACY_STATE_KEY = '__abcNetState';
 
-  // wrapper 归属标记。
+  /// wrapper 归属标记（v10 审阅 PG-05）。
   ///
   /// 旧实现只靠 `state.installed` 防重复包装：状态槽被 scrub / reset 删掉后，
   /// 下一次注入会新建一份空 state，并把**已经是我们自己的 wrapper** 当成「原始 fetch」
@@ -181,7 +181,7 @@ function __abcNet(opts) {
       // 响应体捕获的超时（毫秒）：0 = 用默认值。由 hook 的 bodyTimeoutMs 覆盖。
       bodyTimeoutMs: 0,
       // 我们装上去的 wrapper 引用：reset 只还原**自己的**包装，
-      // 页面后来又替换过的 fetch 一律不碰。
+      // 页面后来又替换过的 fetch 一律不碰（v10 审阅 PG-05）。
       fetchWrapper: null,
       xhrOpenWrapper: null,
       xhrSendWrapper: null,
@@ -318,12 +318,12 @@ function __abcNet(opts) {
 
   /// 只认**自有**属性：页面污染 Object.prototype（`Object.prototype.status = 200`）
   /// 之后，`rule.status !== undefined` 会对所有规则恒真 → isMock 恒真 → 所有命中规则的
-  // 请求都被伪造。规则对象来自 JSON，走 hasOwnProperty 即可。
+  /// 请求都被伪造（v5 审阅 JS-20）。规则对象来自 JSON，走 hasOwnProperty 即可。
   function own(obj, key) {
     return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
   }
 
-  // 相对 URL 先解析成绝对 URL 再参与匹配。
+  /// 相对 URL 先解析成绝对 URL 再参与匹配（v5 审阅 JS-09）。
   /// 页面写 `fetch('/api/user')` 时匹配目标只有 "/api/user"，用户按直觉配的
   /// `match:"example.com/api"` 永远不命中，而 `net route` 自己返回 ok、日志记「未命中」
   /// —— 静默失配，极难排查。日志里仍保留页面原本写的相对 URL。
@@ -336,7 +336,7 @@ function __abcNet(opts) {
   ///
   /// 以前是「子串不中就用 new RegExp(match) 再试一次」：字面量里的 `.` `?` `+`
   /// 在正则分支意外获得通配语义（`app.js` 会命中 `appXjs`），用户无法表达
-  // 「只按字面匹配」，而且每个请求每条规则都要重编译一次正则。
+  /// 「只按字面匹配」，而且每个请求每条规则都要重编译一次正则（v5 审阅 JS-16）。
   /// 为了不打断已经在用的正则写法，字符串里带明显正则元字符时仍走回退分支；
   /// 想强制关掉回退可以写 `regex:false`。
   const REGEX_LOOKING = /[\^$*+?()[\]{}|\\]/;
@@ -438,7 +438,7 @@ function __abcNet(opts) {
   ///
   /// 只在实例上还没有 own readyState 时补一个，并留下 `__abcNetOwnReady` 标记：
   /// 复用同一个 xhr 再发真实请求时，open() 靠这个标记**只删我们自己打的补丁**，
-  // 不会误删页面/框架原本就在实例上设的值。
+  /// 不会误删页面/框架原本就在实例上设的值（v5 审阅 JS-08）。
   function fakeReadyState(xhr) {
     if (Object.getOwnPropertyDescriptor(xhr, 'readyState')) return;
     try {
@@ -456,7 +456,7 @@ function __abcNet(opts) {
     }
     const rewrite = spec.response;
     if (!rewrite) return;
-    // 只改 status/headers 时**不读 body**：旧实现无条件 rawXhrText(xhr)，
+    // 只改 status/headers 时**不读 body**（P1-10）：旧实现无条件 rawXhrText(xhr)，
     // 于是「只想把 404 改成 200」也要把整个响应体解码成字符串 —— arraybuffer
     // 还要多走一趟 TextDecoder、blob 直接读不出来被误判成 body_unreadable，
     // 整条改写作废。现在没有 body 规则就把 text 留成 null，让 responseText /
@@ -549,18 +549,18 @@ function __abcNet(opts) {
   //
   // `clone.text()` 要等整个 body 结束。对 text/event-stream 这类**永不结束**的流，
   // 页面自己的 fetch Promise 就永远不 resolve —— 聊天流、进度推送、视频分片全挂死
-  //。所以：
+  // （v5 审阅 JS-02 / JS-03）。所以：
   //   * 捕获走旁路（不 await）：日志条目先落盘、preview 后补；
   //   * 改写只动 status/headers 时透传 response.body 流，不缓冲；
   //   * 命中流式/超大响应且规则没给 body 时跳过改写，并标明原因。
   const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
-  // 捕获超时：旧实现只按 content-length 判「太大就跳过」，
+  // 捕获超时（v10 审阅 PG-06）：旧实现只按 content-length 判「太大就跳过」，
   // 没有长度的 chunked 响应于是走 clone().text() 一直等下去 —— 页面自己的 fetch
   // 不受影响（捕获是旁路），但这条日志永远停在 body_capture_pending，body 永远补不上。
   // 现在：超时硬上限 + reader.cancel()，并由 content-type 白名单挡掉二进制。
   const DEFAULT_BODY_TIMEOUT_MS = 1500;
   const MAX_BODY_TIMEOUT_MS = 10000;
-  // 规则条数上限：与 daemon 的 `ATB_NET_RULE_MAX_RULES`（默认 64）同口径。
+  /// 规则条数上限：与 daemon 的 `ATB_NET_RULE_MAX_RULES`（默认 64）同口径（v12 P1-7）。
   ///
   /// 两边必须是**同一个数字**：daemon 在新增规则时按它报 `too_many_rules`，页面在
   /// 「持久注入重放」时按它裁剪。历史实现这里是 50、daemon 是 64，于是 51~64 条规则
@@ -605,7 +605,7 @@ function __abcNet(opts) {
 
   /// 旁路读取响应体：不 await（页面自己的 fetch 不等这条），但**必须有上限**。
   /// 优先用 reader 逐块读：超时能 cancel；`clone().text()` 没有取消入口，
-  // 遇到永不结束的 chunked 流就是永久挂起。
+  /// 遇到永不结束的 chunked 流就是永久挂起（PG-06）。
   function captureBody(response, entry) {
     const limitMs = captureTimeoutMs();
     let reader = null;
@@ -677,7 +677,7 @@ function __abcNet(opts) {
   /// 构造 mock 响应。以前这段在 try **之外**：规则写 `status:204`（无内容响应是很
   /// 常见的 mock 需求）同时带 body 时 `new Response` 抛 TypeError，异常从包装器同步
   /// 抛出 → 页面 fetch 直接 reject，且一条日志都没有，`net log` 里查不到这次请求
-  // 。现在：无内容状态码强制 body=null，任何构造失败都记
+  /// （v5 审阅 JS-12）。现在：无内容状态码强制 body=null，任何构造失败都记
   /// `mock_invalid` 并放行真实请求。
   function buildMockResponse(rule, url, method, started) {
     const status = rule.status === undefined ? 200 : Number(rule.status);
@@ -807,7 +807,7 @@ function __abcNet(opts) {
     state.xhrGuarded = true;
   }
 
-  // 把 originals 的 XHR 基线对齐到**当前**原型方法。
+  /// 把 originals 的 XHR 基线对齐到**当前**原型方法（D15 / P2-15，见 install 分支③）。
   /// 当前方法是我们自己的 wrapper 时保持原基线，否则新 wrapper 会调自己 → 无限递归。
   function rebaseXhrOriginals(originals) {
     const proto = XMLHttpRequest.prototype;
@@ -875,14 +875,14 @@ function __abcNet(opts) {
       // originals.fetch / originals.xhrOpen。就地改写等于让老 wrapper 调到「页面
       // 当前的实现」，而页面的实现通常正好包着老 wrapper —— pageWrapper →
       // 老 wrapper → pageWrapper 直接无限递归。所以先浅拷贝：新 wrapper 用新基线，
-      // 老 wrapper 继续用老基线，页面自己的补丁留在链上。
+      // 老 wrapper 继续用老基线，页面自己的补丁留在链上（D15 / P2-15）。
       const next = Object.assign({}, originals);
       if (next.fetch !== currentFetch) {
         // 记录「装好之后被页面换过」：回包给调用方，排查起来不用猜。
         if (state.fetchWrapper) state.fetch_replaced = true;
         next.fetch = currentFetch;
       }
-      // ：fetch 之外，XHR 三个方法也必须重定基线。
+      // D15 / P2-15：fetch 之外，XHR 三个方法也必须重定基线。
       //
       // 为什么会走到这里：`window.fetch !== state.fetchWrapper`，也就是「页面在我们
       // 装好之后换过 fetch，或把我们的 wrapper 顶掉了」。这时要装新 wrapper，而新
@@ -987,7 +987,7 @@ function __abcNet(opts) {
             });
             return noContent;
           }
-          // 只改 status / headers：透传原始 body 流，不读、不缓冲。
+          // 只改 status / headers：透传原始 body 流，不读、不缓冲（JS-03）。
           // 流式响应也能走这条路 —— 见下面「拿不到流才退回缓冲」的分支。
           if (spec.body === undefined && response.body) {
             const passed = new Response(response.body, {
@@ -1016,7 +1016,7 @@ function __abcNet(opts) {
           if (spec.body !== undefined) {
             // 规则自带 body：原始响应体马上就要被丢弃，**绝不能**去读它。
             // 以前这里无条件 `await response.clone().text()`，遇到 text/event-stream
-            // 这种永不结束的响应，页面自己的 fetch 会永久挂死。
+            // 这种永不结束的响应，页面自己的 fetch 会永久挂死（P2-17）。
             // 顺手把原始流取消掉，别让连接一直占着。
             try { if (response.body) response.body.cancel(); } catch (_) {}
             nextBody = ruleBody({ body: spec.body }, '');
@@ -1056,7 +1056,7 @@ function __abcNet(opts) {
       }
     }, originals.fetch);
     // 打归属标记（不可枚举）：下一次注入据此认出「这是我们的 wrapper」，
-    // 状态槽丢失时接管而不是二次包装。
+    // 状态槽丢失时接管而不是二次包装（v10 审阅 PG-05）。
     markOwn(fetchWrapper, { state: state, originals: originals });
     state.fetchWrapper = fetchWrapper;
     window.fetch = fetchWrapper;
@@ -1074,14 +1074,14 @@ function __abcNet(opts) {
       try { delete this.__abcNetRespBuilt; } catch (_) {}
       // 同一个 XHR 反复 open/send 时，上一轮 send 里注册的 loadend 记账监听器
       // 还挂在实例上 —— 每轮多一条日志、多一次 rewriteOf，长轮询页面上会线性膨胀
-      //。这里按保存的引用精确摘掉自己注册的那一个，不用 removeAll 误伤页面。
+      // （P1-10）。这里按保存的引用精确摘掉自己注册的那一个，不用 removeAll 误伤页面。
       if (this.__abcNetLoadend) {
         try { this.removeEventListener('loadend', this.__abcNetLoadend); } catch (_) {}
         this.__abcNetLoadend = null;
       }
       // mock / abort 会在实例上打一个 own 的 readyState=4（遮蔽原型的原生访问器）。
       // 复用同一个 xhr 再发真实请求时必须删掉它，否则 readyState 永远读作 4，
-      // onreadystatechange / progress 全被遮蔽，等效挂死该请求。
+      // onreadystatechange / progress 全被遮蔽，等效挂死该请求（v5 审阅 JS-08）。
       // 只删**我们自己打的**那个（靠 __abcNetOwnReady 标记）：页面/测试桩如果本来
       // 就有 own 的 readyState，不该被我们顺手删掉。
       if (this.__abcNetOwnReady) {
@@ -1111,7 +1111,7 @@ function __abcNet(opts) {
             // 真实网络错误时浏览器会：readyState → 4、status → 0，并派发
             // **ProgressEvent**（不是裸 Event）。以前只 dispatch 一个普通 error，
             // readyState 停在 1，于是任何「在 onerror 里读 readyState/status」的库
-            // 与重试逻辑都会行为错乱。
+            // 与重试逻辑都会行为错乱（v5 审阅 JS-08）。
             fakeReadyState(xhr);
             xhr.__abcNetRespSpec = {
               mock: { text: '', status: 0, statusText: '', headers: null },
@@ -1145,7 +1145,7 @@ function __abcNet(opts) {
           response: null
         };
         setTimeout(function () {
-          // 事件只派发一次：旧实现先手动 `xhr.onreadystatechange()` 再
+          // 事件只派发一次（P1-10）：旧实现先手动 `xhr.onreadystatechange()` 再
           // `dispatchEvent(new Event('readystatechange'))`，凡是 onreadystatechange
           // 与 addEventListener('readystatechange') 都注册的页面会收到两次回调
           // （fetch 封装 / 重试队列里会重复解析、重复 push）。dispatchEvent 本身
@@ -1199,7 +1199,7 @@ function __abcNet(opts) {
         };
       }
 
-      // 记账监听器要留引用：open() 复用同一个 XHR 时要精确摘掉。
+      // 记账监听器要留引用：open() 复用同一个 XHR 时要精确摘掉（P1-10）。
       const onLoadend = function () {
         const computed = rule && rule.response ? rewriteOf(xhr) : null;
         const entry = {
@@ -1227,7 +1227,7 @@ function __abcNet(opts) {
     }, originals.xhrSend);
 
     // XHR 三个包装函数同样打标记并留引用：reset 只还原**自己的**包装，
-    // 页面后来替换过的方法一律不碰。
+    // 页面后来替换过的方法一律不碰（v10 审阅 PG-05）。
     markOwn(XMLHttpRequest.prototype.open, { state: state, originals: originals });
     markOwn(XMLHttpRequest.prototype.send, { state: state, originals: originals });
     markOwn(XMLHttpRequest.prototype.setRequestHeader, { state: state, originals: originals });
@@ -1325,7 +1325,7 @@ function __abcNet(opts) {
     const started = now();
     // 用 hook **之前**的原始 fetch：`net fetch` 是诊断手段，用来验证「mock 是否生效」。
     // 走被包装过的全局 fetch 会命中自己写的规则 → 拿到伪造响应还当是服务器返回，
-    // 而且每次诊断自己都进一条 log，形成自证循环。
+    // 而且每次诊断自己都进一条 log，形成自证循环（v5 审阅 JS-21）。
     const upstream = state.installed && state.originals
       && typeof state.originals.fetch === 'function'
       ? state.originals.fetch
@@ -1356,7 +1356,7 @@ function __abcNet(opts) {
     return {
       // `ok` 表示「这次 fetch 动作执行成功」，不是 HTTP 状态：以前直接取
       // `response.ok`，于是 404 会被 daemon 判成 "page script failed"，调用方
-      // 拿不到状态码、body 和 headers。HTTP 成败放在 http_ok 里。
+      // 拿不到状态码、body 和 headers（P2-02）。HTTP 成败放在 http_ok 里。
       ok: true,
       http_ok: response.ok,
       url: response.url || url,
@@ -1378,7 +1378,7 @@ function __abcNet(opts) {
   if (action === 'fetch') return doFetch();
 
   if (action === 'hook' || action === 'install') {
-    // 只有显式给出才覆盖。旧实现无条件 `= opts.captureBodies === true`，
+    // B-17：只有显式给出才覆盖。旧实现无条件 `= opts.captureBodies === true`，
     // 于是第二次 `net hook --persist`（只想刷新 matches）会把已持久化的
     // captureBodies 静默压回 false，用户看到的是「body 抓不到了」却找不到原因。
     // daemon 侧已改成「None 不下发」，页面侧必须同样把「未传」当成「保持现状」。
@@ -1397,12 +1397,12 @@ function __abcNet(opts) {
     if (opts.maxLog > 0) {
       state.maxLog = Math.min(20000, Math.max(10, Math.floor(opts.maxLog)));
       // 收紧上限时立刻裁剪：否则要等下一条日志进来才生效，刚 `--max-log 10`
-      // 就 `net log` 仍会看到旧的几千条。
+      // 就 `net log` 仍会看到旧的几千条（P2-22b）。
       if (state.log.length > state.maxLog) state.log.splice(0, state.log.length - state.maxLog);
     }
     // 持久注入重放时会带上已有规则，避免刷新后规则丢失。
     // 超过 MAX_ROUTES 的部分会被截断，这里必须把条数回传给调用方：
-    // 以前静默截断，第 N+1 条刷新后就消失且毫无提示。
+    // 以前静默截断，第 N+1 条刷新后就消失且毫无提示（v5 审阅 JS-17）。
     let routesDropped = 0;
     if (Array.isArray(opts.routes)) {
       const accepted = opts.routes.filter((rule) => rule && typeof rule === 'object');
@@ -1420,7 +1420,7 @@ function __abcNet(opts) {
       // 冲突/顶替如实回报：旧实现只在内部静默覆盖，用户永远查不到
       // 「为什么 hook 装了却不生效」。
       fetch_replaced_by_page: state.fetch_replaced || undefined,
-      // XHR 三个方法被页面在后装之后替换过（基线已重定，页面补丁不再被剪掉）。
+      // D15：XHR 三个方法被页面在后装之后替换过（基线已重定，页面补丁不再被剪掉）。
       xhr_replaced_by_page: state.xhr_replaced || undefined,
       fetch_conflict: state.fetch_conflict || undefined,
       // routes 历史上是「规则条数」（数字），保留给老调用方；
@@ -1463,7 +1463,7 @@ function __abcNet(opts) {
     if (rule.method) rule.method = String(rule.method).toUpperCase();
     // 同 (match, method) 的规则**原位替换**，不能「先删再 push 到队尾」：
     // matchRule 按数组顺序取第一个命中，队尾意味着它从「具体规则在前」变成
-    // 「排在更宽规则之后」—— 更新一条规则会静默改变生效顺序。
+    // 「排在更宽规则之后」—— 更新一条规则会静默改变生效顺序（v5 审阅 JS-17）。
     const existing = state.routes.findIndex(function (item) {
       return own(item, 'match') && item.match === rule.match
         && String(item.method || '*') === String(rule.method || '*');
@@ -1499,7 +1499,7 @@ function __abcNet(opts) {
   }
 
   if (action === 'reset' || action === 'unhook') {
-    // 只还原**我们自己装的**包装：
+    // 只还原**我们自己装的**包装（v10 审阅 PG-05）：
     // 旧实现无条件 `window.fetch = state.originals.fetch`，页面在自己包装之后
     // 又把 fetch 换成别的东西时，reset 会把页面当前的实现整个抹掉 ——
     // 站点自己的拦截器、SDK 的 fetch 补丁全没了，而且没有任何提示。
@@ -1572,7 +1572,7 @@ function __abcNet(opts) {
   return { ok: false, error: 'net: 未知 action ' + action };
 }
 
-// 实现标记：MAIN world 里页面可以抢先把 window.__abcNet 定义成
+// 实现标记（v5 审阅 JS-07）：MAIN world 里页面可以抢先把 window.__abcNet 定义成
 // 自己的函数，扩展侧的「已加载就跳过注入」探测就会通过 → 执行页面控制的实现。
 // 扩展现在每次都注入本文件，并校验这个不可枚举标记，抢不到就明确报错。
 // 不可枚举：不在 Object.keys(window) / for...in 里多留一条痕迹。

@@ -4,9 +4,9 @@
 // 命名约定：本文件的辅助函数一律带 `__abcAct` 前缀（`__abcActVisible` 等）。
 // 与 page_find.js 的同名逻辑**不能共用同一个全局名**：两份脚本都注入同一个
 // world，后注入者会静默覆盖先注入者，于是「只改了其中一份」就变成行为漂移
-//。语义相同也要各留一份、各叫各的名字。
+// （v5 审阅 JS-15）。语义相同也要各留一份、各叫各的名字。
 //
-// ---- 入口挂载----
+// ---- 入口挂载（v11 审阅 P1-03 / v12 P1-3）----
 // 扩展侧每次调用前都重新注入本文件（background.js 的 handlePageOp），同一 world
 // 里会执行多次。classic script 顶层的 const/let 会进入该 world 的全局词法环境并
 // 跨脚本持久：第二次注入就是「Identifier __ABC_TEXT_INNER_LIMIT has already been
@@ -38,7 +38,7 @@ function __abcActSecretField(el) {
 
 /// 元素总数只量一次：`text=` 定位要在「innerText 精确但会触发布局」和
 /// 「textContent 快但口径宽」之间选一个。大页面上对每个候选读 innerText
-// 会反复强制整页布局，几十万节点能卡到秒级。
+/// 会反复强制整页布局，几十万节点能卡到秒级（v5 审阅 JS-22）。
 /// 阈值与 page_wait.js 的 TEXT_INNER_LIMIT 对齐。
 const __ABC_TEXT_INNER_LIMIT = 20000;
 let __abcActNodeCount = null;
@@ -49,7 +49,7 @@ function __abcActTextMode() {
   return __abcActNodeCount <= __ABC_TEXT_INNER_LIMIT ? 'innerText' : 'textContent';
 }
 
-// ---- shadow DOM 定位----
+/// ---- shadow DOM 定位（v10 审阅 PG-02）----
 /// find / snapshot 现在会把 open shadow root 里的元素也返回，选择器写成
 /// `"<host 文档路径> >>> <shadow 内相对路径>"`（pierce:true）。动作侧必须认这种
 /// 写法，否则「找到了却点不到」，工具链等于只修了一半。
@@ -159,7 +159,7 @@ function __abcSetNativeValue(el, value) {
 function __abcAct(op, target, params) {
   params = params || {};
   const index = params.index;
-  // 目标解析要在**本函数内**包住：非法 selector / xpath 会抛 DOMException，
+  // 目标解析要在**本函数内**包住（P2-18）：非法 selector / xpath 会抛 DOMException，
   // 冒到通道层后调用方只看到一句 "pageOp failed"，分不清「选择器写错了」和
   // 「注入失败了」。page_read.js / page_wait.js 已有 `invalid selector:` 这层保护。
   let el = null;
@@ -200,7 +200,7 @@ function __abcAct(op, target, params) {
   // 0×0 的元素没有可命中的盒；elementFromPoint 只对「视口内且确实有盒」的坐标
   // 才有意义。这两种情况下它都返回 null，旧实现据此算出 matches:false +
   // covered_by:null ⇒ 一条 warning 都没有，而 el.click() 照发并报 ok:true，
-  // 与「中心点被遮住必须报出来」的设计正好相反。
+  // 与「中心点被遮住必须报出来」的设计正好相反（P2-19）。
   const zeroSize = rect.width <= 0 || rect.height <= 0;
   const cx = Math.round(rect.x + rect.width / 2);
   const cy = Math.round(rect.y + rect.height / 2);
@@ -223,7 +223,7 @@ function __abcAct(op, target, params) {
   // 现在显式标 blocked / covered_by，由 daemon 提升为顶层 warnings；动作照旧派发
   // （不回退行为，避免调用方看到失败后重试造成二次点击）。
   // 中心点取不到（zero_size / center_out_of_view）同样算「真实鼠标点不到」，
-  // 只是把可解释原因放进了 covered_by。
+  // 只是把可解释原因放进了 covered_by（P2-19）。
   const blockedBy = (!hit.matches && (hit.covered_by || hitMissReason)) || null;
   if (blockedBy && params.force !== true) {
     base.blocked = true;
@@ -293,7 +293,7 @@ function __abcAct(op, target, params) {
 
     if (op === 'check' || op === 'uncheck') {
       const want = op === 'check';
-      // 必须走**原生 click**，不能直接 `el.checked = want`：
+      // 必须走**原生 click**，不能直接 `el.checked = want`（v5 审阅 JS-05）：
       // React 16+ 给 input 装了 value tracker，直接赋值会把 tracker 的 lastChecked
       // 一起同步，随后 dispatch 的 input/change 被判成「值没变」而丢弃；而且
       // React 的 onChange 对 checkbox/radio 挂的是 **click** 事件（ChangeEventPlugin
@@ -333,10 +333,10 @@ function __abcAct(op, target, params) {
 
     if (op === 'setValue') {
       const value = params.value == null ? '' : String(params.value);
-      // append 的基准必须是**写入前**的当前值：
+      // append 的基准必须是**写入前**的当前值（v10 审阅 PG-03）：
       // 旧实现先按默认 clear 清空再读 el.value，于是 `append:true` 实际拿到空串，
       // 行为退化成覆盖，调用方以为追加成功（回包 applied:true），输入框却被清空。
-      // v11：这里曾经也叫 `base`，把外层的结果对象遮蔽成字符串，后面
+      // v11 P1-02：这里曾经也叫 `base`，把外层的结果对象遮蔽成字符串，后面
       // `Object.assign(base, ...)` 只是在 String 包装对象上挂属性，序列化后
       // `ok/applied` 全丢 —— fill 明明写成功了，调用方却收到「没有返回结论」。
       const before = String(el.value == null ? '' : el.value);
@@ -346,11 +346,11 @@ function __abcAct(op, target, params) {
       __abcSetNativeValue(el, want);
       __abcDispatch(el, 'input', {});
       __abcDispatch(el, 'change', {});
-      // 事后校验：readOnly 输入框、在 input 里 preventDefault / 立刻
+      // 事后校验（P2-20）：readOnly 输入框、在 input 里 preventDefault / 立刻
       // 回滚的受控组件，都会让我们写进去的值当场消失，旧实现照样回
       // `ok:true, value:<我们写的值>` —— 调用方以为填上了。check 分支早就是这么做的。
       const applied = String(el.value);
-      // 敏感面：口令类字段的明文不能回显到 value/expected，也不能出现在
+      // 敏感面（P1-08）：口令类字段的明文不能回显到 value/expected，也不能出现在
       // 错误文案里 —— 这条返回值会经 daemon → CLI → agent 上下文 → 日志落地。
       // 只保留 applied 布尔（写没写进去）与长度（排查口径不一致时够用）。
       const secret = __abcActSecretField(el);

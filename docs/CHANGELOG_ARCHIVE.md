@@ -40,9 +40,13 @@
 
 ## [Unreleased] - 2026-11-03 / 11-04
 
-> 本节记录一次完整代码排查（106 条）与首轮报告（10 条）的修复与结构整理，CLI 版本未变更（0.7.1）。
-> **2026-11-04 补充**：后续审阅遗留与实测反馈（restart 自愈、错误码细分、四个新命令
-> schema/capabilities/doctor --fix/scrape）也记入本节；**扩展文件版本为 5.2.3**（11-03 记载的
+> 本节原本记录 v6 代码审阅（`docs/CODE_REVIEW_2026-11-03_v6.md` 106 条）+ 首轮报告
+> （`CODE_REVIEW_REPORT.md` 10 条）的修复与结构整理，逐条状态见
+> `docs/REMEDIATION_2026-11-03_v6.md`；CLI 版本未变更（0.7.1）。
+> **2026-11-04 补充**：v8 审阅遗留（V8-03/A1-09/V8-05/D-05/C-02/04/05/06/X-15/V8-12/13）
+> 与实测反馈（P0 restart 自愈、P1-1/P1-2 错误码细分、P2-1~P2-6/P2-8、四个新命令
+> schema/capabilities/doctor --fix/scrape）也记入本节，逐条见
+> `docs/REMEDIATION_2026-11-04_v9.md`；**扩展文件版本当前为 5.2.3**（11-03 记载的
 > 5.2.2 已被 11-04 部署覆盖）。
 
 ### Added
@@ -122,7 +126,7 @@
   error:「该页面禁止调试器注入（页面内嵌了其他扩展的 iframe 或站点 CSP/扩展隔离）」、
   hint:「改用 read / scan / snapshot（走无 eval 通道），或 mouse-click 直接坐标点击」，
   并保留 `raw_error`。
-- **早期审阅遗留（C-02 / C-04 / C-05 / C-06 / X-15）**：
+- **v7 审阅遗留（C-02 / C-04 / C-05 / C-06 / X-15）**：
   - C-02：`collect_dom_details` 只在 `--details` 时执行；旧实现不带 `--details`
     也无条件发起最多 25 批 CDP 往返，结果写进从未被读取的缓存字段。
   - C-04：CDP 快照的可操作角色集并入 JS 快照的 `file`（并集策略，AX 树特有角色
@@ -192,7 +196,7 @@
   （alarms 只做长期兜底），调试器 attach 后 1.2s 内 detach。
 - **5.2.1 与 CLI 0.7.1 同步发布**：扩展侧的维护性修复（挑战探测、页面脚本与网络拦截相关），
   不新增/删除消息字段；`ops/page_*.js` 与 `assets/page_*.js` 继续保持逐字节一致。
-- **5.2.3（未发布，跟随下一版 CLI）**：一轮系统性修复，协议仍为 **4**。
+- **5.2.3（未发布，跟随下一版 CLI）**：第八轮审阅（v8）修复，协议仍为 **4**。
   - `background.js`：`detachAllDebugSessions` 不再对 `ws-close` / `keepalive-lost` 清空
     持久化拦截快照 —— 旧实现会在每次 daemon 重启时把 `net route --persist` 的规则永久抹掉，
     导致重启后拦截不自愈（EXT-27）。
@@ -220,7 +224,8 @@
 ### 说明
 
 - 仓库内没有 5.1.x 的独立发布记录：版本从 5.0.3 直接到 5.2.0，5.2.1 为同轮收尾。
-- 本节只覆盖扩展文件；命令行为变化见下方 0.7.x 各节。
+- 本节只覆盖扩展文件；命令行为变化见下方 0.7.x 各节。扩展侧逐条改动以
+  `docs/WORKLOG_2026-11-03_0.7.0_更名与挑战提速.md` 等工作日志为准。
 
 ## [Unreleased]
 
@@ -344,8 +349,8 @@
 
 ### Changed（破坏性）
 
-- **全面更名：`agent-browser-cli` → `atb`**。CLI/daemon、Cargo 包名、npm 包名（`@g1728578755/atb`）、
-  平台子包（`@g1728578755/atb-<platform>`）、仓库内目录（`assets/atb_bridge`、`skills/atb`）、
+- **全面更名：`agent-browser-cli` → `atb`**。CLI/daemon、Cargo 包名、npm 包名（`@sleepinsummer/atb`）、
+  平台子包（`@sleepinsummer/atb-<platform>`）、仓库内目录（`assets/atb_bridge`、`skills/atb`）、
   扩展显示名（`ATB`）、配置目录（`~/.atb`）全部同步。旧目录 `~/.agent-browser-cli` 不再读取，
   首次运行会在新目录重建配置（扩展端口写回 18765）。
 - **环境变量**：主前缀仍是 `ATB_*`；`AGENT_BROWSER_CLI_*` 作为兼容别名保留一轮，文档不再宣传。
@@ -380,7 +385,7 @@
 
 ## [Unreleased]
 
-> 主题：`assets/page_*.js` 的 23 条修复收口 —— 这批全是
+> 主题：v5 审阅里 `assets/page_*.js` 的 23 条（JS-01 ~ JS-23）收口 —— 这批全是
 > 「跑起来不报错、行为和文档不一致」的静默失效，要么让命令假成功，要么让调用方拿到错的数据。
 
 ### Fixed
@@ -668,9 +673,9 @@
 
 - **`cargo clippy` 从"只告警"变成"卡 CI"**：补上 `-- -D warnings`，并把仓库里遗留的 8 条告警清零（多余 cast、可折叠 `if`、`format!` 嵌套、`clamp` 写法、测试里的 `get().is_none()` 等）。同时全量跑了 `cargo fmt`——此前的 `cargo fmt --check` 步骤对每次推送都是红的。
 
-### 全量排查修复（2026-11-02，首次覆盖扩展与构建链）
+### 第五轮全量审阅修复（2026-11-02，首次覆盖扩展与构建链）
 
-> 这一轮把排查范围从 `src/` 扩到 Chrome 扩展、`scripts/`、`npm/` 与 CI，共处理 62 条中的 55 条（余下见文末「已知未修」）。
+> 这一轮把审阅范围从 `src/` 扩到 Chrome 扩展、`scripts/`、`npm/` 与 CI，共处理 62 条中的 55 条（余下见文末「已知未修」）。
 
 #### Fixed（严重）
 

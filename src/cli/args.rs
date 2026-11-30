@@ -56,7 +56,7 @@ pub struct Cli {
     /// 不传时按 ATB_AGENT（旧名 AGENT_BROWSER_CLI_AGENT）→ 终端会话标识 → default 依次回退。
     #[arg(long = "agent", global = true)]
     pub agent: Option<String>,
-    /// 幂等键：随请求头 `x-atb-idempotency-key` 发给 daemon。动作类命令
+    /// 幂等键（V8-03）：随请求头 `x-atb-idempotency-key` 发给 daemon。动作类命令
     /// （click/fill/…）在「请求已发出但响应丢失」时不要盲目重试，带上同一个 key
     /// 重发，daemon 会在 60 秒内回放首次响应，保证动作只执行一次。
     ///
@@ -205,7 +205,7 @@ pub(crate) enum CommandKind {
 /// `atb restart` 的参数。
 ///
 /// 旧实现是零参命令：daemon 活着但 token 不匹配时只会提示「结束占用 18767 的进程后
-/// 重试」然后退出，而 restart 本来就是干这件事的——提示重试等于自锁（实测反馈）。
+/// 重试」然后退出，而 restart 本来就是干这件事的——提示重试等于自锁（P0 实测反馈）。
 /// `--force` 把这条手工救援路径自动化。
 #[derive(Debug, Args)]
 pub(crate) struct RestartArgs {
@@ -325,13 +325,21 @@ pub(crate) struct ScanArgs {
   atb exec --tab all 'return location.href'      # 所有标签页并发
   atb exec --file script.js                      # 从文件读
   atb exec --file a.js --file b.js               # 按顺序拼接多个文件
-  echo 'return 1+1' | atb exec --file -           # 从 stdin 读"#)]
+  echo 'return 1+1' | atb exec --file -           # 从 stdin 读
+  atb exec 'return document.body.innerText' --out body.txt   # 大结果落盘，stdout 只留预览"#)]
 pub(crate) struct ExecArgs {
     #[arg(default_value = "")]
     pub(crate) script: String,
     /// 脚本文件；可重复，按出现顺序拼接；`-` 读 stdin
     #[arg(long, value_name = "FILE", action = clap::ArgAction::Append)]
     pub(crate) file: Vec<PathBuf>,
+    /// 把脚本返回值写入本地文件；stdout 只保留前 500 字预览（大结果不再挤占上下文）
+    ///
+    /// 多目标（`--tab all` / `a,b`）时必须含 `{tab}` 或 `{index}` 占位符；
+    /// 不支持与 `--async` 同用。落盘内容仍受 `--max-bytes` / `ATB_EXEC_MAX_BYTES`
+    /// 约束，被截断时回包带 `truncated:true`。
+    #[arg(long, value_name = "FILE")]
+    pub(crate) out: Option<PathBuf>,
     #[arg(long)]
     pub(crate) tab: Option<String>,
     #[arg(long)]
@@ -356,7 +364,7 @@ pub(crate) struct ExecArgs {
     pub(crate) no_preflight: bool,
     /// 执行环境：main（默认）或 isolated（不受页面 CSP 影响，但看不到页面变量）
     ///
-    // v11：以前是自由字符串，`--world isolated`（小写）在扩展侧落成 MAIN，
+    /// v11 P1-07：以前是自由字符串，`--world isolated`（小写）在扩展侧落成 MAIN，
     /// 用户以为绕过了 CSP、其实没有。现在解析期只接受这两个值（大小写不敏感），
     /// 其它值直接 exit 2；下发前统一大写，与扩展的消息契约一致。
     #[arg(
@@ -436,7 +444,7 @@ pub(crate) struct SnapshotArgs {
     #[arg(long = "max-nodes", default_value_t = 0)]
     pub(crate) max_nodes: usize,
     /// 保留无障碍树里的 generic 容器节点（默认跳过：它们既不可点也没有引用价值，
-    /// 只会把 @e 编号撑大）。调试无障碍树结构时才需要
+    /// 只会把 @e 编号撑大）。调试无障碍树结构时才需要（X-15）
     #[arg(long = "no-skip-generic")]
     pub(crate) no_skip_generic: bool,
     #[arg(long, default_value_t = 30.0)]

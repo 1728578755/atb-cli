@@ -31,7 +31,7 @@ pub enum TargetSpec {
     /// 最近打开 / 最近连接的标签页（`@latest`）。
     ///
     /// `@1` 是「tabs 列表第 1 个」，在 100+ 标签的浏览器里几乎不可能等于
-    // 「我刚打开的那个」；`@latest` 才有稳定语义。
+    /// 「我刚打开的那个」；`@latest` 才有稳定语义（B6）。
     Latest,
     /// `tabs` 输出里的 1-based 序号。
     Index(Vec<usize>),
@@ -125,7 +125,7 @@ impl TargetSpec {
         let mut ids: Vec<String> = Vec::with_capacity(parts.len());
         for raw_part in &parts {
             // `id:` 是显式逃生口：`--tab id:url:order` / `id:all` / `id:@1` 强制按
-            // id 解析，不会被前缀选择器或关键字抢走。
+            // id 解析，不会被前缀选择器或关键字抢走（ROOT-12）。
             let part = strip_prefix_ci(raw_part, "id:").unwrap_or(raw_part);
             let part = part.trim();
             if part.is_empty() {
@@ -147,7 +147,7 @@ impl TargetSpec {
                 });
             }
             // 字符集放宽到「可见 ASCII，排除逗号」：session_key / 自定义 id 里可能
-            // 出现 `#`、`@`、`=` 等，旧白名单会把它们误判成非法输入。
+            // 出现 `#`、`@`、`=` 等，旧白名单会把它们误判成非法输入（ROOT-12）。
             if !part.chars().all(is_valid_id_char) {
                 return Err(SpecError {
                     code: "invalid_target_spec",
@@ -228,7 +228,7 @@ impl TargetSpec {
             TargetSpec::Group(value) => format!("group:{value}"),
             TargetSpec::Window(value) => format!("window:{value}"),
             // 回显时对「会被语法抢走」的 id 加 `id:` 前缀，保证 `describe()` 的输出
-            // 再喂回 `parse()` 得到同一个规格。
+            // 再喂回 `parse()` 得到同一个规格（ROOT-12）。
             TargetSpec::Ids(ids) => ids
                 .iter()
                 .map(|id| {
@@ -275,7 +275,7 @@ fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     // 切片前必须确认落在**字符边界**上。`prefix` 恒为 ASCII（`all` / `url:` / `title:`
     // / `group:` / `window:` / `current`），但 `text` 可能紧接着一个多字节字符：
     // `--tab "all中"` 时 `split_at(4)` 会落在 '中'（3..6 字节）中间，直接 panic 到
-    // exit 101 —— 101 不在对外退出码契约（1/2/3/130）里，Agent 无法机器判读。
+    // exit 101 —— 101 不在对外退出码契约（1/2/3/130）里，Agent 无法机器判读（R-04）。
     // `str::get(..n)` 在越界或非边界时返回 None，正好等价于「前缀不匹配」。
     let head = text.get(..prefix.len())?;
     let rest = text.get(prefix.len()..)?;
@@ -315,11 +315,11 @@ fn parse_indexes(raw: &str) -> Result<TargetSpec, SpecError> {
                 });
             }
             // 上限保护：`@1-1000000000`（多敲几位）会直接分配数 GB 内存并 abort，
-            // 而且发生在预检阶段，浏览器完全无感。
+            // 而且发生在预检阶段，浏览器完全无感（P1-08）。
             //
             // 跨度必须全程 checked：`end - start + 1` 在 `@1-18446744073709551615`
             // （usize::MAX）时会整数溢出 —— debug 构建直接 panic 到 exit 101（不在对外
-            // 退出码契约里），release 构建回绕成 0 反而绕过上限检查。
+            // 退出码契约里），release 构建回绕成 0 反而绕过上限检查（P1-05）。
             const MAX_INDEX_SPAN: usize = 512;
             let span = end
                 .checked_sub(start)
@@ -378,7 +378,7 @@ fn parse_index(raw: &str) -> Result<usize, SpecError> {
         example: "atb tabs --ids",
     })?;
     // `@0` 语法上能解析成 usize，但序号是 1-based：放过去的话 daemon 侧会算成
-    // 「第 0 个标签页」或直接命中数组边界，报出来的错误与真实原因无关。
+    // 「第 0 个标签页」或直接命中数组边界，报出来的错误与真实原因无关（P1-05）。
     if value == 0 {
         return Err(SpecError {
             code: "invalid_target_spec",
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn duplicate_ids_are_collapsed() {
-        // `--tab 5,5` 只该命中一个标签页；顺序按首次出现保留。
+        // `--tab 5,5` 只该命中一个标签页（D-07）；顺序按首次出现保留。
         assert_eq!(
             TargetSpec::parse("5,5").unwrap(),
             TargetSpec::Ids(vec!["5".into()])
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn index_zero_is_rejected() {
-        // 序号是 1-based：`@0` / `@0-3` 在语法层就该被挡下，不能带着 0 进到 daemon。
+        // 序号是 1-based：`@0` / `@0-3` 在语法层就该被挡下，不能带着 0 进到 daemon（P1-05）。
         for raw in ["@0", "@0-3", "@0,2"] {
             let err = TargetSpec::parse(raw).unwrap_err();
             assert_eq!(err.code, "invalid_target_spec", "{raw}");
@@ -507,7 +507,7 @@ mod tests {
     #[test]
     fn huge_index_ranges_do_not_overflow() {
         // `usize::MAX` 参与区间运算：`end - start + 1` 会整数溢出。
-        // debug 下这里原本直接 panic（exit 101），必须改成稳定的 SpecError。
+        // debug 下这里原本直接 panic（exit 101），必须改成稳定的 SpecError（P1-05）。
         let max = usize::MAX;
         for raw in [
             format!("@0-{max}"),
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn forced_id_prefix_beats_keyword_and_selector_syntax() {
-        // `id:` 是逃生口：即使内容长得像关键字/前缀选择器，也必须按 id 解析。
+        // `id:` 是逃生口：即使内容长得像关键字/前缀选择器，也必须按 id 解析（ROOT-12）。
         assert_eq!(
             TargetSpec::parse("id:all").unwrap(),
             TargetSpec::Ids(vec!["all".into()])
@@ -579,7 +579,7 @@ mod tests {
 
     #[test]
     fn ids_accept_visible_ascii_but_not_spaces_or_commas() {
-        // 字符集放宽到可见 ASCII：`#` / `@` / `=` 等不再被误判。
+        // 字符集放宽到可见 ASCII（ROOT-12）：`#` / `@` / `=` 等不再被误判。
         assert!(TargetSpec::parse("browser#a").is_ok());
         assert!(TargetSpec::parse("a=b").is_ok());
         assert!(TargetSpec::parse("a\tb").is_err());

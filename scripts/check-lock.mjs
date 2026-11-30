@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 构建期锁文件门禁。
+// 构建期锁文件门禁（P2-23）。
 //
 // 为什么必须有这一步：`cargo build --release --locked` / `npm ci` 一旦发现锁文件与
 // 清单不一致就**直接失败**，而失败点在流水线中段、信息量很低（"the lock file needs
@@ -10,12 +10,12 @@
 //   1. Cargo.lock 存在；其中 `name = "atb"` 的 version == Cargo.toml [package].version
 //   2. Cargo.lock 里 atb 的 dependencies 集合 == Cargo.toml [dependencies] 的键集合
 //      （`[target.'cfg(...)'.dependencies]` 与 `[features]` 不参与集合比较）
-// 3. Cargo.lock 里每个直接依赖的版本满足 Cargo.toml 里的版本要求
+//   3. Cargo.lock 里每个直接依赖的版本满足 Cargo.toml 里的版本要求（PKG-09）
 //   4. package-lock.json 的根版本 == package.json
 //   5. package-lock.json 的 5 个平台包条目：version / os / cpu / resolved / integrity
-// 与 scripts/platforms.json + 当前版本一致
+//      与 scripts/platforms.json + 当前版本一致（PKG-09）
 //
-// 两种模式：
+// 两种模式（A9 / D20 / P2-20）：
 //   默认       日常开发/CI：平台包 integrity 允许「刚 bump、还没重新 npm install」的
 //              临时缺失（resolved 已指向当前版本），只记一条 warning。
 //   --strict-integrity
@@ -308,7 +308,7 @@ function checkPlatformPackages(pkg, pkgLock, platforms, registry, options = {}) 
       // 默认模式：刚 bump 完、还没重新 npm install 时新 tarball 的 integrity 无法离线算出，
       // 这是唯一合法缺失场景（resolved 已指向当前版本）。其余缺失说明 lock 被手改过。
       // --strict-integrity（发布门禁）下不接受任何「临时缺失」：这个兜底条件恰好总被
-      // `sync-version --deps` 满足，于是「临时」会变成永久缺失。
+      // `sync-version --deps` 满足，于是「临时」会变成永久缺失（P2-20）。
       const resolvedIsCurrent = typeof entry.resolved === 'string' && entry.resolved.includes(`-${version}.tgz`);
       if (options.strictIntegrity) {
         problems.push(
@@ -327,7 +327,7 @@ function checkPlatformPackages(pkg, pkgLock, platforms, registry, options = {}) 
 }
 
 // ---------------------------------------------------------------------------
-// --registry：向 npm registry 核对平台包哈希
+// --registry：向 npm registry 核对平台包哈希（A9 / D20）
 // ---------------------------------------------------------------------------
 
 /// 作用域包名在 registry 上是 `@scope%2Fname`。保留 `@`，只转义 `/`，
@@ -445,7 +445,7 @@ async function main() {
     }
   }
 
-  // 依赖版本也要校验。只比名字时，`serde = "1.0"` 在 lock 里退到 0.9 也能过，
+  // PKG-09：依赖版本也要校验。只比名字时，`serde = "1.0"` 在 lock 里退到 0.9 也能过，
   // 构建期才会以「版本要求不满足」失败，而且报错在几十条编译日志之后。
   for (const [name, requirement] of manifest.requirements) {
     const versions = lockedVersions.get(name);

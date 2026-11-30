@@ -1,4 +1,4 @@
-// CLI 退出码契约守卫。
+// CLI 退出码契约守卫（BUG-05 / BUG-06 / N-09）。
 //
 // 背景：`$?` 是这个 CLI 唯一的机器可读信号。历史上出现过
 //   - 命令失败却 exit 0（status 恒 ok:true）→ 智能体判定成功继续跑；
@@ -122,7 +122,7 @@ function numberConst(text, name) {
   return match ? Number(match[1]) : null;
 }
 
-// ---- 1. status：ok 必须绑定到 healthy -------------------------
+// ---- 1. status：ok 必须绑定到 healthy（BUG-06） -------------------------
 
 const okBoundToHealthy =
   /\[\s*"ok"\s*\]\s*=\s*json!\(\s*healthy\s*\)/.test(source) ||
@@ -148,7 +148,7 @@ if (printJsonBody) {
   );
 }
 
-// ---- 3. job wait：轮询状态 + 超时不算成功 ----------------------
+// ---- 3. job wait：轮询状态 + 超时不算成功（N-09） ----------------------
 
 const waitJobBody = fnBody(source, 'wait_job');
 check('找到 wait_job 实现', !!waitJobBody);
@@ -165,7 +165,7 @@ if (waitJobBody) {
   check('wait_job 不使用 process::exit', !/process::exit/.test(stripComments(waitJobBody)));
 }
 
-// ---- 4. download wait：不得再用 process::exit(3) -------------
+// ---- 4. download wait：不得再用 process::exit(3)（BUG-05） -------------
 
 const downloadWaitBody = fnBody(source, 'run_download_wait');
 check('找到 run_download_wait 实现', !!downloadWaitBody);
@@ -185,7 +185,7 @@ if (downloadWaitBody) {
 
 const exitCalls = [...source.matchAll(/std::process::exit\s*\(/g)].map((m) => m.index);
 // 旧断言写的是 `<= 1`，用例名却说「有且仅有一处」——一处都没有时也能 PASS，
-// 整个守卫等于空转（v6）。现在拆成两条：
+// 整个守卫等于空转（v6 P3）。现在拆成两条：
 //   1. 至多一处；2. 一处都没有时，main 必须用 ExitCode 当唯一出口。
 // 入口改成 `fn main() -> ExitCode` 后允许 0 处，但不能再出现「退出码散落在
 // 各命令实现里」的回退，所以 0 处必须能证明出口收敛在 main。
@@ -214,10 +214,10 @@ for (const at of exitCalls) {
 // 只认 1/true。2026-11-06 收拢轮把「读取 + 解析」移进 src/settings.rs
 // （exit0_enabled，经 read_env 统一处理旧前缀），cli/mod.rs 只留调用点
 // exit0_compat() -> settings::exit0_enabled()。这里分层锁住四件事：
-// 调用点形状、委托关系、解析语义、旧名回退——少任何一层， （失败却
+// 调用点形状、委托关系、解析语义、旧名回退——少任何一层，BUG-05（失败却
 // exit 0）或「旧名静默失效」都会复发。
 //
-// 正则必须落在**同一个语义单元**里。旧写法在整个 cli 源码上分别
+// TST-06：正则必须落在**同一个语义单元**里。旧写法在整个 cli 源码上分别
 // grep，`code != 0 && exit0_compat()` 和 `matches!(..., "1" | "true")` 来自两个
 // 不同函数也能同时命中——只要任何地方出现过一次就绿，等于没锁住「同一开关」。
 const CONFIG_RS = join(HERE, '..', 'src', 'config.rs');
@@ -260,12 +260,50 @@ check(
   /AGENT_BROWSER_CLI_\{suffix\}/.test(configSource),
 );
 
+// ---- 6b. stdout 纯 JSON（P2-1 / 报告「stdout 被污染」回归） -------------
+//
+// 调用方用 `JSON.parse(stdout)` 读结果，stdout 首字符必须是 `{`。
+// 历史上两个污染点：
+//   - banner（`→ 正在操作：…`）曾被写进 stdout —— 现在必须是 eprintln!；
+//   - install-skill 的交互确认提示写成 `write!(io::stdout())`。
+// 这里做源码级守卫：退出码/JSON 出口文件里不得再出现 stdout 的人读输出。
+
+const exitSource = readFileSync(join(SRC_DIR, 'cli', 'exit.rs'), 'utf8');
+const cmdIoSource = readFileSync(join(SRC_DIR, 'cli', 'cmd_io.rs'), 'utf8');
+const bannerBody = fnBody(exitSource, 'maybe_print_browser_banner');
+check('找到 maybe_print_browser_banner 实现', !!bannerBody);
+if (bannerBody) {
+  check(
+    'browser banner 写 stderr（eprintln!），不污染 stdout JSON',
+    /eprintln!\(\s*"→ 正在操作/.test(bannerBody) && !/write_stdout/.test(bannerBody),
+    bannerBody.slice(-400),
+  );
+}
+const confirmBody = fnBody(cmdIoSource, 'confirm_install');
+check('找到 confirm_install 实现', !!confirmBody);
+if (confirmBody) {
+  check(
+    'install-skill 交互确认提示写 stderr',
+    /io::stderr\(\)/.test(confirmBody) && !/io::stdout\(\)/.test(confirmBody),
+    confirmBody.slice(0, 400),
+  );
+}
+// print_json 必须在最后一次性写 stdout（banner 在它之前已走 stderr）。
+if (printJsonBody) {
+  check(
+    'print_json 只通过 write_stdout 写 JSON',
+    /write_stdout\(\s*&text\s*\)/.test(printJsonBody) &&
+      !/print!\(/.test(stripComments(printJsonBody)),
+    printJsonBody.slice(-300),
+  );
+}
+
 // ---- 7. 退出码常量互不冲突 -------------------------------------------
 
 const exitFailure = numberConst(source, 'EXIT_FAILURE');
 const exitTimeout = numberConst(source, 'EXIT_JOB_TIMEOUT');
 check('EXIT_FAILURE 为 1', exitFailure === 1, String(exitFailure));
-// 契约基线（CLI 退出码契约）：
+// 契约基线（docs/CODE_REVIEW_2026-11-04_v10.md + CLI 退出码契约）：
 // job wait / download-wait 的超时退出码固定为 3，且必须与普通失败 1 区分。
 // 旧断言只要求「非 0 且不等于 1」，改成 2 或 99 也能绿 —— 调用方按 3 分支就失效。
 check(
