@@ -161,11 +161,23 @@ jobs:
           # 网络抖动 / 权限不足时 view 也失败，脚本却按 exit 0 收场，把真实发布失败
           # 吞成「已发布」。现在只认 npm 自己的错误码与原文。
           # --provenance：让 npm 用 OIDC 签署来源证明，用户可追溯 tarball 出自哪次 workflow（A10）。
+          # E404 fallback：npm 对 provenance 校验失败会误报 404（本机 win32-x64@0.8.1
+          # 实测：同 tarball 带 provenance 404、--no-provenance 成功）。带 provenance
+          # 失败且错误是 E404 时，自动降级为不带 provenance 重试一次；此时 Release
+          # 与发布说明需要体现「未签名来源」（与 GPG 未配置时同口径）。
           set +e
           output="$(npm publish --access public --provenance --tag "${NPM_TAG}" 2>&1)"
           status=$?
           set -e
           printf '%s\n' "${output}"
+          if [[ ${status} -ne 0 ]] && printf '%s\n' "${output}" | grep -q 'E404'; then
+            echo "::warning::provenance 发布被 npm 以 E404 拒绝（账号 provenance 校验不通过）；降级为 --no-provenance 重试"
+            set +e
+            output="$(npm publish --access public --no-provenance --tag "${NPM_TAG}" 2>&1)"
+            status=$?
+            set -e
+            printf '%s\n' "${output}"
+          fi
           if [[ ${status} -eq 0 ]]; then
             exit 0
           fi
@@ -249,6 +261,15 @@ jobs:
           status=$?
           set -e
           printf '%s\n' "${output}"
+          # 与平台包同一 E404 fallback：provenance 校验不通过时降级重试（PKG-15b）。
+          if [[ ${status} -ne 0 ]] && printf '%s\n' "${output}" | grep -q 'E404'; then
+            echo "::warning::provenance 发布被 npm 以 E404 拒绝（账号 provenance 校验不通过）；降级为 --no-provenance 重试"
+            set +e
+            output="$(npm publish --access public --no-provenance --tag "${NPM_TAG}" 2>&1)"
+            status=$?
+            set -e
+            printf '%s\n' "${output}"
+          fi
           if [[ ${status} -eq 0 ]]; then
             exit 0
           fi
