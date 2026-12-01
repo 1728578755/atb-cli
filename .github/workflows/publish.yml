@@ -443,7 +443,17 @@ jobs:
           else
             verification_note="校验：只提供 SHA256SUMS 哈希，本次未做 GPG 签名（发布环境未配置 GPG_PRIVATE_KEY）。"
           fi
-          TAG_MESSAGE="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" | sed '/-----BEGIN PGP SIGNATURE-----/,$d' | sed '${/^$/d;}')"
+          # 附注 tag 的说明就是 Release notes 的来源；浅克隆只有 commit，
+          # `git tag --format='%(contents)'` 会退化成 commit 标题。
+          # 显式重抓一次 refs/tags/<tag>：tag 事件的 checkout 只保证 commit 到位，
+          # tag 对象缺失时 `%(contents)` 直接为空 → 正文退化成 commit subject
+          #（0.8.0 / 0.8.3 两次实测）。`for-each-ref` 读的是 tag 对象本身。
+          git fetch --force --no-tags origin \
+            "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" >/dev/null 2>&1 || true
+          TAG_MESSAGE="$(git for-each-ref "refs/tags/${GITHUB_REF_NAME}" --format='%(contents)' | sed '/-----BEGIN PGP SIGNATURE-----/,$d' | sed '${/^$/d;}')"
+          if [ -z "${TAG_MESSAGE}" ]; then
+            echo "::warning::tag ${GITHUB_REF_NAME} 没有附注说明，Release 正文将使用默认文案"
+          fi
           # push tag 时 GitHub 可能自动生成 draft release（body 预填 commit subject），
           # gh release create 会复用该 draft 发布，导致 --notes-file 不生效，这里先删除。
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.draft' 2>/dev/null | grep -q '^true$'; then
@@ -457,13 +467,16 @@ jobs:
           fi
           if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             EXISTING_NOTES="$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body // ""')"
+            # 既有正文如果只是 GitHub 自动草稿的 commit subject（tag 说明没抓到时就是这种），
+            # 用 tag 说明**替换**它，而不是把两段拼起来。
+            BASE_NOTES="${EXISTING_NOTES}"
+            if [ -n "${TAG_MESSAGE}" ] && ! grep -Fq "${TAG_MESSAGE}" <<<"${EXISTING_NOTES}"; then
+              BASE_NOTES="${TAG_MESSAGE}"
+            fi
             # 重跑发布时也要把「签名状态」补进 notes：既有正文里已经提到 SHA256SUMS 就视为已说明。
             {
-              printf '%s\n' "${EXISTING_NOTES}"
-              if [ -n "${TAG_MESSAGE}" ] && ! grep -Fq "${TAG_MESSAGE}" <<<"${EXISTING_NOTES}"; then
-                printf '\n%s\n' "${TAG_MESSAGE}"
-              fi
-              if ! grep -Fq "SHA256SUMS" <<<"${EXISTING_NOTES}"; then
+              printf '%s\n' "${BASE_NOTES}"
+              if ! grep -Fq "SHA256SUMS" <<<"${BASE_NOTES}"; then
                 printf '\n%s\n' "${verification_note}"
               fi
             } > release-notes.md
