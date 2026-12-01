@@ -193,9 +193,17 @@ jobs:
           if [[ ${status} -eq 0 ]]; then
             exit 0
           fi
-          if printf '%s\n' "${output}" | grep -Eq 'E403|already exists|cannot publish over (the )?previously published versions?'; then
+          # 只有「这个版本确实已经在 registry 上」才允许跳过。裸 E403 不能被当成
+          # 「已存在」：令牌缺 write 权限 / 2FA 失效 / 被安全策略拦时 npm 也回 403，
+          # 那样会把权限故障伪装成绿色发布（0.8.3 实测：真重复的文案是
+          # `403 ... You cannot publish over the previously published versions: X`）。
+          if printf '%s\n' "${output}" | grep -Eq 'already exists|cannot publish over (the )?previously published versions?|EPUBLISHCONFLICT'; then
             echo "::notice::${PACKAGE_NAME}@${PACKAGE_VERSION} 已发布过（npm 返回「已存在」），跳过"
             exit 0
+          fi
+          if printf '%s\n' "${output}" | grep -q 'E403'; then
+            echo "::error::npm 以 403 拒绝 ${PACKAGE_NAME}@${PACKAGE_VERSION}，但文案不是「已存在」：多半是 NPM_TOKEN 权限或 2FA 失效，不要当成功"
+            exit 1
           fi
           echo "::error::${PACKAGE_NAME}@${PACKAGE_VERSION} 发布失败（exit=${status}）"
           exit "${status}"
@@ -289,9 +297,17 @@ jobs:
           if [[ ${status} -eq 0 ]]; then
             exit 0
           fi
-          if printf '%s\n' "${output}" | grep -Eq 'E403|already exists|cannot publish over (the )?previously published versions?'; then
+          # 只有「这个版本确实已经在 registry 上」才允许跳过。裸 E403 不能被当成
+          # 「已存在」：令牌缺 write 权限 / 2FA 失效 / 被安全策略拦时 npm 也回 403，
+          # 那样会把权限故障伪装成绿色发布（0.8.3 实测：真重复的文案是
+          # `403 ... You cannot publish over the previously published versions: X`）。
+          if printf '%s\n' "${output}" | grep -Eq 'already exists|cannot publish over (the )?previously published versions?|EPUBLISHCONFLICT'; then
             echo "::notice::${PACKAGE_NAME}@${PACKAGE_VERSION} 已发布过（npm 返回「已存在」），跳过"
             exit 0
+          fi
+          if printf '%s\n' "${output}" | grep -q 'E403'; then
+            echo "::error::npm 以 403 拒绝 ${PACKAGE_NAME}@${PACKAGE_VERSION}，但文案不是「已存在」：多半是 NPM_TOKEN 权限或 2FA 失效，不要当成功"
+            exit 1
           fi
           echo "::error::${PACKAGE_NAME}@${PACKAGE_VERSION} 发布失败（exit=${status}）"
           exit "${status}"
