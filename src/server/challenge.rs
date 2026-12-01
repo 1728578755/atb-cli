@@ -1418,6 +1418,14 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
         if remaining.is_zero() {
             break;
         }
+        // 剩不到一次往返的预算时不要再派发：exec 侧「派发前预算」保护（剩 <50ms
+        // 直接拒绝，避免留下没人等的副作用）会回 `request_budget_exhausted`。
+        // 那条错误会覆盖 `last` 里最后一次真实的 wait 结论，超时回包的 `challenge`
+        // 于是变成「预算用尽」，把「最后一片为什么没过」的归因丢掉
+        // （need_human / timeout 场景实测）。宁可提前 50ms 收场保住结论。
+        if remaining < Duration::from_millis(50) {
+            break;
+        }
         // 给页面侧留一点余量：`timeoutMs` 用满 4s 时，回包正好撞上 CDP 超时。
         let slice_ms = (remaining.as_millis() as u64).clamp(1, 3_500);
         injections += 1;

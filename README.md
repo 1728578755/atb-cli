@@ -10,7 +10,7 @@
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.2-orange" alt="release v0.8.2"></a>
+  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.3-orange" alt="release v0.8.3"></a>
   <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
@@ -159,7 +159,9 @@ WSL 需 `WSL 2.0.0+`，建议 Windows 11 22H2+ 并在 `.wslconfig` 开 `networki
 
 三个版本必须配套：CLI ↔ daemon 的 API 协议（当前 **5**）、扩展消息协议（当前 **4**）、扩展文件版本（当前 **5.5.1**）。`atb status` 的 `compatibility` 字段会同时给出期望值与实际值，不配套时带 `fixes[]`。
 
-### 0.8.2 / 扩展 5.5.1 的新增能力
+### 0.8.3 / 扩展 5.5.1 的新增能力
+
+0.8.2 的主包未发布，0.8.3 把 0.8.2 的全部能力与一处「挑战超时归因」修复一起发布（没有新增命令，也没有协议变更）。
 
 - **`wait --until` / `--poll`**：`--until 'js:<表达式>' | 'selector:<CSS>' | 'text:<文本>'` 合并三种条件（裸串按 JS），`--poll` 用毫秒写轮询间隔（`250` = `--interval 0.25`）；与专用开关互斥，冲突报 `unsupported_combination`。
 - **`mouse-click --at X,Y`**：按页面视口坐标（CSS px）发真实鼠标事件，与 `<target>` 二选一；`--at` 不支持 `--frame`。
@@ -430,7 +432,7 @@ atb logs --tail 100
 | `4` | 结果未知 | 动作可能已执行；带同一个 `--idempotency-key` 重发 |
 | `130` | 任务被取消 | `job wait` 等到 `cancelled` |
 
-0.8.2 新增错误码（都带 `hint`）：
+0.8.3 新增错误码（都带 `hint`）：
 
 | error_code | 含义 | 怎么处理 |
 | --- | --- | --- |
@@ -452,13 +454,13 @@ atb logs --tail 100
 
 | 项 | 值 |
 | --- | --- |
-| CLI / daemon | `0.8.2` |
+| CLI / daemon | `0.8.3` |
 | CLI ↔ daemon API 协议 | `5` |
 | 扩展消息协议 | `4` |
 | 扩展文件版本 | `5.5.1` |
 | 最低 Chrome | `120` |
 
-- 当前版本：`0.8.2`
+- 当前版本：`0.8.3`
 - 配套扩展：`5.5.1`（显示名 `ATB`）
 
 ```bash

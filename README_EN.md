@@ -10,7 +10,7 @@ Tab scanning · Page reading · JS execution · Click and fill · User scripts �
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.2-orange" alt="release v0.8.2"></a>
+  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.3-orange" alt="release v0.8.3"></a>
   <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
@@ -157,7 +157,9 @@ Resolution order: `--agent` → `ATB_AGENT` → terminal session id (`WT_SESSION
 
 Three versions must line up: the CLI ↔ daemon API protocol (currently **5**), the extension message protocol (currently **4**), and the extension file version (currently **5.5.1**). The `compatibility` field of `atb status` reports expected and actual values, with `fixes[]` when they disagree.
 
-### New in 0.8.2 / extension 5.5.1
+### New in 0.8.3 / extension 5.5.1
+
+0.8.2 never shipped its main package, so 0.8.3 releases everything in 0.8.2 together with one challenge-timeout attribution fix (no new commands, no protocol change).
 
 - **`wait --until` / `--poll`**: `--until 'js:<expr>' | 'selector:<css>' | 'text:<text>'` merges the three conditions (a bare string is JS); `--poll` takes a millisecond interval (`250` = `--interval 0.25`). Mutually exclusive with the dedicated flags and reports `unsupported_combination` on conflict.
 - **`mouse-click --at X,Y`**: dispatches real mouse events at viewport coordinates (CSS px); mutually exclusive with `<target>` and unsupported together with `--frame`.
@@ -427,7 +429,7 @@ Responses from `exec` / `read` / multi-target (`/multi`) also carry `timing`: `h
 | `4` | Outcome unknown | The action may have run; resend with the same `--idempotency-key` |
 | `130` | Job cancelled | `job wait` observed `cancelled` |
 
-Error codes added in 0.8.2 (all carry a `hint`):
+Error codes added in 0.8.3 (all carry a `hint`):
 
 | error_code | Meaning | What to do |
 | --- | --- | --- |
@@ -449,13 +451,13 @@ Error codes added in 0.8.2 (all carry a `hint`):
 
 | Item | Value |
 | --- | --- |
-| CLI / daemon | `0.8.2` |
+| CLI / daemon | `0.8.3` |
 | CLI ↔ daemon API protocol | `5` |
 | Extension message protocol | `4` |
 | Extension file version | `5.5.1` |
 | Minimum Chrome | `120` |
 
-- Current version: `0.8.2`
+- Current version: `0.8.3`
 - Companion extension: `5.5.1` (display name `ATB`)
 
 ```bash

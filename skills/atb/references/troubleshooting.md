@@ -201,7 +201,7 @@ cp -r skills/atb/. ~/.workbuddy/skills/atb/
 atb schema --json
 ```
 
-## 12. 新增错误码（0.8.2）
+## 12. 新增错误码（0.8.3）
 
 | 错误码 | 症状 | 判断 | 处理 |
 | --- | --- | --- | --- |

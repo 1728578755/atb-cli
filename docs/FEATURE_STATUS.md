@@ -1,6 +1,6 @@
 # 能力现状：已实现 / 下一步 / 边界
 
-更新时间：2026-12-01（扩展 5.5.1 ATB，CLI 0.8.2，CLI↔daemon 协议 5，扩展协议 4）
+更新时间：2026-12-01（扩展 5.5.1 ATB，CLI 0.8.3，CLI↔daemon 协议 5，扩展协议 4）
 
 顶层命令 **61 个**（`atb --help`，不含 `help`；另有 `net` / `job` / `challenge` / `stealth` / `network` / `console` / `lookup` / `profile-label` / `trust-extension` 等子命令）。主命令名为 `atb`，npm 另提供 `atb2` 兼容别名。
 
@@ -10,7 +10,7 @@
 
 ## 1. 已实现
 
-### 0.8.2：可靠性修复与交互能力补齐（2026-12-01）
+### 0.8.3：可靠性修复与交互能力补齐（2026-12-01）
 
 | 能力 | 命令 / 字段 | 说明 |
 |---|---|---|
@@ -22,7 +22,7 @@
 | 可观测性 | `timing` / `daemon_not_persistent` | `http_ms` / `daemon_boot_ms`；非常驻 daemon 告警 |
 | 扩展 5.5.1 | `ops/page_action.js` | 新增只读 `readValue`，供 `fill` 二次校验；敏感字段只回长度 |
 
-### 0.8.2：目标身份、环境快照与长任务可观测性（2026-11-13）
+### 0.8.3：目标身份、环境快照与长任务可观测性（2026-11-13）
 
 | 能力 | 命令 / 字段 | 说明 |
 |---|---|---|
@@ -63,7 +63,7 @@
 | 诊断自动修复 | `atb doctor --fix [--force]` | 旧 daemon 占端口（netstat/lsof 找 PID；`--force` 才 taskkill，否则只打印命令）、API token 失配（删 `~/.atb/api-token`）、扩展过旧（打印带实际路径的重载指引）；每条输出 `{fix, executed, result}` |
 | 批量抓取 | `atb scrape` | `--urls` 文件/逗号列表（去重）→ 分批后台开页（`--batch`，默认 4）→ 并发执行 JS（`--concurrency`，默认 4）→ 结果写 `--out`（JSONL：`{url, tab_id, ok, data, error, elapsed_ms, attempts, outcome_unknown}`）→ 批完关页 → 失败退避重试（3s/5s/7s，`--retry` 默认 3 轮）→ 摘要；默认每个 URL 只写一条最终记录（诊断「第几次才成功」用 `--record-attempts` 逐次写）；`outcome_unknown` 的 URL 不重试、最终退出码 4；`--batch/--concurrency` 超出 1..=32 退出 2；`--js-file` 缺省取 `{title,url,text(前9000字)}`；全部 CLI 侧编排，复用 open/exec/close，不改 daemon |
 
-### v10 审阅修复后的能力（CLI 0.8.2 / 扩展 5.5.1）
+### v10 审阅修复后的能力（CLI 0.8.3 / 扩展 5.5.1）
 
 | 能力 | 命令/字段 | 说明 |
 |---|---|---|
@@ -355,7 +355,7 @@
 - 批量操作失败不重试。`run` 遇错后不再执行后续步骤；`batch` 遇错时只停尚未开始的步骤（已运行的收尾），被跳过的步骤标 `skipped:true`，默认不跑完整批——要全部跑完需在步骤文件写 `"stop_on_error": false`。
 - `wait --js` 的谓词在页面内反复求值：DOM 频繁变更的页面上约 60~80 次/秒（受事件循环批次限制），谓词要保持轻量（`querySelector` / 读全局变量），不要在里面做全量遍历或重计算；精确控制频率可以用 `--interval`。
 
-**0.8.2 与 0.8.2 新增边界**
+**0.8.3 与 0.8.3 新增边界**
 
 - **`wait --network-idle` 只统计等待开始后的 fetch/XHR**：不 hook WebSocket / EventSource（没有天然完成语义），也不统计图片 / 脚本 / 样式等资源；等待开始前已在途的请求不可见。`screenshot --network-idle` 同源。
 - **整页截图的 fixed/sticky 仍可能在底部重复**：CDP `captureBeyondViewport` 是浏览器侧合成，固定/吸底元素可能多出现一次；扩展无法消除（拼图通道则会在每屏重复）。回包用 `sticky_artifacts:"possible"` / `hint` 明示。

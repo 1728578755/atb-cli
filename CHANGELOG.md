@@ -8,12 +8,31 @@
 
 | 版本线 | 当前 | 真相源 |
 | --- | --- | --- |
-| CLI / daemon | `0.8.2` | `package.json` / `Cargo.toml` |
+| CLI / daemon | `0.8.3` | `package.json` / `Cargo.toml` |
 | CLI ↔ daemon API 协议 | `5` | `atb status` |
 | Chrome 扩展 | `5.5.1` | `assets/atb_bridge/manifest.json` |
 | 扩展 ↔ daemon 消息协议 | `4` | `atb status` |
 
 0.3.7 及更早版本、以及重构前的逐条修复记录，见 [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md)。
+
+## [0.8.3] - 2026-12-01
+
+补丁版：0.8.2 的主包与 Release 未发布（只发过平台预编译包），本版把 0.8.2 的全部变更
+与下面这条修复一起发布，二进制与源码因此保持一一对应。无新增命令、无协议变更。
+
+### Fixed
+
+- **`challenge solve` / `challenge wait` 的超时结论丢失最后一片 wait 的原因**：剩余预算
+  不足一次往返（<50ms）时仍会派发，被「派发前预算」保护拒绝（`request_budget_exhausted`），
+  该错误覆盖了 `challenge` 字段里最后一次真实结论，超时回包于是显示「预算用尽」而不是
+  `need_human` / `timeout`。现在剩余不足 50ms 直接收场，保留最后一次真实 wait 载荷。
+
+### Internal
+
+- **E2E（假扩展）回归护栏**：`tests/mock_extension.mjs` 的 `__abcDescribe` 详情分支、
+  challenge wait 的 `detected` / `blocking` / `probed` 字段与快照引用断言在 0.8.0 / 0.8.1
+  的发布同步中被开发树旧版覆盖，CI 的 E2E 因此长期红；本版按真实 `page_challenge.js` /
+  `ELEMENT_DOM_SCRIPT` 口径恢复，并改为按 JS 路径真实字段（`window_refs`）断言分页。
 
 ## [0.8.2] - 2026-12-01
 
@@ -140,7 +159,7 @@ v10 审阅残余（11 项「部分」）与 v11 / v12 复审未闭环项的收�
 
 ## [0.8.0] - 2026-11-13
 
-截至 2026-11-13，CLI 仍为 `0.8.2`；扩展为 `5.5.0`（扩展消息协议仍为 `4`）。本轮聚焦「测试用户脚本 / 前端页面」链路的可观测性与防误判，全部为向后兼容的加法。
+截至 2026-11-13，CLI 版本是 `0.8.0`；扩展为 `5.5.0`（扩展消息协议仍为 `4`）。本轮聚焦「测试用户脚本 / 前端页面」链路的可观测性与防误判，全部为向后兼容的加法。
 
 ### Added
 
@@ -466,7 +485,7 @@ v10 审阅残余（11 项「部分」）与 v11 / v12 复审未闭环项的收�
 
 0.3.x 的最后一个版本。该版本及更早的逐条记录见 [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md)。
 
-[Unreleased]: https://github.com/1728578755/atb-cli/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/1728578755/atb-cli/compare/v0.8.3...HEAD
 [0.7.2]: https://github.com/1728578755/atb-cli/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/1728578755/atb-cli/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/1728578755/atb-cli/compare/v0.6.0...v0.7.0
