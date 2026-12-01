@@ -469,9 +469,15 @@ jobs:
             EXISTING_NOTES="$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body // ""')"
             # 既有正文如果只是 GitHub 自动草稿的 commit subject（tag 说明没抓到时就是这种），
             # 用 tag 说明**替换**它，而不是把两段拼起来。
+            # 不能用 `grep -Fq "${TAG_MESSAGE}"`：tag 说明是多行文本，grep -F 会把每一行当
+            # 独立 pattern，其中空行会匹配任何输入 → 条件恒假，替换永远不生效（0.8.3 实测）。
+            # 这里用 case 的字面量匹配，多行也按整块比较。
             BASE_NOTES="${EXISTING_NOTES}"
-            if [ -n "${TAG_MESSAGE}" ] && ! grep -Fq "${TAG_MESSAGE}" <<<"${EXISTING_NOTES}"; then
-              BASE_NOTES="${TAG_MESSAGE}"
+            if [ -n "${TAG_MESSAGE}" ]; then
+              case "${EXISTING_NOTES}" in
+                *"${TAG_MESSAGE}"*) : ;;
+                *) BASE_NOTES="${TAG_MESSAGE}" ;;
+              esac
             fi
             # 重跑发布时也要把「签名状态」补进 notes：既有正文里已经提到 SHA256SUMS 就视为已说明。
             {
