@@ -2,6 +2,13 @@ name: Publish npm
 
 on:
   workflow_dispatch:
+    inputs:
+      # 只构建、不上传 npm：平台包走本机已认证的 npm 发布（CI 的 NPM_TOKEN 失效时用），
+      # CI 只负责产出 5 个平台的真实二进制 / tgz 并上传 artifact。仍会跑完整版本与锁门禁。
+      build_only:
+        description: "Build and upload platform artifacts without publishing to npm"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -99,6 +106,10 @@ jobs:
     needs: [version-check, platforms]
     runs-on: ${{ matrix.os }}
     environment: npm
+    # NODE_AUTH_TOKEN：npm publish 的认证来源。0.8.1 同步时这两行被误删，导致 PUT 变成
+    # 匿名请求被 npm 以 404 掩盖（不是版本冲突）。secrets.NPM_TOKEN 仍在仓库里。
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.platforms.outputs.matrix) }}
@@ -146,6 +157,7 @@ jobs:
           npm pack "npm/platform/${{ matrix.name }}" --pack-destination dist/npm
 
       - name: Publish platform package
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_only != true }}
         shell: bash
         working-directory: npm/platform/${{ matrix.name }}
         run: |
@@ -207,7 +219,9 @@ jobs:
   # 锁哈希的工件，缺 integrity 就必须在这里停住，而不是发到用户机器上。
   verify-platform-integrity:
     name: Verify platform integrity
-    if: ${{ !contains(github.ref_name, '-extension') }}
+    # build-only 模式下平台包还没上 registry（由本机发布），严格比对必然失败；
+    # 该模式只产出工件，不构成发布，因此整条发布链在此收口。
+    if: ${{ !contains(github.ref_name, '-extension') && !(github.event_name == 'workflow_dispatch' && inputs.build_only) }}
     needs: publish-binaries
     runs-on: ubuntu-latest
     steps:
@@ -228,9 +242,11 @@ jobs:
 
   publish-main:
     name: Publish main package
-    if: ${{ !contains(github.ref_name, '-extension') }}
+    if: ${{ !contains(github.ref_name, '-extension') && !(github.event_name == 'workflow_dispatch' && inputs.build_only) }}
     runs-on: ubuntu-latest
     environment: npm
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     needs: [publish-binaries, verify-platform-integrity]
     steps:
       - name: Checkout
@@ -291,6 +307,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 附注 tag 的说明就是 Release notes 的来源；浅克隆只有 commit，
+          # `git tag --format='%(contents)'` 会退化成 commit 标题。
+          # fetch-depth: 0 只保证历史完整；tag 对象仍需显式抓取，否则
+          # `%(contents)` 仍可能退化成 commit 标题（0.8.0 实测）。
+          # 0.8.1 同步时这三行被误删，一并恢复。
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/setup-node@v4
         with:
