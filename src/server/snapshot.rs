@@ -191,7 +191,7 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
         Some(url) => (url, "live"),
         None => (tab.url.clone(), "driver"),
     };
-    {
+    let persisted_cache = {
         let mut driver = state.driver.write().await;
         // TAB-03 × ACT-16 联动：把同一次往返读到的**实时** URL 回写会话。
         //
@@ -211,15 +211,16 @@ pub(crate) async fn snapshot_page(state: &AppState, req: SnapshotRequest) -> Res
             .get(&tab_id)
             .map(|cache| cache.generation + 1)
             .unwrap_or(1);
-        driver.snapshots.insert(
-            tab_id.clone(),
-            SnapshotCache {
-                generation,
-                url: snapshot_url.clone(),
-                refs: all_refs,
-            },
-        );
-    }
+        let cache = SnapshotCache {
+            generation,
+            url: snapshot_url.clone(),
+            refs: all_refs,
+        };
+        driver.snapshots.insert(tab_id.clone(), cache.clone());
+        cache
+    };
+    // P0-2：把这次引用元数据落盘，供 daemon 重启后恢复（尽力而为、异步写盘）。
+    persist_snapshot(state, &tab_id, &persisted_cache).await;
     // has_more 要同时反映两件事：还有下一页（end < total）、以及这一页的树被
     // `max_nodes` 裁短（tree_truncated）。只看前者时「树被静默裁剪」不会出现在输出里（P3）。
     let has_more = end < total || tree_truncated;
@@ -640,22 +641,23 @@ pub(crate) async fn snapshot_via_js(state: &AppState, req: &SnapshotRequest) -> 
     // returned 与 CDP 路径同口径：树里实际带 @e 的节点数（fold_tree 之后）。
     let returned = count_tree_refs(&tree);
     let tree_truncated = returned < window_refs;
-    {
+    let persisted_cache = {
         let mut driver = state.driver.write().await;
         let generation = driver
             .snapshots
             .get(&session_key)
             .map(|cache| cache.generation + 1)
             .unwrap_or(1);
-        driver.snapshots.insert(
-            session_key.clone(),
-            SnapshotCache {
-                generation,
-                url: url.clone(),
-                refs,
-            },
-        );
-    }
+        let cache = SnapshotCache {
+            generation,
+            url: url.clone(),
+            refs,
+        };
+        driver.snapshots.insert(session_key.clone(), cache.clone());
+        cache
+    };
+    // P0-2：与 CDP 路径同样落盘，daemon 重启后 `click @eN` 仍可按 role/name 恢复。
+    persist_snapshot(state, &session_key, &persisted_cache).await;
     // 页面脚本只回传「抓到多少条」（受 limit 截断），并没有全页真实总数；
     // 但「本批覆盖到哪里」是确定的：批次起点 + 本批条数，多要的那一条若存在，
     // 覆盖范围就会越过 `end`，据此判断「是否真的还有下一批」（P3）。

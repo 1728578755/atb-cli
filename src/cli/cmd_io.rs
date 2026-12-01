@@ -644,24 +644,7 @@ pub(crate) fn run_target_command(
 }
 
 pub(crate) fn run_fill_command(args: FillCommandArgs, is_async: bool) -> Result<()> {
-    let has_value = args.value.is_some();
-    let value = args.value.unwrap_or_default();
-    let payload = json!({
-        "target": args.target,
-        "value": value,
-        "has_value": has_value,
-        "switch_tab_id": args.tab,
-        "browser": args.browser,
-        "profile": args.profile,
-        "append": args.append,
-        "clear": args.clear,
-        "monitor": args.monitor,
-        "wait_js": args.wait_js,
-        "wait_timeout": args.wait_timeout,
-        "wait_interval": args.wait_interval,
-        "timeout": args.timeout,
-        "frame_id": args.frame,
-    });
+    let (payload, verify_secs) = fill_request_payload(&args)?;
     // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan("fill", &payload, is_async)? {
         return Ok(());
@@ -677,10 +660,69 @@ pub(crate) fn run_fill_command(args: FillCommandArgs, is_async: bool) -> Result<
             args.tab.as_deref(),
             args.browser.as_deref(),
             args.profile.as_deref(),
-            http_budget(args.timeout + args.wait_timeout),
+            // 校验等待发生在 daemon 内（动作之后串行追加），不包含在业务超时里；
+            // HTTP 预算必须把它算进来，否则 daemon 还在等、CLI 先把连接断掉。
+            http_budget(args.timeout + args.wait_timeout + verify_secs),
         )?;
     }
     Ok(())
+}
+
+/// 把 `FillCommandArgs` 收成 `/fill` 的请求体，返回 `(payload, 校验等待秒数)`。
+///
+/// 纯函数：不碰 daemon、不写文件，便于单元测试。参数组合在这里就判完（exit 2）：
+/// daemon 侧 `fill_value` 也会再判一次，但后台 job 的失败会推迟到 job 结果里，
+/// 退出码从 2 变成 0（P2-35 同款理由），所以本地必须先拦。
+/// `--clear` + value 是合法组合（先清空再填写），不再互斥。
+pub(crate) fn fill_request_payload(args: &FillCommandArgs) -> Result<(Value, f64)> {
+    if args.clear && args.append {
+        return Err(usage_err!("fill: --clear 不能和 --append 同时使用"));
+    }
+    let has_value = args.value.is_some();
+    if !has_value && !args.clear {
+        return Err(usage_err!(
+            "fill: 需要 value（只清空请用 --clear）；清空输入框用 `atb fill <target> --clear`"
+        ));
+    }
+    // 回读校验默认开启：verify 是默认行为，**不显式下发**，让同协议的旧 daemon
+    // （没有该字段）仍按旧行为接受默认调用；只有 --no-verify 时才上行 false。
+    let verify_enabled = !args.no_verify;
+    // --verify-timeout 是毫秒；非有限 / 非正值的输入按「不等待」处理，不下发，
+    // 也绝不让它污染 HTTP 预算（daemon 侧同样夹到 10s 上限）。
+    let verify_timeout_ms = if args.verify_timeout.is_finite() && args.verify_timeout > 0.0 {
+        args.verify_timeout.min(10_000.0).round() as u64
+    } else {
+        0
+    };
+    let mut payload = json!({
+        "target": args.target,
+        "value": args.value.clone().unwrap_or_default(),
+        "has_value": has_value,
+        "switch_tab_id": args.tab,
+        "browser": args.browser,
+        "profile": args.profile,
+        "append": args.append,
+        "clear": args.clear,
+        "monitor": args.monitor,
+        "wait_js": args.wait_js,
+        "wait_timeout": args.wait_timeout,
+        "wait_interval": args.wait_interval,
+        "timeout": args.timeout,
+        "frame_id": args.frame,
+    });
+    if !verify_enabled {
+        payload["verify"] = json!(false);
+    }
+    // 只有校验真的会跑、且给了等待窗口时才上行；关闭校验时窗口没有意义。
+    if verify_enabled && verify_timeout_ms > 0 {
+        payload["verify_timeout_ms"] = json!(verify_timeout_ms);
+    }
+    let verify_secs = if verify_enabled {
+        verify_timeout_ms as f64 / 1000.0
+    } else {
+        0.0
+    };
+    Ok((payload, verify_secs))
 }
 
 pub(crate) fn run_send_keys_command(args: SendKeysCommandArgs, is_async: bool) -> Result<()> {
@@ -809,6 +851,97 @@ pub(crate) fn run_save_pdf_command(args: SavePdfArgs, is_async: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 构造一份只填了 fill 关心的字段的 `FillCommandArgs`（其余走默认）。
+    fn fill_args(clear: bool, append: bool, value: Option<&str>) -> FillCommandArgs {
+        FillCommandArgs {
+            target: "#q".to_string(),
+            value: value.map(str::to_string),
+            tab: None,
+            browser: None,
+            profile: None,
+            append,
+            clear,
+            verify: false,
+            no_verify: false,
+            verify_timeout: 0.0,
+            monitor: false,
+            wait_js: None,
+            wait_timeout: 3.0,
+            wait_interval: 0.1,
+            timeout: 30.0,
+            frame: None,
+        }
+    }
+
+    /// 默认调用**不得**上行 `verify` / `verify_timeout_ms`：同协议旧 daemon 的
+    /// `FillRequest` 没有 verify 字段（deny_unknown_fields 之外的字段虽不致命，
+    /// 但旧行为就是「不传即默认」），新 CLI 不能把默认值变成协议依赖。
+    #[test]
+    fn fill_default_omits_verify_fields() {
+        let (payload, secs) = fill_request_payload(&fill_args(false, false, Some("x"))).unwrap();
+        assert!(payload.get("verify").is_none(), "默认不能上行 verify");
+        assert!(payload.get("verify_timeout_ms").is_none());
+        assert_eq!(secs, 0.0);
+        assert_eq!(payload["has_value"], json!(true));
+    }
+
+    /// `--no-verify` 只上行 `verify:false`，且不带等待窗口与额外 HTTP 预算。
+    #[test]
+    fn fill_no_verify_sends_false_only() {
+        let mut args = fill_args(false, false, Some("x"));
+        args.no_verify = true;
+        args.verify_timeout = 800.0;
+        let (payload, secs) = fill_request_payload(&args).unwrap();
+        assert_eq!(payload["verify"], json!(false));
+        assert!(payload.get("verify_timeout_ms").is_none());
+        assert_eq!(secs, 0.0);
+    }
+
+    /// `--verify-timeout` 非零且合法时上行毫秒，并计入 HTTP 预算。
+    #[test]
+    fn fill_verify_timeout_roundtrips_and_budgets() {
+        let mut args = fill_args(false, false, Some("x"));
+        args.verify_timeout = 800.0;
+        let (payload, secs) = fill_request_payload(&args).unwrap();
+        assert_eq!(payload["verify_timeout_ms"], json!(800));
+        assert!(payload.get("verify").is_none(), "开启校验是默认值，不上行");
+        assert_eq!(secs, 0.8);
+        // 越界 / 非法值按「不等待」处理，不污染预算。
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut args = fill_args(false, false, Some("x"));
+            args.verify_timeout = bad;
+            let (payload, secs) = fill_request_payload(&args).unwrap();
+            assert!(payload.get("verify_timeout_ms").is_none(), "{bad}");
+            assert_eq!(secs, 0.0, "{bad}");
+        }
+        // 上限夹到 10s（与 daemon 侧一致）。
+        let mut args = fill_args(false, false, Some("x"));
+        args.verify_timeout = 60_000.0;
+        let (payload, _) = fill_request_payload(&args).unwrap();
+        assert_eq!(payload["verify_timeout_ms"], json!(10_000));
+    }
+
+    /// 本地参数组合：--clear+--append、缺 value 且不清空都要 exit 2；
+    /// --clear+value 是合法组合（先清空再填写），必须通过。
+    #[test]
+    fn fill_local_argument_preflight() {
+        assert!(fill_request_payload(&fill_args(true, true, None)).is_err());
+        let err = fill_request_payload(&fill_args(false, false, None)).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<UsageFailure>().map(|u| u.code.as_str()),
+            Some("invalid_argument")
+        );
+        // 只清空 / 先清空再填写都合法。
+        let (clear_only, _) = fill_request_payload(&fill_args(true, false, None)).unwrap();
+        assert_eq!(clear_only["clear"], json!(true));
+        assert_eq!(clear_only["has_value"], json!(false));
+        let (clear_then_set, _) =
+            fill_request_payload(&fill_args(true, false, Some("new"))).unwrap();
+        assert_eq!(clear_then_set["clear"], json!(true));
+        assert_eq!(clear_then_set["value"], json!("new"));
+        assert_eq!(clear_then_set["has_value"], json!(true));
+    }
 
     // 复现「Windows 上更新已有软链接会失败」：指向目录的软链必须能被 remove_path 删掉，
     // 且不能连带删掉目标目录。没建链权限（Windows 未开开发者模式 / 非管理员）时跳过，

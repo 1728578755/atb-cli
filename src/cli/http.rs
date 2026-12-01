@@ -189,6 +189,85 @@ pub(crate) enum DaemonPing {
     Degraded(String),
 }
 
+/// 本进程最近一次 `/ping` 看到的「daemon 是否脱离调用方 Job Object」（P0-1）。
+///
+/// `None` = 还没探测过或对端是旧 daemon（不下发该字段），此时不做任何推测。
+/// CLI 每条命令都要经过 `ensure_server → ping_state`，所以这里不需要额外往返；
+/// `print_json` 据此把非常驻告警并入普通命令的 JSON（含 `tabs --format json`）。
+static DAEMON_PERSISTENT: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
+
+fn record_daemon_persistent(value: Option<bool>) {
+    let cell = DAEMON_PERSISTENT.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cell.lock() {
+        *guard = value;
+    }
+}
+
+/// 供输出层读取：`Some(false)` 表示需要给调用方追加机器可读告警。
+pub(crate) fn daemon_persistent() -> Option<bool> {
+    DAEMON_PERSISTENT
+        .get()
+        .and_then(|cell| cell.lock().ok().and_then(|guard| *guard))
+}
+
+/// 本次 CLI 进程**真的启动过** daemon 时，`start_server()` 到 `/ping` 就绪的耗时
+/// （毫秒，P2-5）。`None` = 本次没有冷启动（daemon 早就在跑），不写 `timing`。
+///
+/// 只记录**实际测量**到的阶段：不推算扩展握手（那是异步的，需改动协议），
+/// 也不从请求延时里猜 `exec_ms`；缺测的阶段就不出现在 `timing` 里。
+static DAEMON_BOOT_MS: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
+
+pub(crate) fn record_daemon_boot_ms(ms: u64) {
+    let cell = DAEMON_BOOT_MS.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some(ms);
+    }
+}
+
+/// 供输出层读取：仅当本次进程真的启动过 daemon 时给出 `Some(ms)`。
+pub(crate) fn daemon_boot_ms() -> Option<u64> {
+    DAEMON_BOOT_MS
+        .get()
+        .and_then(|cell| cell.lock().ok().and_then(|guard| *guard))
+}
+
+/// 把实测的 `http_ms`（CLI→daemon 这一次请求，含鉴权重试）并入回包的 `timing`。
+///
+/// - 只在 `/exec` `/read` `/multi` 的 JSON 响应上生效；
+/// - 只增不改：已有 `timing` 的字段（以及 `elapsed_ms`）原样保留；
+/// - `daemon_boot_ms` 只在本次进程真的启动过 daemon 时出现，否则不写；
+/// - 不推算扩展握手 / `exec_ms`：那些阶段没有实测数据就不出现在 `timing` 里。
+pub(crate) fn merge_request_timing(value: &mut Value, path: &str, http_ms: u64) {
+    if !matches!(path, "/exec" | "/read" | "/multi") {
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    // `timing` 可能是对象（已有）或缺失；非对象时不动，保持原形状。
+    match object.get_mut("timing") {
+        Some(Value::Object(timing)) => {
+            timing
+                .entry("http_ms".to_string())
+                .or_insert_with(|| json!(http_ms));
+            if let Some(boot) = daemon_boot_ms() {
+                timing
+                    .entry("daemon_boot_ms".to_string())
+                    .or_insert_with(|| json!(boot));
+            }
+        }
+        Some(_) => {}
+        None => {
+            let mut timing = serde_json::Map::new();
+            timing.insert("http_ms".to_string(), json!(http_ms));
+            if let Some(boot) = daemon_boot_ms() {
+                timing.insert("daemon_boot_ms".to_string(), json!(boot));
+            }
+            object.insert("timing".to_string(), Value::Object(timing));
+        }
+    }
+}
+
 pub(crate) fn ping_state() -> DaemonPing {
     let Ok(client) = http_client() else {
         return DaemonPing::Down;
@@ -204,6 +283,9 @@ pub(crate) fn ping_state() -> DaemonPing {
     if value.get("running").and_then(Value::as_bool) != Some(true) {
         return DaemonPing::Down;
     }
+    // P0-1：旧 daemon 不下发该字段 → `None`（不推测）。命中 Down 的分支在上方，
+    // 这里的值只代表「这次 /ping 确实连上了我们的 daemon」。
+    record_daemon_persistent(value.get("daemon_persistent").and_then(Value::as_bool));
     let protocol = value
         .get("protocol")
         .and_then(Value::as_u64)
@@ -322,6 +404,9 @@ pub(crate) fn request(
     // 3600s（单个动作的上限），管道总预算就被它悄悄截断了。NaN/负数上面已经拦掉，
     // `try_from_secs_f64` 只做最后一道溢出保护（>5.8e8 秒返回 Err）。
     let timeout = Duration::try_from_secs_f64(timeout_secs).unwrap_or(Duration::from_secs(30));
+    // P2-5：实测「CLI→daemon 这一次请求」的墙钟耗时（含下面的 401 鉴权重试）。
+    // 只用 Instant 量，不推算任何未实测的阶段。
+    let request_started = Instant::now();
     // token 在进程内缓存（见 `api_token`）。daemon 重启会**轮换** token 文件，缓存
     // 不清就会拿旧 token 打新 daemon：`restart` 的流程恰好是「先用旧 token 探测
     // → 拉起新 daemon → 再请求 /health」，必然踩到（实测 restart 100% 失败）。
@@ -356,6 +441,9 @@ pub(crate) fn request(
                 ),
             }));
         }
+        let mut value = value;
+        let http_ms = request_started.elapsed().as_millis() as u64;
+        merge_request_timing(&mut value, path, http_ms);
         return Ok(value);
     }
     unreachable!("request 的两轮重试必定有返回值")
@@ -540,6 +628,8 @@ pub(crate) fn ensure_server_locked() -> Result<()> {
              daemon 日志: {log_path}"
         ));
     }
+    // P2-5：从真正 spawn daemon 到 /ping 就绪的实测耗时（仅本次确实冷启动时才有）。
+    let boot_started = Instant::now();
     start_server()?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
@@ -552,6 +642,7 @@ pub(crate) fn ensure_server_locked() -> Result<()> {
                 if let DaemonPing::Degraded(reason) = ping_state() {
                     return Err(degraded_daemon_error(&reason));
                 }
+                record_daemon_boot_ms(boot_started.elapsed().as_millis() as u64);
                 return Ok(());
             }
             DaemonPing::Degraded(reason) => return Err(degraded_daemon_error(&reason)),
@@ -849,5 +940,47 @@ mod tests {
         assert_eq!(first, again, "同一请求必须派生同一个子键（否则无法回放）");
         assert_ne!(first, other_tab, "不同 body 必须派生不同子键（否则 409）");
         assert_ne!(first, other_url, "不同 URL 必须派生不同子键");
+    }
+
+    /// P2-5：`timing` 只对 /exec /read /multi 追加 http_ms；未测量的
+    /// daemon_boot_ms 缺省；已有 timing 的字段与 elapsed_ms 不被覆盖。
+    #[test]
+    fn timing_merges_without_overwriting() {
+        // 1) 全新回包：只有 http_ms（本进程未冷启动，daemon_boot_ms 缺省）。
+        let mut fresh = json!({ "ok": true, "result": {} });
+        merge_request_timing(&mut fresh, "/read", 42);
+        assert_eq!(fresh["timing"]["http_ms"], json!(42));
+        assert!(
+            fresh["timing"].get("daemon_boot_ms").is_none(),
+            "未实测到 daemon 启动时不应出现 daemon_boot_ms"
+        );
+
+        // 2) 已有 timing + elapsed_ms：字段原样保留，不被覆盖。
+        let mut existing = json!({
+            "ok": true,
+            "elapsed_ms": 1234,
+            "timing": { "exec_ms": 38, "http_ms": 999 },
+        });
+        merge_request_timing(&mut existing, "/exec", 42);
+        assert_eq!(existing["elapsed_ms"], json!(1234));
+        assert_eq!(existing["timing"]["exec_ms"], json!(38));
+        assert_eq!(
+            existing["timing"]["http_ms"],
+            json!(999),
+            "已有 http_ms 不覆盖"
+        );
+
+        // 3) 非白名单路径不注入。
+        let mut other = json!({ "ok": true });
+        merge_request_timing(&mut other, "/tabs", 10);
+        assert!(
+            other.get("timing").is_none(),
+            "非 /exec /read /multi 不写 timing"
+        );
+
+        // 4) 非对象回包不动（不 panic）。
+        let mut scalar = json!(7);
+        merge_request_timing(&mut scalar, "/multi", 10);
+        assert_eq!(scalar, json!(7));
     }
 }

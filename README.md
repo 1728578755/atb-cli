@@ -10,7 +10,7 @@
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.1-orange" alt="release v0.8.1"></a>
+  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.2-orange" alt="release v0.8.2"></a>
   <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
@@ -105,7 +105,7 @@ cargo build --release
 1. 从 [最新 Release](https://github.com/1728578755/atb-cli/releases/latest) 下载 `chrome-extensions.zip`，解压到一个固定目录（zip 根目录就是扩展文件，`manifest.json` 直接在该目录里），或直接用仓库里的 `assets/atb_bridge`。
 2. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启开发者模式，点「加载已解压的扩展程序」，选中直接含 `manifest.json` 的那一层目录。
 3. 浏览器里至少留一个正常网页标签页，不要只停在 `about:blank` 或 `chrome://`。
-4. **本版本需要扩展 5.5.0**。覆盖扩展目录后，daemon 在下次握手时会让扩展自动重载；daemon 未运行就到扩展管理页手动点「重新加载」——只覆盖文件不重载，页面里跑的还是旧代码。
+4. **本版本需要扩展 5.5.1**。覆盖扩展目录后，daemon 在下次握手时会让扩展自动重载；daemon 未运行就到扩展管理页手动点「重新加载」——只覆盖文件不重载，页面里跑的还是旧代码。
 5. 点工具栏的 ATB 图标打开弹窗：顶部是连接状态，下面分「状态 / 数据 / 设置」。右上角齿轮进入**管理页面**（也可从 `chrome://extensions` → 详情 → 扩展程序选项 打开），可改端口、token、信任档位、主题、弹窗宽度与间距，并查看 Cookie、心跳与自检结果。要用 `atb extensions` 时，到管理页「关于 → 高级权限」点击授权 `management`；这是可选权限，未授权时命令返回 `permission_required`。授权成功后扩展会自动重载一次（MV3 Service Worker 需要重载才能拿到 `management` API），页面刷新后即可运行。
 
 ### 验证
@@ -157,9 +157,21 @@ WSL 需 `WSL 2.0.0+`，建议 Windows 11 22H2+ 并在 `.wslconfig` 开 `networki
 
 ### 协议
 
-三个版本必须配套：CLI ↔ daemon 的 API 协议（当前 **5**）、扩展消息协议（当前 **4**）、扩展文件版本（当前 **5.5.0**）。`atb status` 的 `compatibility` 字段会同时给出期望值与实际值，不配套时带 `fixes[]`。
+三个版本必须配套：CLI ↔ daemon 的 API 协议（当前 **5**）、扩展消息协议（当前 **4**）、扩展文件版本（当前 **5.5.1**）。`atb status` 的 `compatibility` 字段会同时给出期望值与实际值，不配套时带 `fixes[]`。
 
-### 0.8.1 / 扩展 5.5.0 的新增能力
+### 0.8.2 / 扩展 5.5.1 的新增能力
+
+- **`wait --until` / `--poll`**：`--until 'js:<表达式>' | 'selector:<CSS>' | 'text:<文本>'` 合并三种条件（裸串按 JS），`--poll` 用毫秒写轮询间隔（`250` = `--interval 0.25`）；与专用开关互斥，冲突报 `unsupported_combination`。
+- **`mouse-click --at X,Y`**：按页面视口坐标（CSS px）发真实鼠标事件，与 `<target>` 二选一；`--at` 不支持 `--frame`。
+- **`tabs` 空列表带 `warning_code`**：`no_matching_tabs` / `no_target_tabs` / `extension_disconnected`（桥未连接时 `retryable:true`）。
+- **`read` 多目标默认短预算**：不写 `--timeout` 时每目标按 `ATB_MULTI_READ_TIMEOUT_SEC`（默认 10 秒）独立计时。
+- **`@eN` 引用持久化**：快照引用元数据默认落 `~/.atb/snapshot-refs.json`，daemon 重启后可按 role+name 恢复；只存 URL 摘要，不存输入值与凭证。
+- **`exec --force-run`**：后台标签页改走 CDP `Runtime.evaluate`，不依赖页面定时器、不自动切前台。
+- **`fill` 回读校验**：写入后默认回读，不一致返回 `fill_mismatch`（exit 1），不再假成功；扩展 5.5.1 新增只读 `readValue` 供二次校验。
+- **`atb batch` 修复**：此前每条命令都被 HTTP 422 拒绝（daemon 的 `BatchRequest` 缺 `stop_on_error` 又 `deny_unknown_fields`），现在按「遇错即停、已运行步骤正常收尾」执行。
+- **请求耗时 `timing`**：`exec` / `read` / 多目标回包带 `http_ms`，冷启动时另带 `daemon_boot_ms`。
+
+#### 0.8.0 起累积的能力（含扩展 5.5.1）
 
 顶层命令从 55 个增加到 **61** 个：新增 `focus`、`use`、`env`、`extensions`、`measure`、`userscript`。
 
@@ -212,6 +224,10 @@ atb wait --selector '.result' --timeout 10
 ```
 
 `snapshot` 默认、纯 CSS 选择器的 `click` / `fill` 会 attach 调试器；用 `snapshot --js` 和 `@e` 引用可走页面内通道，避免调试横幅。
+
+`fill` 写入后会回读值再报成功：不一致时返回 `ok:false` 与 `fill_mismatch`（exit 1，`error` 里带 expected/actual），而不是假成功。受控组件要等下一次渲染才回填时加 `--verify-timeout <毫秒>`（上限 10000）；确认无法校验的特殊场景才用 `--no-verify`。`--clear` 与值同时给表示「先清空再填写」。`<input type="password">` 的回执与二次校验都掩码成 `•••`（只比长度），不会把口令写进输出。
+
+`@eN` 引用的元数据默认落盘到 `~/.atb/snapshot-refs.json`（0600 / Windows ACL），daemon 被空闲回收再拉起后，同一浏览器 / Profile / 标签 / URL 上的 `@eN` 仍可用——恢复只按 role + name 唯一重定位，URL 只存摘要，不存输入值或凭证。`ATB_SNAPSHOT_REF_PERSIST=off` 可关闭，`ATB_SNAPSHOT_REF_TTL_SEC`（默认 1800 秒）控制可恢复窗口。
 
 等框架渲染完不要固定 `sleep`：`atb wait --dom-stable` 等 DOM 连续静默 500ms（`ATB_WAIT_DOM_STABLE_MS`），`atb wait --network-idle` 等在途 fetch / XHR 归零并静默；两者都可写成 `--dom-stable 800` 覆盖窗口。`wait --js` 超时会返回最近 5 次求值的 `last_values`，用来判断条件差在哪。
 
@@ -269,6 +285,8 @@ atb job result <exec_id> --wait 60    # exec 超时错误里给出的 exec_id
 
 `exec` 支持 `--file a.js --file b.js` 按顺序拼接、`--file -` 读 stdin、`--max-chars`（`--max-bytes` 的可见别名）截断返回值。本地 JS 配平检查默认 `strict`（`ATB_JS_CHECK=off|warn|strict`）；确认是误报时用 `--no-preflight`。脚本文件读不到或超限会带绝对路径、大小与 `invalid_encoding` / `script_file_too_large`。
 
+后台标签页可以加 `--force-run` 改走 CDP `Runtime.evaluate`（结果 `result.via:"cdp-runtime-evaluate"`），不依赖页面定时器、也不会自动切前台；只支持普通网页的主 frame + MAIN world，与 `--frame` / `--all-frames` / `--world isolated` / `--monitor` 冲突（exit 2）。它尊重 `ATB_NO_DEBUGGER`，页面被浏览器冻结到无法求值时仍如实失败，不重试。
+
 ### 多标签并发
 
 ```bash
@@ -280,7 +298,9 @@ atb tabs --url-contains example --format tsv
 atb screenshot --tab all --out 'shots/{index}-{tab}.png'
 ```
 
-`tabs --format` 支持 `json`（默认）/ `jsonl`（一行一个标签页）/ `tsv`（`tab_id`、标题、URL）；`--url-contains` / `--title-contains` / `--filter` 在 daemon 侧过滤。标签很多时响应会附 `suggest`，提示用 `--fields` / `--limit` 或过滤条件收窄。
+`tabs --format` 支持 `json`（默认）/ `jsonl`（一行一个标签页）/ `tsv`（`tab_id`、标题、URL）；`--url-contains` / `--title-contains` / `--filter` 在 daemon 侧过滤。标签很多时响应会附 `suggest`，提示用 `--fields` / `--limit` 或过滤条件收窄。空列表带 `warning_code` 区分原因：`no_matching_tabs`（过滤没命中）/ `no_target_tabs`（没有可操作标签）/ `extension_disconnected`（扩展桥未连接，`retryable:true`）。
+
+多目标 `read` 不写 `--timeout` 时，每个目标按 `ATB_MULTI_READ_TIMEOUT_SEC`（默认 10 秒）独立计时，避免一个冻结的后台标签拖满整条命令；显式 `--timeout` 仍原样作用到每个目标。其它多目标命令不受影响。
 
 截图前要等渲染稳定时，用等待参数而不是固定 `sleep`：
 
@@ -363,8 +383,8 @@ atb close --tab <tabId>
 atb exec 'return document.title'
 atb exec --file pre.js --file main.js     # 按顺序拼接；--file - 读 stdin
 atb inject --userscript --file fix.user.js --cleanup-selector '#old-host'
-atb run steps.json                        # 一个进程跑多步
-atb batch steps.json --concurrency 8
+atb run steps.json                        # 有依赖的多步：串行，遇错即停
+atb batch steps.json --concurrency 8      # 互不依赖的步骤：并发，每步自带目标
 atb scrape --urls urls.txt --out out.jsonl
 atb --async scan --text-only              # 立刻返回 job_id
 atb job tail <jobId>                      # JSONL 进度快照
@@ -397,6 +417,8 @@ atb logs --tail 100
 
 完整参数以 `atb schema --json` 为准，按域整理的表格在 [skills/atb/references/commands.md](./skills/atb/references/commands.md)。
 
+`exec` / `read` / 多目标（`/multi`）的回包额外带 `timing`：`http_ms` 是这次 CLI→daemon 的 HTTP 往返（含 401 后的 token 失效重试），`daemon_boot_ms` 只在本次命令真的冷启动过 daemon 时出现（从启动到 ready）。扩展握手与页面内执行时间目前没有分项，`timing` 里也不会出现占位值。
+
 ### 退出码
 
 | 码 | 含义 | 怎么处理 |
@@ -408,7 +430,7 @@ atb logs --tail 100
 | `4` | 结果未知 | 动作可能已执行；带同一个 `--idempotency-key` 重发 |
 | `130` | 任务被取消 | `job wait` 等到 `cancelled` |
 
-0.8.1 新增错误码（都带 `hint`）：
+0.8.2 新增错误码（都带 `hint`）：
 
 | error_code | 含义 | 怎么处理 |
 | --- | --- | --- |
@@ -424,19 +446,20 @@ atb logs --tail 100
 | `script_file_too_large` | 脚本文件超过上限 | 拆成多个 `--file`，或提高 `ATB_SCRIPT_FILE_MAX_MB` |
 | `login_required` | `scrape` 的目标跳到了登录页 | 不要重试；换有登录态的浏览器 profile（`--browser` / `--profile`），或先手动登录再重跑 |
 | `out_write_failed` | `exec --out` 本地写盘失败 | 看错误里的绝对路径；换可写目录后重试，副作用脚本不要盲目重跑 |
+| `fill_mismatch` | `fill` 写入后回读值与期望不一致 | `error` 里带 expected/actual；受控组件可加 `--verify-timeout`，确实无法校验才用 `--no-verify`；不要当成命令写错重试 |
 
 ## 版本与配套
 
 | 项 | 值 |
 | --- | --- |
-| CLI / daemon | `0.8.1` |
+| CLI / daemon | `0.8.2` |
 | CLI ↔ daemon API 协议 | `5` |
 | 扩展消息协议 | `4` |
-| 扩展文件版本 | `5.5.0` |
+| 扩展文件版本 | `5.5.1` |
 | 最低 Chrome | `120` |
 
-- 当前版本：`0.8.1`
-- 配套扩展：`5.5.0`（显示名 `ATB`）
+- 当前版本：`0.8.2`
+- 配套扩展：`5.5.1`（显示名 `ATB`）
 
 ```bash
 atb status
@@ -542,6 +565,9 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 | `ATB_CONSOLE_HISTORY_SETTLE_MS` | 300 | `console history` 挂上监听后的采样窗口（50–5000 毫秒） |
 | `ATB_JOB_STALL_SEC` | 60 | `job list` / `job tail` 判定 `stalled` 的心跳超时（5–3600 秒） |
 | `ATB_TABS_LARGE_WARNING` | 50 | `tabs` 超过该条数时附 `suggest`（10–500） |
+| `ATB_MULTI_READ_TIMEOUT_SEC` | 10 | 多目标 `read` 未显式给 `--timeout` 时每目标的独立预算（2–300 秒） |
+| `ATB_SNAPSHOT_REF_PERSIST` | `on` | `@eN` 引用元数据是否落盘、供 daemon 重启后恢复（`off` 关闭） |
+| `ATB_SNAPSHOT_REF_TTL_SEC` | 1800 | 落盘引用可被恢复的时长（30–86400 秒） |
 
 ### 下载
 

@@ -24,6 +24,7 @@
 | `@1` 打错标签 | `@N` 与 `@latest` 语义 | 18 |
 | 每条命令都冷启动 / `daemon.persistent:false` | 调用方 Job Object 与 `atb daemon` | 19 |
 | `exec` 超时但目标在后台 | 先 `focus --tab <id>` 再重试 | 20 |
+| `batch` / `run` 返回 422 `unknown field` | 请求体比 daemon 认识的多字段 | 21 |
 
 ## 1. daemon 没起来
 
@@ -45,7 +46,7 @@
 
 ## 4. 协议或版本不配套
 
-**症状**：`CLI 与 daemon 版本不配套`、`extension_outdated`、`upgrade_recommended:true`、`stealth` 返回 `extension_ok:false`。**判断**：三方须配套：API 协议 `5`、扩展消息协议 `4`、扩展文件版本 `5.5.0`。不配套时命令明确报错，不会静默跑错。
+**症状**：`CLI 与 daemon 版本不配套`、`extension_outdated`、`upgrade_recommended:true`、`stealth` 返回 `extension_ok:false`。**判断**：三方须配套：API 协议 `5`、扩展消息协议 `4`、扩展文件版本 `5.5.1`。不配套时命令明确报错，不会静默跑错。
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
@@ -61,6 +62,8 @@
 **症状**：`summary:"no_active_tabs"`、`active_tabs:0`，或命令返回 `no_target_tabs`（旧版本/兼容路径可能仍是 `no_tabs`）。**判断**：当前只有 `about:blank`、`chrome://` 页面或扩展页，这些不能作为操作目标。
 
 **处理**：`atb open https://example.com --background`，再用 `atb tabs --ids` 确认。`open` 也失败时回到第 2 节查扩展，不要反复重开浏览器。
+
+`tabs` / `tabs --mine` 的空列表带 `warning_code`，按它分流：`no_matching_tabs`（有标签但被 URL/标题/--mine 过滤掉，放宽条件即可）、`no_target_tabs`（确实没有可操作标签，去 open）、`extension_disconnected`（扩展桥未连接，`retryable:true`，先查扩展再重试）。不要看到 `tabs_count:0` 就去重启浏览器。
 
 ## 6. CSP 或受限页面
 
@@ -198,7 +201,7 @@ cp -r skills/atb/. ~/.workbuddy/skills/atb/
 atb schema --json
 ```
 
-## 12. 新增错误码（0.8.1）
+## 12. 新增错误码（0.8.2）
 
 | 错误码 | 症状 | 判断 | 处理 |
 | --- | --- | --- | --- |
@@ -214,12 +217,18 @@ atb schema --json
 | `syntax_error` | `exec` / `inject` 在发送前失败 | 本地 JS 配平/语法检查未通过，错误带行列与片段 | 按提示修正；确认是误报时用 `--no-preflight` 或 `ATB_JS_CHECK=off` |
 | `inject_script_threw` | `inject` 顶层 `ok:false`，但 `executed:true` | 脚本已经执行并自己抛错；副作用可能已发生 | 看 `threw` 与脚本逻辑；不要当注入通道失败盲目重试 |
 | `unsupported_selector` | `measure` 等命令拒绝选择器 | 传了 `@e`、伪类前缀或不受支持的形态 | 用 `find` 拿真实 CSS 选择器；shadow DOM 写 `host >>> inner` |
+| `unknown_ref`（文本）/ `ref_not_found` / `ref_ambiguous` | `click @eN` / `fill @eN` 报 `unknown_ref: …`、`ref_not_found: @eN…` 或 `ref_ambiguous` | 编号不在快照里（`unknown_ref`）；重启恢复或导航后按 role+name 找回时无候选（`ref_not_found`）或多个候选（`ref_ambiguous`） | 重新 `snapshot` 后操作；引用元数据默认落盘（`ATB_SNAPSHOT_REF_PERSIST` / `ATB_SNAPSHOT_REF_TTL_SEC` 默认 1800s）；恢复失败时**不会**按编号硬点，这是刻意的安全行为 |
 | `exec_result_not_found` | `job result` 找不到结果 | `exec_id` 错误、结果已被取走，或超过 TTL | 确认 `exec_id` 来自超时错误；长任务调大 `ATB_EXEC_RESULT_TTL_SEC` 或改用 `--async` + `job wait` |
 | `cdp_required` | `screenshot --require-cdp` 失败 | CDP 不可用（页面嵌了别的扩展 iframe，或 `ATB_NO_DEBUGGER=1`） | 去掉 `--require-cdp` 接受回落，或让用户临时关闭挡路扩展 |
 | `invalid_encoding` | `exec --file` / `inject --file` 失败 | 脚本文件不是 UTF-8 | 转成 UTF-8；或用 `--file -` 从 stdin 传入 |
 | `script_file_too_large` | 读取脚本文件失败 | 文件超过 `ATB_SCRIPT_FILE_MAX_MB`（默认 32MiB） | 拆成多个 `--file`，或提高 `ATB_SCRIPT_FILE_MAX_MB` |
 | `login_required` | `scrape` 某行失败，`error` 里是「登录墙」+ 真实 URL | 目标 302 到登录页（URL 含 `/login` / `passport` / `/signin`，或标题像登录页且正文极短） | **不要重试**（重试不会改变登录态）：换有登录态的 profile（`--browser` / `--profile`），或先手动登录后在同一 profile 重跑 |
 | `out_write_failed` | `exec --out` 返回 `ok:false` | 本地写盘失败（目录不可建、磁盘满、权限不足） | 看 `error` 里的绝对路径；换成可写目录后重试（命令本身可能已执行，副作用类脚本不要盲目重跑） |
+| `fill_mismatch` | `fill` 返回 `ok:false`（退出码 1） | 写入后回读的 `value` 与期望不一致：受控组件把值弹回、元素被重新渲染、或只读 | `error` 里有 expected/actual（口令字段只比长度），`operation` 等字段保留；确认组件异步回填时可加 `--verify-timeout`；确实无法校验时再考虑 `--no-verify` |
+
+`fill_mismatch` 不属于「命令写错」，不要改成重试同一目标；先看 actual 与 expected 的差异定位组件行为。
+
+daemon 没能脱离调用方 Job Object 时，普通 JSON 回包的 `warnings` 会追加机器码 `daemon_not_persistent` 并附 hint（`status` 走自己的 `daemon` 块，不重复叠加；`tabs --format jsonl|tsv` 的提示走 stderr）。看到它意味着每条命令都可能冷启动，需要常驻时单独在终端运行 `atb daemon`。
 
 ## 13. 后台标签页懒加载 / 动画不触发
 
@@ -378,3 +387,20 @@ atb exec '<同一个脚本>' --async    # 确实需要后台长任务时
 - 先 `focus` 再重试，不要直接加大 `--timeout`：后台标签的定时器可能仍被节流到远超预算。
 - 已经超时的脚本可能还在跑：结果未知时先用 `atb job result <exec_id> --wait 60` 取回，不要盲目重放副作用脚本。
 - 后台长任务优先 `--async` + `job wait`，避免 CLI 侧超时。
+
+## 21. `batch` / `run` 的 HTTP 422 `unknown field`
+
+**症状**：`atb batch steps.json` 直接失败，错误体是 axum 的反序列化信息（如 `unknown field stop_on_error`、`unknown variant ...`），命令没有产生任何页面动作。`run` 同理。
+
+**判断**：daemon 的请求 DTO 带 `deny_unknown_fields`，CLI 上行 payload 里多了一个它有没认识的键——通常是 CLI 与 daemon 版本不配套（旧 daemon + 新 CLI），或新增字段只改了一端。`batch` 的 `stop_on_error` 曾因 daemon 侧缺字段导致**每条命令**都被 422 拒绝（2026-12-01 已修）。
+
+**处理**：
+
+```bash
+atb status                      # 看 compatibility：CLI/daemon 版本是否配套
+atb stop && atb tabs --ids       # 换掉旧 daemon 进程（下一条命令自动拉起新 daemon）
+```
+
+- 版本不配套先升级二进制，而不是删掉步骤文件里的键：`stop_on_error` 是受支持的文件键，默认 `true`，`false` 表示跑完整批。
+- 422 发生在进入业务逻辑之前，**没有副作用，可以安全重发**；不要因为看到失败就去重试页面动作。
+- 新增上行字段时 CLI 与 `src/server/dto.rs` 必须同一次改动；只改一端会让整条命令被 422 打回。

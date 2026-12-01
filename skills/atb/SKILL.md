@@ -231,7 +231,7 @@ atb job cancel <jobId>
 
 ## 版本与扩展
 
-三方版本：CLI/daemon API 协议 `5`、扩展消息协议 `4`、扩展文件版本（当前 **5.5.0**）。
+三方版本：CLI/daemon API 协议 `5`、扩展消息协议 `4`、扩展文件版本（当前 **5.5.1**）。
 
 ```bash
 atb status        # 只在排障时看 compatibility：ok / 期望协议 / 已连接协议 / fixes

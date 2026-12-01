@@ -400,8 +400,12 @@ pub(crate) async fn resolve_ref_lookup(
         )
     };
 
-    let url_changed =
-        !snapshot_url.is_empty() && !current_url.is_empty() && current_url != snapshot_url;
+    // P0-2：daemon 重启后从盘上恢复的缓存（`generation == 0`）里没有 selector /
+    // backendNodeId —— 它们是上一个进程的内存句柄，跨重启必然失效。即便编号
+    // 与 fresh snapshot 的 `@eN` 相同，也**绝不**按编号直接点，只走已有的
+    // role+name 语义重定位（唯一命中才返回，多个候选 ref_ambiguous，找不到
+    // ref_not_found）。这正是「未知旧引用不能因编号碰巧相同而点错目标」的保证。
+    let url_changed = ref_requires_relocation(snapshot_generation, &snapshot_url, &current_url);
     if !url_changed {
         return Ok(Some(RefLookup {
             selector: entry.selector.clone(),
@@ -440,6 +444,22 @@ pub(crate) async fn resolve_ref_lookup(
             entry.name
         )),
     }
+}
+
+/// 这个 `@e` 引用是否必须先按 role/name 重定位，不能用缓存里的 selector / backendNodeId。
+///
+/// 两条判据（任一成立就重定位）：
+/// 1. **重启恢复**：`generation == RESTORED_SNAPSHOT_GENERATION` 的缓存来自盘上的
+///    引用元数据，里面没有 selector / backendNodeId（跨进程必然失效）。即使编号与
+///    当前页面 fresh snapshot 的 `@eN` 相同，也绝不能按编号直接点。
+/// 2. **页面已导航**：快照 URL 与会话当前 URL 不一致。
+pub(crate) fn ref_requires_relocation(
+    generation: u64,
+    snapshot_url: &str,
+    current_url: &str,
+) -> bool {
+    generation == RESTORED_SNAPSHOT_GENERATION
+        || (!snapshot_url.is_empty() && !current_url.is_empty() && current_url != snapshot_url)
 }
 
 /// 语义重定位的错误码判定：`ref_ambiguous` 必须单独上抛，不能被上层吞成「没找到」。
@@ -1518,6 +1538,40 @@ fn selector_missing_target(err: anyhow::Error, selector: &str) -> anyhow::Error 
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    /// P0-2：重启恢复出来的缓存（`generation == 0`）永远不能直接使用
+    /// selector / backendNodeId —— 即便 URL 没变、即便编号与 fresh snapshot 相同。
+    #[test]
+    fn restored_snapshot_always_requires_semantic_relocation() {
+        assert!(ref_requires_relocation(
+            RESTORED_SNAPSHOT_GENERATION,
+            "https://example.test/a",
+            "https://example.test/a"
+        ));
+    }
+
+    /// 本进程新拍的快照 + 同一 URL：走零往返快路径（行为与修复前一致）。
+    #[test]
+    fn fresh_snapshot_on_same_url_skips_relocation() {
+        assert!(!ref_requires_relocation(
+            7,
+            "https://example.test/a",
+            "https://example.test/a"
+        ));
+    }
+
+    /// 页面导航后必须重定位（原有行为不能因为新判据被削弱）。
+    #[test]
+    fn navigation_still_requires_relocation() {
+        assert!(ref_requires_relocation(
+            7,
+            "https://example.test/a",
+            "https://example.test/b"
+        ));
+        // 任一 URL 为空时保持旧的「不比」语义（无法判断导航）。
+        assert!(!ref_requires_relocation(7, "", "https://example.test/b"));
+        assert!(!ref_requires_relocation(7, "https://example.test/a", ""));
+    }
 
     /// 旧报告 #3：只剥成对的外层引号，内容里的引号必须原样保留。
     #[test]

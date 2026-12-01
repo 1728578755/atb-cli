@@ -43,8 +43,28 @@ fn test_state_with_shutdown() -> (AppState, mpsc::UnboundedReceiver<()>) {
         idempotency: Arc::new(Mutex::new(HashMap::new())),
         late_results: Arc::new(Mutex::new(HashMap::new())),
         daemon_persistent: true,
+        restore_state: Arc::new(Mutex::new(SnapshotRestoreState::default())),
     };
     (state, shutdown_rx)
+}
+
+/// 带一条活动会话的测试状态，URL 固定为 `https://example.com`（与
+/// `insert_test_session` 一致）。`browser_id` / `profile_id` 可以带中文，用来覆盖
+/// `session_key` 的确定性拼接与拆分。
+pub(crate) async fn test_state_with_session(
+    browser_id: &str,
+    profile_id: &str,
+    tab_id: &str,
+) -> (
+    AppState,
+    mpsc::Receiver<String>,
+    mpsc::UnboundedReceiver<()>,
+) {
+    let (state, shutdown_rx) = test_state_with_shutdown();
+    let mut driver = state.driver.write().await;
+    let frames = insert_test_session(&mut driver, browser_id, profile_id, tab_id);
+    drop(driver);
+    (state, frames, shutdown_rx)
 }
 
 fn insert_test_session(

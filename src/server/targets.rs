@@ -84,6 +84,70 @@ impl TargetResolveError {
     }
 }
 
+/// 空快照的**统一**病因分类（P1-2 / P1-3）：`tabs` 与 `url:` 目标解析共用同一套判据，
+/// 避免「同一时刻 tabs 说扩展断开、read --tab url: 却说匹配到 4 个」这类自相矛盾。
+///
+/// 三个状态互斥且可判定：
+/// - `extension_disconnected`：桥本身没连上（没有任何 active 的 `ext_ws` 会话）；
+/// - `no_target_tabs`：桥活着、也确实有会话，但过滤/解析后为空（或全部是本 agent
+///   范围外）；**刷新已结束**，重试同一条不会变；
+/// - `snapshot_pending`：桥活着但会话为 0——很可能是扩展刚重连、标签快照还没到，
+///   只在这条命令链里**首次**出现时才推迟一次（`ATB_TABS_EMPTY_GRACE_MS`），
+///   仍为空才按 `no_target_tabs` 判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotState {
+    ExtensionDisconnected,
+    NoTargetTabs,
+    SnapshotPending,
+}
+
+/// 纯分类：`active_sessions` 是全表（未按 --browser/--profile 过滤）的活会话数。
+///
+/// 不用「会话表里有没有 key」判断 pending：`has_live_bridge` 已经要求至少有一条
+/// active 的 `ext_ws` 会话，两者同时为真才算「桥在、会话还没到」。
+pub(crate) fn classify_empty_snapshot(bridge_alive: bool, active_sessions: usize) -> SnapshotState {
+    if !bridge_alive {
+        SnapshotState::ExtensionDisconnected
+    } else if active_sessions == 0 {
+        SnapshotState::SnapshotPending
+    } else {
+        SnapshotState::NoTargetTabs
+    }
+}
+
+/// 空快照宽限：桥活着但一条会话都没到时，允许在**本条命令内**刷一次标签快照
+/// （P1-2）。与 `/tabs` 的 `refresh_tabs_via_extension(..., 1500ms)` 同一量级：
+/// 扩展刚重连时 `ext_ready` 的全量标签可能还在路上，直接报 target_not_found
+/// 会让 `read --tab url:` 与同一时刻的 `tabs` 给出互相矛盾的结论。
+pub(crate) const TAB_SNAPSHOT_GRACE: Duration = Duration::from_millis(1500);
+
+/// 空快照的统一错误（`/tabs` 与目标解析共用同一套病因与可重试语义）。
+pub(crate) fn empty_snapshot_error(
+    state: SnapshotState,
+    global_active: usize,
+) -> TargetResolveError {
+    match state {
+        SnapshotState::ExtensionDisconnected => TargetResolveError::retryable(
+            "extension_disconnected",
+            "当前没有可操作的标签页（扩展桥未连接，浏览器可能未打开）",
+            "扩展桥未连接通常是暂态：确认浏览器已打开后等 3 秒重试；持续失败用 status 检查扩展连接",
+            3000,
+        ),
+        SnapshotState::SnapshotPending => empty_snapshot_error(SnapshotState::NoTargetTabs, global_active),
+        SnapshotState::NoTargetTabs if global_active == 0 => TargetResolveError::new(
+            "no_target_tabs",
+            "当前没有可操作的标签页（扩展已连接但没有存活的标签页会话）",
+            "先打开一个页面：`atb open https://example.com`",
+        ),
+        // 全局有活会话、过滤后为空：标签在别的 browser/profile 名下。
+        SnapshotState::NoTargetTabs => TargetResolveError::new(
+            "session_mismatch",
+            "当前没有可操作的标签页（标签存在，但都不匹配 --browser/--profile 过滤条件）",
+            "标签属于另一个 browser/profile：去掉过滤条件，或改用标签所属的 browser（tabs 可看归属）",
+        ),
+    }
+}
+
 /// 标签页候选摘要：只保留智能体做决定需要的字段，避免错误响应本身就很长。
 ///
 /// 旧实现不带 browser_id / session_key：多浏览器场景下，智能体拿到 candidates
@@ -172,31 +236,50 @@ pub(crate) async fn resolve_targets(
     if tabs.is_empty() {
         // 旧实现四种病因共用一个 no_tabs（P1-3）：桥断开该等 3 秒重试、过滤错该改
         // --browser、真没标签该 open——调用方拿一个码分不出来。现在按快照细分。
-        let driver = state.driver.read().await;
-        let global_active = driver.sessions.values().filter(|s| s.is_active()).count();
-        let err = if global_active > 0 && has_live_bridge(&driver) {
-            // 全局有活会话、过滤后为空：标签在别的 browser/profile 名下。
-            TargetResolveError::new(
-                "session_mismatch",
-                "当前没有可操作的标签页（标签存在，但都不匹配 --browser/--profile 过滤条件）",
-                "标签属于另一个 browser/profile：去掉过滤条件，或改用标签所属的 browser（tabs 可看归属）",
-            )
-        } else if has_live_bridge(&driver) {
-            TargetResolveError::new(
-                "no_target_tabs",
-                "当前没有可操作的标签页（扩展已连接但没有存活的标签页会话）",
-                "先打开一个页面：`atb open https://example.com`",
-            )
-        } else {
-            TargetResolveError::retryable(
-                "extension_disconnected",
-                "当前没有可操作的标签页（扩展桥未连接，浏览器可能未打开）",
-                "扩展桥未连接通常是暂态：确认浏览器已打开后等 3 秒重试；持续失败用 status 检查扩展连接",
-                3000,
+        //
+        // P1-2：与 `/tabs` 共用 `classify_empty_snapshot`，同一时刻两条命令必须给出
+        // 同一病因；此前 read --tab url: 会把「桥在、快照刚重建」误报成 target_not_found。
+        let (bridge_alive, global_active) = {
+            let driver = state.driver.read().await;
+            (
+                has_live_bridge(&driver),
+                driver.sessions.values().filter(|s| s.is_active()).count(),
             )
         };
-        drop(driver);
-        return Err(err);
+        let mut state_class = classify_empty_snapshot(bridge_alive, global_active);
+        // 只在「桥活着但一条会话都没到」时给一次宽限：扩展刚重连时 `ext_ready`
+        // 的全量标签可能还在路上（与 `/tabs` 的 refresh 同一窗口）。刷新成功即重算，
+        // 仍为空按 no_target_tabs 判定，绝不把「真的没标签」无限重试。
+        if state_class == SnapshotState::SnapshotPending
+            && refresh_tabs_via_extension(state, None, TAB_SNAPSHOT_GRACE)
+                .await
+                .is_ok()
+        {
+            let mut refreshed = active_tabs_filtered(state, false, browser, profile)
+                .await
+                .unwrap_or_default();
+            sort_tabs_canonical(&mut refreshed);
+            if !refreshed.is_empty() {
+                // 快照刚刚回来：重跑一次解析。此时会话已在表里，`wait_for_sessions`
+                // 立即返回，不会重复等待；若过滤后仍为空，递归调用会按
+                // 「全局有活会话」判成 session_mismatch，不会无限重试。
+                return Box::pin(resolve_targets(state, spec, browser, profile, agent_scope)).await;
+            }
+        }
+        // 重新分类：宽限刷新可能真的把会话带回来（此时按「真没标签」之外的病因判定）；
+        // 也用于把「刷新后仍为空」的 SnapshotPending 降级成可判定的 no_target_tabs。
+        let (bridge_alive, global_active) = {
+            let driver = state.driver.read().await;
+            (
+                has_live_bridge(&driver),
+                driver.sessions.values().filter(|s| s.is_active()).count(),
+            )
+        };
+        state_class = match classify_empty_snapshot(bridge_alive, global_active) {
+            SnapshotState::SnapshotPending => SnapshotState::NoTargetTabs,
+            other => other,
+        };
+        return Err(empty_snapshot_error(state_class, global_active));
     }
 
     let mut resolved: Vec<ResolvedTarget> = Vec::new();
@@ -690,5 +773,52 @@ pub(crate) fn resolved_from_tab(index: usize, tab: &TabInfo) -> ResolvedTarget {
         url: tab.url.clone(),
         group_title: tab.group_title.clone(),
         active: tab.active,
+    }
+}
+
+#[cfg(test)]
+mod snapshot_state_tests {
+    use super::*;
+
+    /// P1-2 / P1-3：空快照的三种病因必须互斥且可判定，tabs 与目标解析共用。
+    #[test]
+    fn classify_empty_snapshot_is_exclusive() {
+        // 桥没连上：可重试（等扩展重连）。
+        assert_eq!(
+            classify_empty_snapshot(false, 0),
+            SnapshotState::ExtensionDisconnected
+        );
+        // 桥连着、但一条会话都没有：可能是快照还没到（只给一次宽限）。
+        assert_eq!(
+            classify_empty_snapshot(true, 0),
+            SnapshotState::SnapshotPending
+        );
+        // 桥连着、确实有会话：解析/过滤后为空，重试无意义。
+        assert_eq!(
+            classify_empty_snapshot(true, 3),
+            SnapshotState::NoTargetTabs
+        );
+    }
+
+    /// 错误码与可重试语义：只有「桥断开」是可重试的暂态病因。
+    #[test]
+    fn empty_snapshot_error_codes_and_retryability() {
+        let disconnected = empty_snapshot_error(SnapshotState::ExtensionDisconnected, 0);
+        assert_eq!(disconnected.code, "extension_disconnected");
+        assert!(disconnected.retryable);
+        assert_eq!(disconnected.retry_after_ms, Some(3000));
+
+        let no_tabs = empty_snapshot_error(SnapshotState::NoTargetTabs, 0);
+        assert_eq!(no_tabs.code, "no_target_tabs");
+        assert!(!no_tabs.retryable);
+
+        // 全局有活会话、过滤后为空：不是「没标签」，而是过滤范围问题。
+        let mismatch = empty_snapshot_error(SnapshotState::NoTargetTabs, 2);
+        assert_eq!(mismatch.code, "session_mismatch");
+        assert!(!mismatch.retryable);
+
+        // pending 不应出现在出口（调用方已降级），退化路径按 no_target_tabs。
+        let pending = empty_snapshot_error(SnapshotState::SnapshotPending, 0);
+        assert_eq!(pending.code, "no_target_tabs");
     }
 }

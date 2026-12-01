@@ -259,8 +259,12 @@ pub(crate) struct ReadArgs {
     pub(crate) browser: Option<String>,
     #[arg(long)]
     pub(crate) profile: Option<String>,
-    #[arg(long, default_value_t = 30.0)]
-    pub(crate) timeout: f64,
+    /// 显式 `--timeout`（秒）。**不给默认值**：多目标只读查询的默认预算由 daemon
+    /// 按每目标独立计算（`ATB_MULTI_READ_TIMEOUT_SEC`，默认 10s），单目标仍由 daemon
+    /// 决定（30s）。这里保持 `Option` 才能区分「调用方显式给了」与「没给」——
+    /// 旧写法默认 30.0 会把「没给」伪装成显式 30s，多目标就永远降不下来（P0-3）。
+    #[arg(long)]
+    pub(crate) timeout: Option<f64>,
     /// 连隐藏内容一起返回（textContent 语义）
     #[arg(long = "include-hidden")]
     pub(crate) include_hidden: bool,

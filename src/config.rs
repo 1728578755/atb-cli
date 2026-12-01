@@ -218,6 +218,53 @@ fn save_net_hooks_to(path: &Path, map: &HashMap<String, serde_json::Value>) -> R
     Ok(())
 }
 
+/// 快照引用持久化文件路径（P0-2：`@e` 引用跨 daemon 重启）。
+///
+/// 与 `net-hooks.json` / `ws-trust.json` 同目录；daemon 启动时读回最近一次
+/// `snapshot` 的引用元数据，让「标准循环 snapshot → click @eN」不再因为
+/// daemon 被空闲回收而直接断掉。只存引用元数据（role/name/selector/url），
+/// 不存整页、正文或凭证，见 `src/server/snapshot_refs.rs` 的脱敏说明。
+pub fn snapshot_refs_path() -> Result<PathBuf> {
+    Ok(user_config_dir()?.join("snapshot-refs.json"))
+}
+
+/// 读取快照引用持久化文件（整份 JSON）。文件不存在 / 读失败都返回 `None`：
+/// 恢复是**尽力而为**的加速路径，任何 I/O 问题都不该拖垮 daemon 启动。
+pub fn load_snapshot_refs() -> Option<serde_json::Value> {
+    let path = snapshot_refs_path().ok()?;
+    load_snapshot_refs_from(&path)
+}
+
+/// [`load_snapshot_refs`] 的显式路径版本。
+///
+/// 把文件 I/O 与「配置目录解析」拆开：测试可以直接指向临时目录，不必改进程级
+/// `ATB_HOME`（并行测试里那个环境变量会互相竞争，曾让快照恢复用例在整套
+/// `cargo test` 下偶发失败）。
+pub(crate) fn load_snapshot_refs_from(path: &Path) -> Option<serde_json::Value> {
+    read_json_with_backup::<serde_json::Value>(path)
+        .ok()
+        .flatten()
+}
+
+/// 覆盖写入快照引用持久化文件（临时文件 + 原子替换，权限 0600）。
+pub fn save_snapshot_refs(value: &serde_json::Value) -> Result<()> {
+    let path = snapshot_refs_path()?;
+    save_snapshot_refs_to(&path, value)
+}
+
+/// [`save_snapshot_refs`] 的显式路径版本（同上，便于测试不依赖 `ATB_HOME`）。
+pub(crate) fn save_snapshot_refs_to(path: &Path, value: &serde_json::Value) -> Result<()> {
+    let content = serde_json::to_string(value)?;
+    write_file_locked(path, content.as_bytes(), Some(0o600))?;
+    // 同 `save_net_hooks_to`：0o600 只在 Unix 生效，Windows 上再对最终文件和
+    // `.bak` 补一次 ACL 收紧（R1-08）。
+    #[cfg(windows)]
+    if let Err(err) = restrict_file_and_backup_acl(path) {
+        eprintln!("警告: {err}");
+    }
+    Ok(())
+}
+
 pub fn load_api_token() -> Result<Option<String>> {
     let path = api_token_path()?;
     // token 文件**不**走通用 `.bak` 回退（ROOT-05）。`replace_file_atomically` 的

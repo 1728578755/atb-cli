@@ -1,6 +1,6 @@
 # 能力现状：已实现 / 下一步 / 边界
 
-更新时间：2026-11-13（扩展 5.5.0 ATB，CLI 0.8.1，CLI↔daemon 协议 5，扩展协议 4）
+更新时间：2026-12-01（扩展 5.5.1 ATB，CLI 0.8.2，CLI↔daemon 协议 5，扩展协议 4）
 
 顶层命令 **61 个**（`atb --help`，不含 `help`；另有 `net` / `job` / `challenge` / `stealth` / `network` / `console` / `lookup` / `profile-label` / `trust-extension` 等子命令）。主命令名为 `atb`，npm 另提供 `atb2` 兼容别名。
 
@@ -10,7 +10,19 @@
 
 ## 1. 已实现
 
-### 0.8.1：目标身份、环境快照与长任务可观测性（2026-11-13）
+### 0.8.2：可靠性修复与交互能力补齐（2026-12-01）
+
+| 能力 | 命令 / 字段 | 说明 |
+|---|---|---|
+| 条件等待 | `wait --until` / `--poll` | 合并 js / selector / text 三种条件；`--poll` 毫秒写法与 `--interval` 互斥 |
+| 坐标点击 | `mouse-click --at X,Y` | 视口坐标（CSS px）真实鼠标事件；与 `<target>` 二选一，不支持 `--frame` |
+| 填写回读 | `fill` | 默认回读校验，不一致 `fill_mismatch`（exit 1）；`--verify-timeout` 二次回读窗口；口令字段掩码 |
+| 批量语义 | `run` / `batch` | `run` 遇错即停；`batch` 只停未开始步骤，已运行收尾，跳过项 `skipped:true`；修复 `stop_on_error` 导致的 422 |
+| 引用持久化 | `snapshot` → `@eN` | 引用元数据落 `~/.atb/snapshot-refs.json`；只存 URL 摘要与语义字段 |
+| 可观测性 | `timing` / `daemon_not_persistent` | `http_ms` / `daemon_boot_ms`；非常驻 daemon 告警 |
+| 扩展 5.5.1 | `ops/page_action.js` | 新增只读 `readValue`，供 `fill` 二次校验；敏感字段只回长度 |
+
+### 0.8.2：目标身份、环境快照与长任务可观测性（2026-11-13）
 
 | 能力 | 命令 / 字段 | 说明 |
 |---|---|---|
@@ -29,6 +41,13 @@
 | 本地脚本复用 | `exec --file a --file b` / `--file -` | 按顺序拼接或读 stdin；`--max-chars` 是 `--max-bytes` 的可见别名；`--no-preflight` / `ATB_JS_CHECK=off/warn/strict` |
 | 截图等待与降级 | `screenshot --settle-ms/--wait-selector/--network-idle/--require-cdp` | 回包 `tab_visible` / `captured_tab` / `clip_box` / `truncated` / `degraded` / `warning` / `warnings`；整页 clip 用 `cssContentSize`（CSS px），修复 dpr>1 横向重复 |
 | 等待新模式 | `wait --dom-stable[=ms]` / `--network-idle[=ms]` | 优先级 js > selector > text > dom-stable > network-idle，回 `mode_used`；`wait --js` 超时回最近 5 次求值 `last_values`；network-idle 只统计等待开始后的 fetch/XHR |
+| 条件等待合并写法 | `wait --until 'js:\|selector:\|text:<条件>'` / `--poll <毫秒>` | 裸串按 JS 处理；与 `--selector/--text/--js` 互斥（`unsupported_combination`）；`--poll` 是 `--interval` 的毫秒写法，二者只能给一个；`--timeout` 仍是秒；`wait --dry-run` 在本地出计划（不拉 daemon） |
+| 快照引用持久化 | `snapshot` → `click @eN` | `@eN` 的 role/name/index 落 `~/.atb/snapshot-refs.json`（0600 / Windows ACL），默认开启（`ATB_SNAPSHOT_REF_PERSIST=off` 关闭，`ATB_SNAPSHOT_REF_TTL_SEC` 默认 1800s 可调）；只存 URL 摘要、不存输入框原值与凭证；恢复要求同 browser/profile/tab/URL 且按 role+name 唯一命中；失败时是 `ref_not_found` / `ref_ambiguous`，编号本身不存在是 `unknown_ref: …` 文本错误 |
+| 非常驻告警 | `daemon_not_persistent` | daemon 未脱离调用方 Job Object 时，普通 JSON 回包 `warnings` 追加该码并附 hint；`status` 保持原有 `daemon.persistent` 结构不叠加；`tabs --format jsonl\|tsv` 的提示走 stderr |
+| 多目标 read 预算 | `read --tab a,b` | 未显式给 `--timeout` 时按每目标 `ATB_MULTI_READ_TIMEOUT_SEC`（默认 10s，2..=300）独立计算；显式 `--timeout` 原样下发给每个目标；单目标仍由 daemon 取默认 30s |
+| 坐标点击 | `mouse-click --at X,Y` | 按页面视口坐标（CSS px）发真实鼠标事件，与 `<target>` 二选一；`--at` 不支持 `--frame` |
+| 请求耗时 | `exec` / `read` / 多目标（`/multi`）回包 `timing` | `http_ms` = CLI→daemon HTTP 往返（含 401 后 token 失效重试）；仅本次命令冷启动 daemon 时带 `daemon_boot_ms`（启动到 ready）。扩展握手 / 页面执行暂无分项，不写占位值 |
+| 空标签页诊断 | `tabs` 空列表 | `warning_code` 区分 `no_matching_tabs`（过滤没命中）/ `no_target_tabs`（没有可操作标签）/ `extension_disconnected`（桥未连接，`retryable:true` + `retry_after_ms`） |
 | tabs 过滤与流式输出 | `tabs --url-contains/--title-contains/--filter/--format json/jsonl/tsv` | 过滤在 daemon 侧执行；`tabs_total` / `filtered` 区分过滤前与过滤后；大列表附 `suggest` |
 | console 历史 | `console history` / `console tail` | history 挂 CDP 监听后短采样回放加载期 console/error/unhandledrejection（`--settle-ms` / `--types` / `--clear` / `--limit`）；tail 轮询跟随输出 |
 | job 进度 | `job tail <id>` / `job result <exec_id>` | tail 轮询 `/job/get/:id` 输出 `elapsed_ms` / `last_heartbeat` / `heartbeat_age_ms` / `stalled`（`ATB_JOB_STALL_SEC` 默认 60s）；result 取超时 exec 的迟到结果（TTL 3600s，`ATB_EXEC_RESULT_TTL_SEC`） |
@@ -44,7 +63,7 @@
 | 诊断自动修复 | `atb doctor --fix [--force]` | 旧 daemon 占端口（netstat/lsof 找 PID；`--force` 才 taskkill，否则只打印命令）、API token 失配（删 `~/.atb/api-token`）、扩展过旧（打印带实际路径的重载指引）；每条输出 `{fix, executed, result}` |
 | 批量抓取 | `atb scrape` | `--urls` 文件/逗号列表（去重）→ 分批后台开页（`--batch`，默认 4）→ 并发执行 JS（`--concurrency`，默认 4）→ 结果写 `--out`（JSONL：`{url, tab_id, ok, data, error, elapsed_ms, attempts, outcome_unknown}`）→ 批完关页 → 失败退避重试（3s/5s/7s，`--retry` 默认 3 轮）→ 摘要；默认每个 URL 只写一条最终记录（诊断「第几次才成功」用 `--record-attempts` 逐次写）；`outcome_unknown` 的 URL 不重试、最终退出码 4；`--batch/--concurrency` 超出 1..=32 退出 2；`--js-file` 缺省取 `{title,url,text(前9000字)}`；全部 CLI 侧编排，复用 open/exec/close，不改 daemon |
 
-### v10 审阅修复后的能力（CLI 0.8.1 / 扩展 5.5.0）
+### v10 审阅修复后的能力（CLI 0.8.2 / 扩展 5.5.1）
 
 | 能力 | 命令/字段 | 说明 |
 |---|---|---|
@@ -188,7 +207,7 @@
 |---|---|---|
 | 点击 | `click <target> [--frame N]` | CDP `DOM.resolveNode` + 真实事件；`@e` 来自 JS 快照或指定 `--frame` 时走页面内点击；命中点被遮罩盖住时顶层返回 `warnings:[{code:"action_target_covered", covered_by}]` |
 | 鼠标点击 | `mouse-click <target>` | CDP `Input.dispatchMouseEvent`；同样带遮挡告警（此时点击真的落在遮罩上，页面可能收不到） |
-| 填写 | `fill <target> <value> [--clear] [--append] [--frame N]` | CDP；`@e` 来自 JS 快照或指定 `--frame` 时走页面内 setValue |
+| 填写 | `fill <target> <value> [--clear] [--append] [--frame N]` | CDP；`@e` 来自 JS 快照或指定 `--frame` 时走页面内 setValue；daemon 侧默认回读校验，不一致回 `fill_mismatch`（exit 1，带 expected/actual）；`--clear` 与 value 同时给 = 先清再填 |
 | 键盘 | `send-keys <keys> [--target] [--frame N]` | CDP（frame 只影响 focus 目标） |
 | 悬停 | `hover <target>` | 页面内单往返（pointer/mouse 六事件） |
 | 下拉选择 | `select <target> --value V` / `--label L` | 页面内单往返，触发 `input`+`change` |
@@ -205,8 +224,8 @@
 
 | 能力 | 命令 | 语义 |
 |---|---|---|
-| 串行管道 | `run <steps.json>` | 一次进程多步，默认遇错即停（适合有依赖的流程） |
-| 并发批量 | `batch <steps.json> --concurrency N` | 一次请求内最多 N 个并发（适合跨标签批量读取/操作） |
+| 串行管道 | `run <steps.json>` | 一次进程多步，有前后依赖时用；默认遇错即停（`stopped_at` 标出首个失败步，后续步骤不执行），`--continue-on-error` 或文件 `"stop_on_error": false` 才继续 |
+| 并发批量 | `batch <steps.json> --concurrency N` | 一次请求内最多 N 个并发（默认 4，1..=32，越界 exit 2），适合互不依赖的跨标签步骤（每步需显式给 `switch_tab_id`）；默认遇错即停——只停未开始的步骤，已运行的正常收尾，被跳过的步骤回 `skipped:true` / `status:"skipped"` / `reason:"stop_on_error"`，计入 `skipped` 不计 `failed`；文件 `"stop_on_error": false` 跑完整批；回包含 `skipped` / `failed` / `stop_on_error` |
 | 异步任务 | `--async <cmd>` + `job list/get/wait/cancel` | 立即返回 job_id，daemon 内继续执行 |
 | 单次分发 | `open a b c` | 客户端并发打开多个标签 |
 | 浏览器清单 | `browsers` | 列出所有 (browser_id, profile) 与代表标签，多浏览器编排前先看这里；`count` 是**浏览器数**，`profile_count` 是 (browser, profile) 对数；扩展刚连上、快照未到时返回 `warning_code:"snapshot_pending"` + `retryable`，不是「没有浏览器」 |
@@ -215,7 +234,7 @@
 
 同一标签的命令在 daemon 内**串行排队**（每会话一把异步锁，仅「注入」这一步持锁；等回包 / `wait --js` 轮询期间主动放锁，不空占锁），不同标签各自并发；这样同一标签 50+ 并发不会互相踩踏，也不会拖慢其它标签。
 
-`batch` 的可用 op：`exec / read / find / action / wait / scan / snapshot / click / fill / mouse-click / send-keys / upload / screenshot / save-pdf / cookies`。
+`run` / `batch` 的可用 op（与 `--async` 任务同一份白名单）：`exec / hover / select / check / uncheck / scroll / focus / scan / read / find / inject / frames / downloads / net / action / wait / cookies / snapshot / click / fill / mouse-click / send-keys / upload / screenshot / save-pdf`。
 
 ### 无 eval 通道（严格 CSP 页面）
 
@@ -333,10 +352,10 @@
 - 超大页面（>6 万元素）的 `scan` 返回的是文本而不是 HTML（内容头部有 `<!-- scan: ... -->` 说明）；需要 HTML 时请显式 `--max-nodes` 或分块读取。
 - `read` 默认只返回可见文本：元素数 ≤ 3 万时用 `innerText`（精确排除 CSS 隐藏）；更大的页面用 TreeWalker 近似（`text_mode:"visible-approx"`，能看到 `[hidden]`/`aria-hidden`/内联样式隐藏，但**看不到 class 级 CSS 隐藏**）。要完整文本用 `--include-hidden`。
 - `find --text` 只返回「最内层」匹配元素（避免整段容器命中），因此不会返回包裹层。
-- 批量操作失败不重试；`batch` 会跑完所有步骤并逐条报告。
+- 批量操作失败不重试。`run` 遇错后不再执行后续步骤；`batch` 遇错时只停尚未开始的步骤（已运行的收尾），被跳过的步骤标 `skipped:true`，默认不跑完整批——要全部跑完需在步骤文件写 `"stop_on_error": false`。
 - `wait --js` 的谓词在页面内反复求值：DOM 频繁变更的页面上约 60~80 次/秒（受事件循环批次限制），谓词要保持轻量（`querySelector` / 读全局变量），不要在里面做全量遍历或重计算；精确控制频率可以用 `--interval`。
 
-**0.8.1 新增边界**
+**0.8.2 与 0.8.2 新增边界**
 
 - **`wait --network-idle` 只统计等待开始后的 fetch/XHR**：不 hook WebSocket / EventSource（没有天然完成语义），也不统计图片 / 脚本 / 样式等资源；等待开始前已在途的请求不可见。`screenshot --network-idle` 同源。
 - **整页截图的 fixed/sticky 仍可能在底部重复**：CDP `captureBeyondViewport` 是浏览器侧合成，固定/吸底元素可能多出现一次；扩展无法消除（拼图通道则会在每屏重复）。回包用 `sticky_artifacts:"possible"` / `hint` 明示。

@@ -7,7 +7,14 @@ use clap::{Args, Subcommand};
 示例:
   atb wait --selector '.result' --timeout 10
   atb wait --text '加载完成' --visible
-  atb wait --js 'document.readyState === "complete"'"#)]
+  atb wait --js 'document.readyState === "complete"'
+  atb wait --until 'js:!document.querySelector("input[type=tel]")' --poll 250 --timeout 8
+  atb wait --until 'selector:.result' --poll 250
+
+--until 是条件等待的合并写法：`js:<表达式>` / `selector:<CSS>` / `text:<文本>`，
+不带前缀按 JS 表达式处理（与 --js 同义）。轮询在页面内完成（daemon 只注入一次），
+`--poll` 是毫秒间隔，等价于把 --interval 写小；回包里的 polls / elapsed_ms
+就是实际轮询次数与耗时，不需要调用方自己 sleep。"#)]
 pub(crate) struct WaitArgs {
     #[arg(long)]
     pub(crate) selector: Option<String>,
@@ -15,6 +22,12 @@ pub(crate) struct WaitArgs {
     pub(crate) text: Option<String>,
     #[arg(long)]
     pub(crate) js: Option<String>,
+    /// 条件等待的合并写法：js:<表达式> / selector:<CSS> / text:<文本>（等同于对应的专用开关）
+    #[arg(long, value_name = "COND")]
+    pub(crate) until: Option<String>,
+    /// 轮询间隔（毫秒，等价于 --interval 秒；与 --until 搭配时更直观）
+    #[arg(long, value_name = "MS")]
+    pub(crate) poll: Option<f64>,
     /// 只等待元素可见（配合 --selector）
     #[arg(long)]
     pub(crate) visible: bool,

@@ -80,6 +80,184 @@ pub(crate) async fn exec(
     })
 }
 
+/// `--force-run` 的不支持组合：先本地预检（CLI），再由 daemon 复核（直连 API 的调用方）。
+///
+/// 只承诺「主 frame + MAIN world + 普通网页」这一种情况；其它组合一律明确拒绝，
+/// 不静默降级到页面通道 —— 静默降级会让调用方以为已经绕过了后台冻结。
+pub(crate) fn force_run_unsupported_reason(options: &ExecTargetOptions) -> Option<&'static str> {
+    if options.all_frames {
+        return Some("--force-run 只执行主 frame，不支持 --all-frames");
+    }
+    if options.frame_id.is_some() {
+        return Some("--force-run 只执行主 frame，不支持 --frame（CDP 通道无法定位子 frame）");
+    }
+    if options
+        .world
+        .as_deref()
+        .map(|world| world.eq_ignore_ascii_case("ISOLATED"))
+        .unwrap_or(false)
+    {
+        return Some("--force-run 只在 MAIN world 执行，不支持 --world isolated");
+    }
+    None
+}
+
+pub(crate) fn force_run_unsupported(reason: &str) -> anyhow::Error {
+    SessionSelectError {
+        code: "unsupported_flag",
+        message: format!("exec --force-run: {reason}"),
+        hint: "去掉 --force-run 走页面通道；或去掉冲突的 --frame / --all-frames / --world isolated / --monitor"
+            .to_string(),
+        retryable: false,
+        retry_after_ms: None,
+    }
+    .into_anyhow()
+}
+
+/// `exec --force-run` 的执行通道：复用扩展既有的 `cdp` 命令（`Runtime.evaluate`），
+/// 与 `cdp_call` 共享调试器权限（`ATB_NO_DEBUGGER`）、受限站点翻译与超时语义。
+///
+/// 只做一次求值：**不重试**（脚本可能已有副作用）。`awaitPromise` + `returnByValue`
+/// 让它支持顶层 await 与结构化返回值；页面被浏览器冻结到无法求值时，如实返回失败。
+pub(crate) async fn exec_via_cdp_runtime_evaluate(
+    state: &AppState,
+    script: &str,
+    selector: SessionSelector,
+    timeout: Duration,
+) -> Result<Value> {
+    let session_key = select_tab(state, selector).await?;
+    let tab_id = session_tab_id(state, &session_key).await?;
+    let params = json!({
+        // 与 `wrap_user_script` 的输出（async IIFE）一致：表达式上下文直接求值即可。
+        "expression": script,
+        "returnByValue": true,
+        "awaitPromise": true,
+        // 保留页面 CSP 约束：显式 false，不借 `--force-run` 绕过 unsafe-eval 限制。
+        // （该参数缺省即为 false；这里写出来是为了让「不绕 CSP」成为可见契约。）
+        "allowUnsafeEvalBlockedByCSP": false,
+    });
+    let call = cdp_call(state, &session_key, "Runtime.evaluate", params, timeout).await?;
+    if !call.ok {
+        return Err(anyhow!(
+            "exec --force-run: Runtime.evaluate 被拒绝：{}",
+            call.error.unwrap_or_else(|| "扩展未给出原因".to_string())
+        ));
+    }
+    let data = call.data.unwrap_or(Value::Null);
+    // 回包必须带 `result` 或 `exceptionDetails`：两者都没有说明扩展/CDP 回了残缺载荷，
+    // 这时脚本**可能已经执行过**，不能把「没有结果」伪装成 `undefined` 成功。
+    if cdp_evaluate_missing_payload(&data) {
+        return Err(SessionSelectError {
+            code: "invalid_response",
+            message:
+                "exec --force-run: Runtime.evaluate 回包既没有 result 也没有 exceptionDetails，\
+                      结果未知（脚本可能已执行）"
+                    .to_string(),
+            hint: "不要直接重发（可能有副作用）；先复查页面状态，或去掉 --force-run 用页面通道确认"
+                .to_string(),
+            retryable: false,
+            retry_after_ms: None,
+        }
+        .into_anyhow());
+    }
+    let mut result = cdp_evaluate_to_exec_result(data);
+    // 运行期抛错：与页面通道一致地失败（脚本**已经执行过**，调用方不能再重发）。
+    if let Some(message) = result.get("threw").and_then(Value::as_str) {
+        return Err(anyhow!(
+            "exec --force-run: 脚本已执行后抛错（via=cdp-runtime-evaluate）：{message}"
+        ));
+    }
+    result["tab_id"] = json!(tab_id);
+    result["session_key"] = json!(session_key);
+    Ok(result)
+}
+
+/// 把 `Runtime.evaluate` 回包折成与页面通道相同的 `{status, js_return, ...}` 形状。
+///
+/// CDP 的序列化与扩展页面通道的 `smartProcessResult` 不完全一致（没有元素/窗口描摹），
+/// 所以只保证「JSON 可序列化值」这一层；额外字段全是新增，不改既有语义。
+pub(crate) fn cdp_evaluate_to_exec_result(data: Value) -> Value {
+    let exc = data.get("exceptionDetails");
+    let mut result = json!({ "status": "success", "via": "cdp-runtime-evaluate" });
+    if cdp_evaluate_missing_payload(&data) {
+        // 兜底：调用方绕过上面的前置检查时也不能把残缺载荷报成 undefined 成功。
+        result["status"] = json!("failed");
+        result["js_return"] = Value::Null;
+        result["error"] = json!("Runtime.evaluate 回包缺少 result / exceptionDetails");
+        result["outcome_unknown"] = json!(true);
+        return result;
+    }
+    if let Some(details) = exc.filter(|value| !value.is_null()) {
+        let message = details
+            .get("exception")
+            .and_then(|exception| exception.get("description"))
+            .or_else(|| details.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("Runtime.evaluate 抛出异常")
+            .to_string();
+        result["status"] = json!("failed");
+        result["js_return"] = Value::Null;
+        result["error"] = json!(message);
+        // CDP 已经编译并执行了这段表达式；异常来自脚本运行期。
+        result["executed"] = json!(true);
+        result["threw"] = json!(message);
+        return result;
+    }
+    let object = data.get("result").cloned().unwrap_or(Value::Null);
+    // `returnByValue` 下普通值在 `value`；`undefined` 只有 `type`，没有 `value`。
+    let mut js_return = object.get("value").cloned().unwrap_or(Value::Null);
+    if js_return.is_null() {
+        if let Some(kind) = object.get("type").and_then(Value::as_str) {
+            if let Some(described) = cdp_unserializable_placeholder(kind, &object) {
+                js_return = described;
+            }
+        }
+    }
+    result["js_return"] = js_return;
+    result["value_type"] = object
+        .get("type")
+        .cloned()
+        .unwrap_or_else(|| json!("undefined"));
+    result
+}
+
+/// `Runtime.evaluate` 回包是否残缺到无法判定结果。
+///
+/// CDP 的正常回包一定有 `result`（RemoteObject）或 `exceptionDetails`。两者都缺
+/// 说明载荷不全（扩展丢层 / 中间层截断），此时脚本可能已经执行过，**不能**当成
+/// 「返回 undefined 的成功」。空的 `result` 字段（null）同样算缺失。
+pub(crate) fn cdp_evaluate_missing_payload(data: &Value) -> bool {
+    if let Some(details) = data.get("exceptionDetails") {
+        if !details.is_null() {
+            return false;
+        }
+    }
+    !matches!(data.get("result"), Some(value) if !value.is_null())
+}
+
+/// `returnByValue` 拿不到值（函数 / DOM 节点 / 窗口）时的显式占位，形状与
+/// `describeValue` / `__abcDescribe` 的 `__type` 约定一致，调用方无需分支。
+fn cdp_unserializable_placeholder(kind: &str, object: &Value) -> Option<Value> {
+    match kind {
+        "function" => Some(json!({
+            "__type": "function",
+            "name": object.get("description").and_then(Value::as_str).unwrap_or("")
+        })),
+        "object" => {
+            let description = object
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if description.starts_with('#') || description.starts_with("Window") {
+                Some(json!({ "__type": "unserializable", "description": description }))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// `GET /exec-result/:exec_id`（A1-09）：取回迟到结果。
 ///
 /// 命中即取走（消费语义，避免同一结果被反复读到误判页面状态）；未命中返回
@@ -132,15 +310,41 @@ pub(crate) async fn exec_value(
         frame_id: req.frame_id,
         all_frames: req.all_frames,
     };
-    let mut result = execute_page_js_with_target(
-        state,
-        &page_script,
-        SessionSelector::new(req.switch_tab_id, req.browser, req.profile),
-        req.no_monitor,
-        exec_timeout,
-        &target_options,
-    )
-    .await?;
+    if req.force_run {
+        // 内部控制帧不是用户脚本，`--force-run` 只承诺「用户代码改走 CDP」，不接这层。
+        if is_extension {
+            return Err(force_run_unsupported(
+                "脚本是扩展控制帧，--force-run 只用于用户脚本",
+            ));
+        }
+        if !req.no_monitor {
+            // --monitor 依赖页面内 MutationObserver + 新标签前后对比，CDP 通道没有这层。
+            return Err(force_run_unsupported(
+                "--monitor 依赖页面内观察器，--force-run 只承诺脚本本身",
+            ));
+        }
+        if let Some(reason) = force_run_unsupported_reason(&target_options) {
+            return Err(force_run_unsupported(reason));
+        }
+    }
+    let selector = SessionSelector::new(
+        req.switch_tab_id.clone(),
+        req.browser.clone(),
+        req.profile.clone(),
+    );
+    let mut result = if req.force_run {
+        exec_via_cdp_runtime_evaluate(state, &page_script, selector, exec_timeout).await?
+    } else {
+        execute_page_js_with_target(
+            state,
+            &page_script,
+            selector,
+            req.no_monitor,
+            exec_timeout,
+            &target_options,
+        )
+        .await?
+    };
     // 2026-11-13：CLI 侧跳过了本地 JS 配平检查时在结果里留痕，
     // 便于调用方区分「浏览器接受了这段脚本」与「本地检查误报被绕过」。
     if req.no_preflight {
@@ -1262,6 +1466,113 @@ async fn cdp_wait_for_js_condition(
 #[cfg(test)]
 mod tests {
     use super::exec_timeout_hint;
+    use super::{
+        cdp_evaluate_missing_payload, cdp_evaluate_to_exec_result, force_run_unsupported_reason,
+    };
+    use crate::server::ExecTargetOptions;
+    use serde_json::{json, Value};
+
+    /// `--force-run` 只承诺主 frame + MAIN world：其它组合必须在本地/daemon 明确拒绝。
+    #[test]
+    fn force_run_rejects_out_of_scope_targets() {
+        let main = ExecTargetOptions::default();
+        assert!(force_run_unsupported_reason(&main).is_none());
+
+        let all_frames = ExecTargetOptions {
+            all_frames: true,
+            ..Default::default()
+        };
+        assert!(force_run_unsupported_reason(&all_frames)
+            .expect("--all-frames 必须被拒绝")
+            .contains("--all-frames"));
+
+        let frame = ExecTargetOptions {
+            frame_id: Some(3),
+            ..Default::default()
+        };
+        assert!(force_run_unsupported_reason(&frame)
+            .expect("--frame 必须被拒绝")
+            .contains("--frame"));
+
+        for world in ["ISOLATED", "isolated"] {
+            let isolated = ExecTargetOptions {
+                world: Some(world.to_string()),
+                ..Default::default()
+            };
+            assert!(force_run_unsupported_reason(&isolated)
+                .expect("isolated world 必须被拒绝")
+                .contains("MAIN"));
+        }
+
+        // MAIN 显式写出时与缺省等价，不能误拒。
+        let explicit_main = ExecTargetOptions {
+            world: Some("MAIN".to_string()),
+            ..Default::default()
+        };
+        assert!(force_run_unsupported_reason(&explicit_main).is_none());
+    }
+
+    /// CDP 回包要折成与页面通道相同的 `js_return` 形状，且保留 via 便于区分通道。
+    #[test]
+    fn cdp_evaluate_maps_return_value() {
+        let ok = cdp_evaluate_to_exec_result(json!({
+            "result": { "type": "object", "value": { "status": 200 } }
+        }));
+        assert_eq!(ok["status"], json!("success"));
+        assert_eq!(ok["via"], json!("cdp-runtime-evaluate"));
+        assert_eq!(ok["js_return"], json!({ "status": 200 }));
+        assert_eq!(ok["value_type"], json!("object"));
+
+        // undefined（顶层 await 无返回值）→ js_return 为 null，不伪造值。
+        let undefined = cdp_evaluate_to_exec_result(json!({ "result": { "type": "undefined" } }));
+        assert_eq!(undefined["js_return"], Value::Null);
+        assert_eq!(undefined["value_type"], json!("undefined"));
+
+        // 运行期异常：标注 executed=true（脚本已跑过，调用方不能重发）。
+        let threw = cdp_evaluate_to_exec_result(json!({
+            "exceptionDetails": {
+                "text": "Uncaught",
+                "exception": { "className": "Error", "description": "Error: boom" }
+            }
+        }));
+        assert_eq!(threw["status"], json!("failed"));
+        assert_eq!(threw["threw"], json!("Error: boom"));
+        assert_eq!(threw["executed"], json!(true));
+
+        // 无法序列化的对象（DOM 节点描述）给显式占位，而不是裸 null。
+        let node = cdp_evaluate_to_exec_result(json!({
+            "result": { "type": "object", "description": "#document" }
+        }));
+        assert_eq!(node["js_return"]["__type"], json!("unserializable"));
+    }
+
+    /// 回包缺 `result` / `exceptionDetails` 时不能报成「undefined 成功」。
+    #[test]
+    fn cdp_evaluate_missing_payload_is_not_success() {
+        // 正常：有 result（含 undefined 的 RemoteObject）或 exceptionDetails。
+        assert!(!cdp_evaluate_missing_payload(
+            &json!({ "result": { "type": "undefined" } })
+        ));
+        assert!(!cdp_evaluate_missing_payload(
+            &json!({ "result": { "type": "number", "value": 1 } })
+        ));
+        assert!(!cdp_evaluate_missing_payload(
+            &json!({ "exceptionDetails": { "text": "Uncaught" } })
+        ));
+
+        // 残缺：空载荷 / 只有 null result / exceptionDetails 为 null。
+        assert!(cdp_evaluate_missing_payload(&json!({})));
+        assert!(cdp_evaluate_missing_payload(&Value::Null));
+        assert!(cdp_evaluate_missing_payload(&json!({ "result": null })));
+        assert!(cdp_evaluate_missing_payload(
+            &json!({ "exceptionDetails": null, "result": null })
+        ));
+
+        // 兜底映射函数同样不能把残缺载荷折成 status=success。
+        let mapped = cdp_evaluate_to_exec_result(json!({}));
+        assert_eq!(mapped["status"], json!("failed"));
+        assert_eq!(mapped["outcome_unknown"], json!(true));
+    }
 
     /// P1-4：后台标签超时必须给出可直接执行的 `atb focus --tab <真实 tab_id>`。
     /// acked / 未 acked 两个分支都要覆盖。

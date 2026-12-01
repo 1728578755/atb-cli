@@ -175,6 +175,7 @@ pub(crate) fn spec_problem(err: crate::target_spec::SpecError) -> preflight::Pro
 }
 
 pub(crate) fn print_json(mut value: Value) {
+    merge_daemon_persistent_warning(&mut value);
     // 失败要能被 `$?` / `&&` 捕获：旧实现恒 exit 0，智能体只能靠解析文本来判断。
     if value.get("ok").and_then(Value::as_bool) == Some(false) {
         // daemon 的选标签错误是纯文本（会话ID xxx 未连接）。在这里补上稳定的
@@ -246,6 +247,55 @@ pub(crate) fn print_json(mut value: Value) {
     }
     .unwrap_or_else(|_| "{}".to_string());
     write_stdout(&text);
+}
+
+/// P0-1：把「daemon 非常驻」写进普通命令的 JSON，而不再只出现在 stderr。
+///
+/// 数据源是本进程最近一次 `/ping`（`ensure_server` 必经），因此不需要额外往返，
+/// 也不影响退出码 / 既有字段。只在「确实连上了我们的 daemon 且它报告非常驻」时生效：
+/// 旧 daemon 不下发该字段 → `None`，不做任何推测。`status` 自己已经有
+/// `daemon.persistent` 块，这里跳过它以免同一事实在顶层 `warning` 与 daemon 块之间打架。
+fn merge_daemon_persistent_warning(value: &mut Value) {
+    merge_daemon_persistent_warning_with(value, daemon_persistent());
+}
+
+/// 纯函数版本：`persistent` 由调用方给出，便于单测覆盖 `Some(false)` 分支。
+fn merge_daemon_persistent_warning_with(value: &mut Value, persistent: Option<bool>) {
+    if persistent != Some(false) {
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    // daemon 没跑时没有「非常驻」这回事（本进程刚探测到 Down 不会留下 false 之外的
+    // 误读，但 `status` 的 daemon_not_running 分支也无需这条提示）。
+    if object.get("summary").and_then(Value::as_str) == Some("daemon_not_running") {
+        return;
+    }
+    // `status` 的回包：`daemon` 块已含 persistent/hint，无需再叠一层顶层告警。
+    if object.get("healthy").is_some() && object.get("daemon").is_some() {
+        return;
+    }
+    let hint = "daemon 未能脱离调用方的 Job Object，CLI 退出后可能被一起回收（每条命令都会冷启动）；需要常驻时单独在终端运行 atb daemon";
+    // warnings：数组或单个字符串都兼容，按机器码去重追加（只增不改）。
+    let mut warnings = match object.get("warnings") {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::String(text)) if !text.trim().is_empty() => vec![Value::String(text.clone())],
+        _ => Vec::new(),
+    };
+    if !warnings
+        .iter()
+        .any(|item| item.as_str() == Some("daemon_not_persistent"))
+    {
+        warnings.push(Value::String("daemon_not_persistent".to_string()));
+    }
+    object.insert("warnings".to_string(), Value::Array(warnings));
+    let merged = match object.get("hint").and_then(Value::as_str) {
+        Some(existing) if existing.contains(hint) => existing.to_string(),
+        Some(existing) if !existing.trim().is_empty() => format!("{existing}；{hint}"),
+        _ => hint.to_string(),
+    };
+    object.insert("hint".to_string(), Value::String(merged));
 }
 
 /// B2：在 stderr 提示当前浏览器身份，避免「以为是 Chrome，实际在 Edge」这类误判。
@@ -391,5 +441,55 @@ mod tests {
         assert!(!is_usage_error_code("invalid_response"));
         assert!(!is_usage_error_code("invalid_api_token"));
         assert!(!is_usage_error_code("idempotency_in_flight_timeout"));
+    }
+}
+
+#[cfg(test)]
+mod persistent_warning_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// P0-1：daemon 非常驻时，普通命令的 JSON 也要能看到（不再只靠 stderr）。
+    /// 既有 warnings / hint 保留并追加，机器码去重。
+    #[test]
+    fn persistent_flag_appends_warning_once() {
+        let mut value = json!({ "ok": true, "warnings": ["tab_hidden"], "hint": "原提示" });
+        merge_daemon_persistent_warning_with(&mut value, Some(false));
+        assert_eq!(
+            value["warnings"],
+            json!(["tab_hidden", "daemon_not_persistent"])
+        );
+        assert!(value["hint"].as_str().unwrap().starts_with("原提示；"));
+        assert!(value["hint"].as_str().unwrap().contains("atb daemon"));
+        // 幂等：再合并一次不重复追加。
+        merge_daemon_persistent_warning_with(&mut value, Some(false));
+        assert_eq!(
+            value["warnings"],
+            json!(["tab_hidden", "daemon_not_persistent"])
+        );
+    }
+
+    /// 常驻 / 未探测（旧 daemon）时保持旧形状，不新增任何字段。
+    #[test]
+    fn persistent_or_unknown_leaves_payload_untouched() {
+        let mut value = json!({ "ok": true });
+        merge_daemon_persistent_warning_with(&mut value, Some(true));
+        merge_daemon_persistent_warning_with(&mut value, None);
+        assert!(value.get("warnings").is_none());
+        assert!(value.get("hint").is_none());
+    }
+
+    /// status 的回包已经有 `daemon.persistent`，不应再被顶层告警覆盖。
+    #[test]
+    fn status_payload_is_left_untouched() {
+        let mut value = json!({
+            "ok": false,
+            "healthy": false,
+            "daemon": { "persistent": false, "hint": "x" },
+            "warning": "keep",
+        });
+        merge_daemon_persistent_warning_with(&mut value, Some(false));
+        assert!(value.get("warnings").is_none());
+        assert_eq!(value["warning"], json!("keep"));
     }
 }

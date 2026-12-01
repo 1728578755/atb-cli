@@ -10,7 +10,7 @@ Tab scanning · Page reading · JS execution · Click and fill · User scripts �
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.1-orange" alt="release v0.8.1"></a>
+  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.2-orange" alt="release v0.8.2"></a>
   <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
@@ -105,7 +105,7 @@ Point `ATB_BIN` at the built binary to avoid mixing it with a global install.
 1. Download `chrome-extensions.zip` from the [latest Release](https://github.com/1728578755/atb-cli/releases/latest) and extract it into a fixed directory (the zip root is the extension itself, with `manifest.json` directly inside), or use `assets/atb_bridge` from the repo.
 2. Open `chrome://extensions` (Edge: `edge://extensions`), enable developer mode, click "Load unpacked", and select the directory that directly contains `manifest.json`.
 3. Keep at least one normal web page tab open — not only `about:blank` or `chrome://` pages.
-4. **This release requires extension 5.5.0.** After you replace the extension directory the daemon asks the extension to reload on the next handshake; if the daemon is not running, click "Reload" on the extension page yourself — copying files without reloading keeps the old code running in pages.
+4. **This release requires extension 5.5.1.** After you replace the extension directory the daemon asks the extension to reload on the next handshake; if the daemon is not running, click "Reload" on the extension page yourself — copying files without reloading keeps the old code running in pages.
 5. Click the ATB toolbar icon to open the popup: connection status on top, then three tabs — Status / Data / Settings. The gear at the top right opens the **management page** (also reachable from `chrome://extensions` → Details → Extension options) where you can change the port, token, trust mode, theme, popup width and density, and inspect cookies, heartbeat and self-check results. To use `atb extensions`, click "About → Advanced permissions" on the management page and grant `management`; it is an optional permission, and the command returns `permission_required` until it is granted.
 
 ### Verify
@@ -155,9 +155,21 @@ Resolution order: `--agent` → `ATB_AGENT` → terminal session id (`WT_SESSION
 
 ### Protocols
 
-Three versions must line up: the CLI ↔ daemon API protocol (currently **5**), the extension message protocol (currently **4**), and the extension file version (currently **5.5.0**). The `compatibility` field of `atb status` reports expected and actual values, with `fixes[]` when they disagree.
+Three versions must line up: the CLI ↔ daemon API protocol (currently **5**), the extension message protocol (currently **4**), and the extension file version (currently **5.5.1**). The `compatibility` field of `atb status` reports expected and actual values, with `fixes[]` when they disagree.
 
-### New in 0.8.1 / extension 5.5.0
+### New in 0.8.2 / extension 5.5.1
+
+- **`wait --until` / `--poll`**: `--until 'js:<expr>' | 'selector:<css>' | 'text:<text>'` merges the three conditions (a bare string is JS); `--poll` takes a millisecond interval (`250` = `--interval 0.25`). Mutually exclusive with the dedicated flags and reports `unsupported_combination` on conflict.
+- **`mouse-click --at X,Y`**: dispatches real mouse events at viewport coordinates (CSS px); mutually exclusive with `<target>` and unsupported together with `--frame`.
+- **`tabs` empty lists carry `warning_code`**: `no_matching_tabs` / `no_target_tabs` / `extension_disconnected` (with `retryable:true` when the bridge is down).
+- **Multi-target `read` short budget**: without an explicit `--timeout`, each target gets its own `ATB_MULTI_READ_TIMEOUT_SEC` budget (10s by default).
+- **`@eN` reference persistence**: snapshot reference metadata is written to `~/.atb/snapshot-refs.json` by default and can be restored after a daemon restart by role + name; only a URL digest is stored, never input values or credentials.
+- **`exec --force-run`**: background tabs evaluate through CDP `Runtime.evaluate`, without page timers and without bringing the tab forward.
+- **`fill` read-back verification**: values are read back after writing, and a mismatch returns `fill_mismatch` (exit 1) instead of a false success; extension 5.5.1 adds the read-only `readValue` op used for that recheck.
+- **`atb batch` fix**: every command used to be rejected with HTTP 422 (the daemon's `BatchRequest` lacked `stop_on_error` while using `deny_unknown_fields`); it now stops on the first error and lets running steps finish.
+- **`timing` on responses**: `exec` / `read` / multi-target responses carry `http_ms`, plus `daemon_boot_ms` when the command cold-started the daemon.
+
+#### Capabilities accumulated since 0.8.0 (including extension 5.5.1)
 
 Top-level commands grew from 55 to **61**: `focus`, `use`, `env`, `extensions`, `measure` and `userscript` are new.
 
@@ -210,6 +222,10 @@ atb wait --selector '.result' --timeout 10
 ```
 
 `snapshot` by default, and `click` / `fill` with plain CSS selectors, attach the debugger; `snapshot --js` plus `@e` handles use the in-page path and avoid the debug banner.
+
+`fill` reads the value back before reporting success: on a mismatch it returns `ok:false` with `fill_mismatch` (exit 1, expected/actual in `error`) instead of a false positive. Use `--verify-timeout <ms>` (max 10000) when a controlled component writes the value back on the next render, and `--no-verify` only for cases that genuinely cannot be checked. `--clear` together with a value means "clear first, then fill". For `<input type="password">` both the echo and the recheck are masked as `•••` (length comparison only), so secrets never reach the output.
+
+`@eN` reference metadata is persisted to `~/.atb/snapshot-refs.json` (0600 / Windows ACL) by default, so `@eN` survives a daemon restart on the same browser / Profile / tab / URL. Restoration only relocates by role + name (unique hits), stores a URL digest rather than the URL, and never stores input values or credentials. Disable with `ATB_SNAPSHOT_REF_PERSIST=off`; the restore window is `ATB_SNAPSHOT_REF_TTL_SEC` (1800s by default).
 
 Do not use a fixed `sleep` to wait for a framework render: `atb wait --dom-stable` waits for 500ms of DOM silence (`ATB_WAIT_DOM_STABLE_MS`), and `atb wait --network-idle` waits for in-flight fetch / XHR to reach zero and settle; both accept an explicit window such as `--dom-stable 800`. When `wait --js` times out it returns the last five evaluations as `last_values`, so you can see how close the condition was.
 
@@ -267,6 +283,8 @@ atb job result <exec_id> --wait 60    # exec_id comes from the timeout error
 
 `exec` supports `--file a.js --file b.js` (concatenated in order), `--file -` for stdin, and `--max-chars` (visible alias of `--max-bytes`) for truncating the return value. Local JS balance checking defaults to `strict` (`ATB_JS_CHECK=off|warn|strict`); use `--no-preflight` when it is a false positive. Unreadable or oversized script files report the absolute path, size and `invalid_encoding` / `script_file_too_large`.
 
+For background tabs, `--force-run` evaluates through CDP `Runtime.evaluate` instead (`result.via:"cdp-runtime-evaluate"`), independent of page timers and without bringing the tab forward. It only supports a plain page's main frame in the MAIN world and conflicts with `--frame` / `--all-frames` / `--world isolated` / `--monitor` (exit 2). It honors `ATB_NO_DEBUGGER`, and if the browser has frozen the page beyond evaluation it still fails honestly without retrying.
+
 ### Multiple tabs
 
 ```bash
@@ -278,7 +296,9 @@ atb tabs --url-contains example --format tsv
 atb screenshot --tab all --out 'shots/{index}-{tab}.png'
 ```
 
-`tabs --format` accepts `json` (default) / `jsonl` (one tab per line) / `tsv` (`tab_id`, title, URL); `--url-contains` / `--title-contains` / `--filter` are applied daemon-side. Large lists add `suggest`, pointing at `--fields` / `--limit` or a narrower filter.
+`tabs --format` accepts `json` (default) / `jsonl` (one tab per line) / `tsv` (`tab_id`, title, URL); `--url-contains` / `--title-contains` / `--filter` are applied daemon-side. Large lists add `suggest`, pointing at `--fields` / `--limit` or a narrower filter. An empty list carries `warning_code`: `no_matching_tabs` (filters matched nothing), `no_target_tabs` (no operable tabs), or `extension_disconnected` (bridge down, `retryable:true`).
+
+For multi-tab `read` without an explicit `--timeout`, each target gets its own budget from `ATB_MULTI_READ_TIMEOUT_SEC` (default 10s) so one frozen background tab cannot consume the whole command; an explicit `--timeout` still applies verbatim to every target. Other multi-target commands are unaffected.
 
 When a screenshot needs a settled render, use wait flags instead of a fixed `sleep`:
 
@@ -360,8 +380,8 @@ atb close --tab <tabId>
 atb exec 'return document.title'
 atb exec --file pre.js --file main.js     # concatenate in order; --file - reads stdin
 atb inject --userscript --file fix.user.js --cleanup-selector '#old-host'
-atb run steps.json                        # many steps in one process
-atb batch steps.json --concurrency 8
+atb run steps.json                        # dependent steps: serial, stop on first error
+atb batch steps.json --concurrency 8      # independent steps: concurrent, each targets its own tab
 atb scrape --urls urls.txt --out out.jsonl
 atb --async scan --text-only              # returns a job_id immediately
 atb job tail <jobId>                      # JSONL progress snapshots
@@ -394,6 +414,8 @@ atb logs --tail 100
 
 `atb schema --json` is authoritative for parameters; the domain tables live in [skills/atb/references/commands.md](./skills/atb/references/commands.md).
 
+Responses from `exec` / `read` / multi-target (`/multi`) also carry `timing`: `http_ms` is the CLI→daemon HTTP round trip (including the token-invalidation retry after a 401), and `daemon_boot_ms` appears only when this command actually cold-started the daemon (boot to ready). Extension handshake and in-page execution time are not broken out yet, and no placeholder values are emitted for them.
+
 ### Exit codes
 
 | Code | Meaning | What to do |
@@ -405,7 +427,7 @@ atb logs --tail 100
 | `4` | Outcome unknown | The action may have run; resend with the same `--idempotency-key` |
 | `130` | Job cancelled | `job wait` observed `cancelled` |
 
-Error codes added in 0.8.1 (all carry a `hint`):
+Error codes added in 0.8.2 (all carry a `hint`):
 
 | error_code | Meaning | What to do |
 | --- | --- | --- |
@@ -420,20 +442,21 @@ Error codes added in 0.8.1 (all carry a `hint`):
 | `invalid_encoding` | The script file is not UTF-8 | Convert it to UTF-8, or pass it via `--file -` on stdin |
 | `script_file_too_large` | The script file exceeds the limit | Split it across multiple `--file` flags, or raise `ATB_SCRIPT_FILE_MAX_MB` |
 | `login_required` | A `scrape` target redirected to a login page | Do not retry; use a browser profile that is already signed in (`--browser` / `--profile`), or sign in manually and rerun |
+| `fill_mismatch` | The value read back after `fill` differs from the expected one | `error` carries expected/actual; add `--verify-timeout` for controlled components, use `--no-verify` only when checking is impossible; do not retry as if the command were wrong |
 | `out_write_failed` | `exec --out` could not write the file | Check the absolute path in the error; retry with a writable directory, and do not blindly rerun side-effecting scripts |
 
 ## Versions and compatibility
 
 | Item | Value |
 | --- | --- |
-| CLI / daemon | `0.8.1` |
+| CLI / daemon | `0.8.2` |
 | CLI ↔ daemon API protocol | `5` |
 | Extension message protocol | `4` |
-| Extension file version | `5.5.0` |
+| Extension file version | `5.5.1` |
 | Minimum Chrome | `120` |
 
-- Current version: `0.8.1`
-- Companion extension: `5.5.0` (display name `ATB`)
+- Current version: `0.8.2`
+- Companion extension: `5.5.1` (display name `ATB`)
 
 ```bash
 atb status
@@ -539,6 +562,9 @@ Every threshold, tier and switch can be tuned with `ATB_*`; the legacy `AGENT_BR
 | `ATB_CONSOLE_HISTORY_SETTLE_MS` | 300 | Sampling window after `console history` attaches (50–5000ms) |
 | `ATB_JOB_STALL_SEC` | 60 | Heartbeat timeout for `stalled` in `job list` / `job tail` (5–3600s) |
 | `ATB_TABS_LARGE_WARNING` | 50 | `tabs` adds `suggest` above this count (10–500) |
+| `ATB_MULTI_READ_TIMEOUT_SEC` | 10 | Per-target budget for multi-tab `read` when `--timeout` is omitted (2–300s) |
+| `ATB_SNAPSHOT_REF_PERSIST` | `on` | Persist `@eN` reference metadata so it survives a daemon restart (`off` disables) |
+| `ATB_SNAPSHOT_REF_TTL_SEC` | 1800 | How long persisted references may be restored (30–86400s) |
 
 ### Downloads
 

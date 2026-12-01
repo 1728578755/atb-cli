@@ -372,6 +372,20 @@ function __abcAct(op, target, params) {
       return Object.assign(base, state, { ok: true });
     }
 
+    // 只读：回读当前值（`fill --verify-timeout` 的二次校验用）。
+    // 敏感字段不回传明文，只给长度与是否为空 —— 与 setValue 的掩码口径一致。
+    if (op === 'readValue') {
+      const raw = el.value !== undefined ? el.value : (el.textContent || '');
+      const text = String(raw == null ? '' : raw);
+      const secret = __abcActSecretField(el);
+      return Object.assign(base, {
+        ok: true,
+        value: secret ? '•••' : text,
+        length: text.length,
+        empty: text.length === 0
+      });
+    }
+
     if (op === 'scroll') {
       el.scrollIntoView({ block: params.block || 'center', inline: 'nearest', behavior: 'instant' });
       const after = el.getBoundingClientRect();

@@ -22,12 +22,19 @@ use std::sync::{Arc, Mutex as StdMutex};
 /// 中间件愿意读进内存的响应体上限。超过就原样透传，只失去富化能力。
 const ENRICH_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
-/// 后台标签页提示的机器码（同时进 `warnings`）。
-const HIDDEN_TAB_WARNINGS: [&str; 2] = ["tab_hidden", "timers_throttled"];
-
 /// 后台标签页提示的人读文案（追加到顶层 `hint`）。
 const HIDDEN_TAB_HINT: &str =
     "目标标签页在后台（不可见）。确实需要真实可见行为时先执行 atb focus --tab <id> 或 --tab @latest";
+
+/// daemon 未能脱离调用方 Job Object 时写进 `warnings` 的机器码（P0-1）。
+///
+/// 与 CLI 在 `start_server` 回退分支里打到 stderr 的告警同义：调用方以前只能
+/// grep 日志，现在能直接按码分支（例如「每步一条命令」的循环据此提示用户常驻）。
+pub(crate) const DAEMON_NOT_PERSISTENT: &str = "daemon_not_persistent";
+
+/// daemon 非常驻时的人读提示（追加到顶层 `hint`，与 stderr 警告保持同义）。
+pub(crate) const DAEMON_NOT_PERSISTENT_HINT: &str =
+    "daemon 未能脱离调用方的 Job Object（CREATE_BREAKAWAY_FROM_JOB 被拒绝），CLI 退出后可能被一起回收，导致每条命令冷启动；需要常驻请单独在终端运行 atb daemon";
 
 /// `select_tab` 解析到的目标身份快照。
 ///
@@ -171,14 +178,27 @@ pub(crate) async fn enrich_target_info(
         "/download",
         "/save-pdf",
     ];
-    if !ENRICHED_PATHS.contains(&path.as_str()) {
+    let enriches_target = ENRICHED_PATHS.contains(&path.as_str());
+    // P0-1：`/multi` 不做单目标富化（每条 result 自带 tab_id/url/title），但
+    // 「daemon 非常驻」是与目标无关的进程级事实，对多目标命令同样适用——
+    // 批量/循环场景正是它伤害最大的地方，所以单独把这条 warning 也接到 `/multi`。
+    let merges_persistent = enriches_target || path == "/multi";
+    if !merges_persistent {
         return next.run(request).await;
+    }
+    let not_persistent = !state.daemon_persistent;
+    if !enriches_target {
+        // 只加 warnings：读响应体、合并、原样写回，不改结构。
+        let response = next.run(request).await;
+        return merge_persistent_warning(response, not_persistent).await;
     }
     let slot: Arc<StdMutex<Option<ResolvedTargetInfo>>> = Arc::new(StdMutex::new(None));
     let response = TARGET_INFO.scope(slot.clone(), next.run(request)).await;
     let recorded = slot.lock().ok().and_then(|mut guard| guard.take());
     let Some(recorded) = recorded else {
-        return response;
+        // `/multi` 只会走到上面那条分支；此处是「命令在 select_tab 之前就失败」，
+        // 仍然要把非常驻告警透出去。
+        return merge_persistent_warning(response, not_persistent).await;
     };
     // 响应返回时再取一次会话：标题 / URL / active 可能在 handler 执行期间变化；
     // 会话已被清理时用记录时的快照（B2 要求响应里始终能看出目标是谁）。
@@ -190,14 +210,21 @@ pub(crate) async fn enrich_target_info(
             .map(ResolvedTargetInfo::from_session)
     };
     let info = fresh.unwrap_or(recorded);
-    enrich_response(response, &info).await
+    enrich_response(response, &info, not_persistent).await
 }
 
 /// 把目标身份合并进响应 JSON；返回是否真的改写了内容。
 ///
 /// 只在「对象且已有 `ok` 字段」时注入：错误响应同样需要 `resolved_target`
 /// （否则调用方不知道失败发生在哪个标签上），但非 JSON / 非命令回包不能动。
-pub(crate) fn merge_target_info(payload: &mut Value, info: &ResolvedTargetInfo) -> bool {
+///
+/// `not_persistent`：daemon 未脱离调用方 Job Object（P0-1）。命中时同时追加
+/// `daemon_not_persistent` 到 `warnings` 与对应的 `hint`。
+pub(crate) fn merge_target_info(
+    payload: &mut Value,
+    info: &ResolvedTargetInfo,
+    not_persistent: bool,
+) -> bool {
     let Some(object) = payload.as_object_mut() else {
         return false;
     };
@@ -208,31 +235,67 @@ pub(crate) fn merge_target_info(payload: &mut Value, info: &ResolvedTargetInfo) 
     object.insert("browser".to_string(), json!(info.browser_name()));
     object.insert("profile".to_string(), json!(info.profile_name()));
     if !info.active && crate::settings::hidden_tab_warning() {
-        // 合并已有 warnings（数组或单个字符串），再按机器码去重追加。
-        let mut warnings = match object.get("warnings") {
-            Some(Value::Array(items)) => items.clone(),
-            Some(Value::String(text)) => vec![Value::String(text.clone())],
-            _ => Vec::new(),
-        };
-        for code in HIDDEN_TAB_WARNINGS {
-            if !warnings.iter().any(|item| item.as_str() == Some(code)) {
-                warnings.push(Value::String(code.to_string()));
-            }
-        }
-        object.insert("warnings".to_string(), Value::Array(warnings));
-        let hint = match object.get("hint").and_then(Value::as_str) {
-            Some(existing) if !existing.trim().is_empty() => {
-                format!("{existing}；{HIDDEN_TAB_HINT}")
-            }
-            _ => HIDDEN_TAB_HINT.to_string(),
-        };
-        object.insert("hint".to_string(), Value::String(hint));
+        append_warning(object, "tab_hidden");
+        append_warning(object, "timers_throttled");
+        append_hint(object, HIDDEN_TAB_HINT);
+    }
+    if not_persistent {
+        append_warning(object, DAEMON_NOT_PERSISTENT);
+        append_hint(object, DAEMON_NOT_PERSISTENT_HINT);
     }
     true
 }
 
-async fn enrich_response(response: Response, info: &ResolvedTargetInfo) -> Response {
-    let (mut parts, body) = response.into_parts();
+/// 只追加「daemon 非常驻」告警（`/multi` 等不做单目标富化的路径用）。
+///
+/// 字段只增不改：已有 `warnings`（数组或单个字符串）会被合并去重，已有 `hint`
+/// 用「；」拼接；没有 `ok` 字段的载荷一律不动（与 `merge_target_info` 同判据）。
+pub(crate) fn merge_persistent_warning_payload(payload: &mut Value) -> bool {
+    let Some(object) = payload.as_object_mut() else {
+        return false;
+    };
+    if !object.contains_key("ok") {
+        return false;
+    }
+    append_warning(object, DAEMON_NOT_PERSISTENT);
+    append_hint(object, DAEMON_NOT_PERSISTENT_HINT);
+    true
+}
+
+/// 按机器码去重追加一条 warning（兼容已有的数组 / 单个字符串两种形状）。
+fn append_warning(object: &mut serde_json::Map<String, Value>, code: &str) {
+    let mut warnings = match object.get("warnings") {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            vec![Value::String(text.clone())]
+        }
+        _ => Vec::new(),
+    };
+    if !warnings.iter().any(|item| item.as_str() == Some(code)) {
+        warnings.push(Value::String(code.to_string()));
+    }
+    object.insert("warnings".to_string(), Value::Array(warnings));
+}
+
+/// 追加一条人读 hint；已有非空 hint 用「；」拼接，避免互相覆盖。
+///
+/// 同一段文案只追加一次：中间件在「命中 select_tab」与「兜底」两条路径上可能
+/// 各合并一次，重复拼接会让 hint 随请求次数线性变长。
+fn append_hint(object: &mut serde_json::Map<String, Value>, hint: &str) {
+    let merged = match object.get("hint").and_then(Value::as_str) {
+        Some(existing) if existing.contains(hint) => existing.to_string(),
+        Some(existing) if !existing.trim().is_empty() => format!("{existing}；{hint}"),
+        _ => hint.to_string(),
+    };
+    object.insert("hint".to_string(), Value::String(merged));
+}
+
+async fn enrich_response(
+    response: Response,
+    info: &ResolvedTargetInfo,
+    not_persistent: bool,
+) -> Response {
+    let (parts, body) = response.into_parts();
     let is_json = parts
         .headers
         .get(CONTENT_TYPE)
@@ -276,12 +339,77 @@ async fn enrich_response(response: Response, info: &ResolvedTargetInfo) -> Respo
     let Ok(mut payload) = serde_json::from_slice::<Value>(&bytes) else {
         return Response::from_parts(parts, Body::from(bytes));
     };
-    if !merge_target_info(&mut payload, info) {
+    if !merge_target_info(&mut payload, info, not_persistent) {
         return Response::from_parts(parts, Body::from(bytes));
     }
+    reencode(parts, payload, bytes)
+}
+
+/// 读响应体 → 追加「daemon 非常驻」告警 → 原样写回（审计字段不参与）。
+///
+/// 仅当响应是 JSON 且带 `ok` 时才改；非 JSON / 超限 / 解析失败一律原样透传，
+/// 与 `enrich_response` 的边界保持一致。
+async fn merge_persistent_warning(response: Response, not_persistent: bool) -> Response {
+    let (parts, body) = response.into_parts();
+    if !not_persistent {
+        return Response::from_parts(parts, body);
+    }
+    let is_json = parts
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+        .unwrap_or(false);
+    if !is_json {
+        return Response::from_parts(parts, body);
+    }
+    let Some(upper) = body.size_hint().upper() else {
+        return Response::from_parts(parts, body);
+    };
+    if upper > ENRICH_BODY_LIMIT as u64 {
+        return Response::from_parts(parts, body);
+    }
+    let bytes = match axum::body::to_bytes(body, ENRICH_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            eprintln!("target_info: 读取响应体失败，本次跳过非常驻告警: {err}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "ok": false,
+                    "error": "内部错误：读取响应体失败，本次响应无法返回",
+                    "error_code": "response_body_read_failed",
+                    "hint": "重试一次；持续失败请附 daemon 日志反馈",
+                })),
+            )
+                .into_response();
+        }
+    };
+    let Ok(mut payload) = serde_json::from_slice::<Value>(&bytes) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    if !merge_persistent_warning_payload(&mut payload) {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+    reencode(parts, payload, bytes)
+}
+
+/// 把改写后的 JSON 写回响应；序列化失败时退回原始字节。
+fn reencode(
+    mut parts: axum::http::response::Parts,
+    payload: Value,
+    original: axum::body::Bytes,
+) -> Response {
     let Ok(encoded) = serde_json::to_vec(&payload) else {
         // 序列化理论上是不可失败的兜底；用原 body 而不是空体。
-        return Response::from_parts(parts, Body::from(bytes));
+        return Response::from_parts(parts, Body::from(original));
     };
     if let Ok(length) = axum::http::HeaderValue::from_str(&encoded.len().to_string()) {
         parts.headers.insert(CONTENT_LENGTH, length);
@@ -329,7 +457,7 @@ mod tests {
             "warnings": ["existing"],
             "hint": "原提示",
         });
-        assert!(merge_target_info(&mut payload, &sample_info(false)));
+        assert!(merge_target_info(&mut payload, &sample_info(false), false));
         // 既有内容不动。
         assert_eq!(payload["result"]["value"], 1);
         assert_eq!(payload["resolved_target"]["tab_id"], "123");
@@ -354,7 +482,7 @@ mod tests {
     #[test]
     fn merge_skips_payloads_without_ok() {
         let mut payload = json!({ "result": { "value": 1 } });
-        assert!(!merge_target_info(&mut payload, &sample_info(true)));
+        assert!(!merge_target_info(&mut payload, &sample_info(true), false));
         assert!(payload.get("resolved_target").is_none());
         assert!(payload.get("browser").is_none());
         assert!(payload.get("warnings").is_none());
@@ -363,9 +491,67 @@ mod tests {
     #[test]
     fn visible_tab_gets_no_hidden_warning() {
         let mut payload = json!({ "ok": true });
-        assert!(merge_target_info(&mut payload, &sample_info(true)));
+        assert!(merge_target_info(&mut payload, &sample_info(true), false));
         assert_eq!(payload["resolved_target"]["visible"], true);
         assert!(payload.get("warnings").is_none());
         assert!(payload.get("hint").is_none());
+    }
+
+    /// P0-1：daemon 非常驻时必须让普通命令的 JSON 也能看到，而不仅是 stderr。
+    /// 既有字段与形状保持不变，warning 追加在 `warnings[]` 且去重。
+    #[test]
+    fn non_persistent_daemon_surfaces_in_warnings() {
+        let mut payload = json!({
+            "ok": true,
+            "result": { "value": 1 },
+            "warnings": ["existing"],
+        });
+        assert!(merge_target_info(&mut payload, &sample_info(true), true));
+        assert_eq!(payload["result"]["value"], 1);
+        assert_eq!(
+            payload["warnings"],
+            json!(["existing", DAEMON_NOT_PERSISTENT])
+        );
+        assert_eq!(payload["hint"], json!(DAEMON_NOT_PERSISTENT_HINT));
+
+        // 幂等：同一个 payload 再合并一次不会重复追加。
+        assert!(merge_target_info(&mut payload, &sample_info(true), true));
+        assert_eq!(
+            payload["warnings"],
+            json!(["existing", DAEMON_NOT_PERSISTENT])
+        );
+        assert_eq!(payload["hint"], json!(DAEMON_NOT_PERSISTENT_HINT));
+    }
+
+    /// 常驻时不得出现该告警（正常路径保持安静）。
+    #[test]
+    fn persistent_daemon_adds_no_warning() {
+        let mut payload = json!({ "ok": true });
+        assert!(merge_target_info(&mut payload, &sample_info(true), false));
+        assert!(payload.get("warnings").is_none());
+        assert!(payload.get("hint").is_none());
+    }
+
+    /// `/multi` 路径：只追加 warning/hint，不改 results 与既有字段，且要求有 `ok`。
+    #[test]
+    fn multi_payload_only_gains_persistent_warning() {
+        let mut payload = json!({
+            "ok": true,
+            "count": 2,
+            "results": [{ "index": 0, "ok": true }, { "index": 1, "ok": false }],
+            "hint": "原提示",
+        });
+        assert!(merge_persistent_warning_payload(&mut payload));
+        assert_eq!(payload["count"], 2);
+        assert_eq!(payload["results"][1]["ok"], false);
+        assert_eq!(payload["warnings"], json!([DAEMON_NOT_PERSISTENT]));
+        assert_eq!(
+            payload["hint"],
+            json!(format!("原提示；{DAEMON_NOT_PERSISTENT_HINT}"))
+        );
+        // 没有 ok 字段的载荷不动（与富化边界一致）。
+        let mut bare = json!({ "results": [] });
+        assert!(!merge_persistent_warning_payload(&mut bare));
+        assert!(bare.get("warnings").is_none());
     }
 }

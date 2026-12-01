@@ -237,6 +237,11 @@ pub struct AppState {
     /// 否则「每条命令都冷启动」只能靠用户自己翻日志猜。
     /// Unix 没有 Job Object，恒为 `true`。
     pub(crate) daemon_persistent: bool,
+    /// 快照引用（`@eN`）跨 daemon 重启的持久化表（P0-2）。
+    ///
+    /// 默认走进程内单例（`snapshot_refs::persist_snapshot` / `ensure_restored_snapshot`）；
+    /// 测试可以换成独立实例，避免并发用例互相污染。
+    pub(crate) restore_state: Arc<Mutex<SnapshotRestoreState>>,
 }
 
 /// 单个智能体的目标状态。

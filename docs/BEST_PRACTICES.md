@@ -78,7 +78,7 @@ atb cleanup             # 关闭本智能体 open 的标签页
 
 ## 5. 版本配套与升级
 
-三个版本：CLI/daemon 的 API 协议（当前 5）、扩展的消息协议（当前 4）、扩展的文件版本（当前 5.5.0）。
+三个版本：CLI/daemon 的 API 协议（当前 5）、扩展的消息协议（当前 4）、扩展的文件版本（当前 5.5.1）。
 
 ```bash
 atb status | jq '.compatibility'

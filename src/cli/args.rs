@@ -95,14 +95,14 @@ pub(crate) enum CommandKind {
     Snapshot(SnapshotArgs),
     /// 点击元素（CSS 选择器或 snapshot 给的 @e 引用）
     Click(TargetCommandArgs),
-    /// 填写输入框，默认覆盖；可 --append 追加、--clear 清空
+    /// 填写输入框，默认覆盖并回读校验；可 --append 追加、--clear 清空
     Fill(FillCommandArgs),
     /// 向焦点元素或 --target 指定元素发送按键（Enter、快捷键等）
     #[command(name = "send-keys")]
     SendKeys(SendKeysCommandArgs),
-    /// 按坐标或元素发真实鼠标事件；普通 click 不生效时用它
+    /// 按坐标或元素发真实鼠标事件；普通 click 不生效时用它（`--at x,y` 直接按坐标点）
     #[command(name = "mouse-click")]
-    MouseClick(TargetCommandArgs),
+    MouseClick(MouseClickCommandArgs),
     /// 截图当前页面，支持整页、指定元素、png/jpeg/webp
     Screenshot(ScreenshotArgs),
     /// 把当前页面另存为 PDF（纸张、横竖、缩放可调）
@@ -380,6 +380,13 @@ pub(crate) struct ExecArgs {
     /// 在标签页的所有 frame 里执行
     #[arg(long = "all-frames")]
     pub(crate) all_frames: bool,
+    /// 后台标签页强制走 CDP `Runtime.evaluate` 执行（不依赖页面定时器，不切换可见性）
+    ///
+    /// 仅当网页是**普通页面**（非 chrome:// / 非内嵌其它扩展 iframe）且目标为主 frame、
+    /// MAIN world 时可用；不支持 `--frame` / `--all-frames` / `--world isolated`。
+    /// 仍受 `--timeout` 约束：页面被浏览器冻结到无法求值时如实失败，不重试。
+    #[arg(long = "force-run")]
+    pub(crate) force_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -481,7 +488,60 @@ pub(crate) struct TargetCommandArgs {
     pub(crate) frame: Option<i64>,
 }
 
+/// `mouse-click` 的参数：元素目标与 `--at x,y` 二选一。
+///
+/// 反馈里按 Skill 文档写 `atb mouse-click --at 1220,576` 直接报
+/// `unexpected argument '--at'` —— 坐标点击是真实鼠标交互的最低门槛入口
+/// （元素不是标准可点元素时，`click` 的 DOM 派发往往无效）。这里补上
+/// 与 `challenge click --at` 同一套坐标语法（`parse_point` 共用），
+/// 但两者仍是不同命令：`challenge click --at` 面向挑战组件，本命令面向任意页面坐标。
 #[derive(Debug, Args)]
+#[command(after_help = "\
+示例:
+  atb mouse-click '#row-3 .cell'
+  atb mouse-click @e12
+  atb mouse-click --at 1220,576              # 直接按页面坐标点（不解析元素）
+  atb mouse-click --at 1220,576 --tab 601607925
+
+坐标是页面视口坐标（CSS px）。需要可信鼠标事件（isTrusted=true）时用它；
+普通 click 是页面内 DOM 级点击，两者语义不同。")]
+pub(crate) struct MouseClickCommandArgs {
+    /// 元素目标（CSS 选择器 / @e 引用）；与 --at 二选一
+    pub(crate) target: Option<String>,
+    /// 直接按页面坐标点击：`x,y`（非负的页面视口坐标）
+    #[arg(long, value_name = "X,Y")]
+    pub(crate) at: Option<String>,
+    #[arg(long)]
+    pub(crate) tab: Option<String>,
+    #[arg(long)]
+    pub(crate) browser: Option<String>,
+    #[arg(long)]
+    pub(crate) profile: Option<String>,
+    #[arg(long)]
+    pub(crate) monitor: bool,
+    #[arg(long)]
+    pub(crate) wait_js: Option<String>,
+    #[arg(long, default_value_t = 3.0)]
+    pub(crate) wait_timeout: f64,
+    #[arg(long, default_value_t = 0.1)]
+    pub(crate) wait_interval: f64,
+    #[arg(long, default_value_t = 30.0)]
+    pub(crate) timeout: f64,
+    /// 在指定 iframe 内执行（坐标点击不支持 --frame）
+    #[arg(long)]
+    pub(crate) frame: Option<i64>,
+}
+
+#[derive(Debug, Args)]
+#[command(after_help = "\
+示例:
+  atb fill '#email' 'a@example.com'          # 覆盖 + 回读校验（默认）
+  atb fill '#q' 'extra' --append             # 追加到当前值尾部
+  atb fill '#q' --clear                      # 只清空
+  atb fill '#q' 'new' --clear               # 先清空再填写（不产生半截状态）
+  atb fill '#q' 'x' --no-verify              # 跳过回读校验（不推荐）
+  atb fill '#q' 'secret' --verify-timeout 800
+                                           # 受控组件异步写回时给校验更多时间")]
 pub(crate) struct FillCommandArgs {
     pub(crate) target: String,
     pub(crate) value: Option<String>,
@@ -493,8 +553,18 @@ pub(crate) struct FillCommandArgs {
     pub(crate) profile: Option<String>,
     #[arg(long)]
     pub(crate) append: bool,
+    /// 清空输入框；与 value 同时给出时语义是「先清空再填写」（不是互斥报错）
     #[arg(long)]
     pub(crate) clear: bool,
+    /// 写入后回读 `value` 校验（默认开启）：不一致时以 `fill_mismatch` 失败，不再报假成功
+    #[arg(long = "verify", overrides_with = "no_verify")]
+    pub(crate) verify: bool,
+    /// 跳过写入后的回读校验（存在弹层确认/异步回填等特殊场景时才用）
+    #[arg(long = "no-verify")]
+    pub(crate) no_verify: bool,
+    /// 回读校验的等待窗口（毫秒）：受控组件可能在下一次渲染才把值写回
+    #[arg(long = "verify-timeout", default_value_t = 0.0)]
+    pub(crate) verify_timeout: f64,
     #[arg(long)]
     pub(crate) monitor: bool,
     #[arg(long)]

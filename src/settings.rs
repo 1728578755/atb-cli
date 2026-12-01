@@ -131,6 +131,18 @@ pub(crate) fn http_slack_sec() -> f64 {
     env_f64_clamped("ATB_HTTP_SLACK_SEC", 10.0, 0.0, 60.0)
 }
 
+/// `ATB_MULTI_READ_TIMEOUT_SEC`：只读批量查询（`read` 等多目标只读命令）**每个目标**
+/// 的**独立**执行预算（秒）。
+///
+/// 旧行为：多目标把 CLI 的 `--timeout`（默认 30s）原样下发给每一个目标，于是
+/// 一个后台冻结的标签会把整条命令拖满 30 秒，其余目标却早已返回。
+/// 现在只读批量默认收到较短预算（默认 10s），只是「默认值更低」——
+/// 调用方显式给 `--timeout` 时一律以显式值为准（见 `cmd_read` 的接线）。
+/// 值域 `2..=300`。
+pub(crate) fn multi_read_timeout_sec() -> f64 {
+    env_f64_clamped("ATB_MULTI_READ_TIMEOUT_SEC", 10.0, 2.0, 300.0)
+}
+
 /// `ATB_DIAG_DEPTH`：诊断信息里保留的底层错误条数。
 /// 值域 `0..=20`，默认 `3`；`0` 表示只保留一句归因。
 pub(crate) fn diag_depth() -> usize {
@@ -509,6 +521,23 @@ pub(crate) fn download_cancel_on_timeout() -> bool {
 /// 等用户看到提示时已经查不到了。值域 `60..=86400`，默认 `3600`。
 pub(crate) fn exec_result_ttl_sec() -> u64 {
     env_u64_clamped("ATB_EXEC_RESULT_TTL_SEC", 3_600, 60, 86_400)
+}
+
+/// `ATB_SNAPSHOT_REF_PERSIST`：是否把 `@eN` 引用元数据落盘、供 daemon 重启后恢复（P0-2）。
+///
+/// 关闭时既不写盘也不恢复，`snapshot → click @eN` 在 daemon 重启后仍是 `unknown_ref`。
+/// 取值 `on` / `off`（也接受 `1/0/true/false`），默认 `on`。
+pub(crate) fn snapshot_ref_persist() -> bool {
+    env_bool("ATB_SNAPSHOT_REF_PERSIST", true)
+}
+
+/// `ATB_SNAPSHOT_REF_TTL_SEC`：落盘的引用元数据可被恢复的时长。
+///
+/// 引用元数据是页面结构信息，保存太久等同「历史浏览记录」。默认 30 分钟：
+/// 覆盖「daemon 被空闲回收 → 下一条命令」，远短于用户离开再回来的尺度。
+/// 值域 `30..=86400`，默认 `1800`。
+pub(crate) fn snapshot_ref_ttl_sec() -> u64 {
+    env_u64_clamped("ATB_SNAPSHOT_REF_TTL_SEC", 1_800, 30, 86_400)
 }
 
 /// `ATB_INJECT_PERSIST_DEFAULT_TTL_SEC`：`inject --persist` 未显式给 `--ttl` 时的默认寿命。

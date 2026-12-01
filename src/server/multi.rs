@@ -242,6 +242,12 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
                 );
                 object.remove("browser");
                 object.remove("profile");
+                // P0-3：只读批量查询默认使用较短的**每目标**预算，避免一个后台冻结
+                // 标签把整条命令拖满 30s（其余目标早已返回）。显式 `timeout` 一律保留，
+                // 这样 `--timeout` 与 `wait` 等特殊命令不受影响。
+                if let Some(budget) = read_only_per_target_budget(&op, object.get("timeout")) {
+                    object.insert("timeout".to_string(), json!(budget));
+                }
                 expand_output_placeholders(object, &target);
             }
             let step_started = Instant::now();
@@ -362,6 +368,31 @@ pub(crate) async fn multi_value(state: &AppState, req: MultiRequest) -> Value {
     payload
 }
 
+/// `read` 多目标查询的「每目标」独立预算（P0-3）。
+///
+/// 只对 `read` 生效：它是批量只读查询的主路径（`--tab url:` / `--tab all`），
+/// 一个后台冻结标签就会把整条命令拖满 30s。`find` / `snapshot` / `scan` 等其它只读
+/// 命令的默认预算维持原样，避免在未逐一评估时改变它们的超时语义；写类与等待类
+/// （`wait` 的语义就是等）更不会被下调。
+///
+/// 返回 `Some(budget)` **仅当**：
+/// - op 是 `read`；且
+/// - 调用方**没有**给 `timeout`（缺省或 `null`，视为没给）。
+///
+/// 任何非空显式参数（3 / 30 / 120，乃至无效输入）一律返回 `None`：原值原样交给
+/// daemon 已有的 `read_value` 校验与默认（30s），不在这里改写调用方的显式意图。
+pub(crate) fn read_only_per_target_budget(op: &str, explicit: Option<&Value>) -> Option<f64> {
+    if op != "read" {
+        return None;
+    }
+    let missing = match explicit {
+        None | Some(Value::Null) => true,
+        // 非空值（含非法类型 / 0）都算「显式给了」，交给原验证，不改写。
+        Some(_) => false,
+    };
+    missing.then(crate::settings::multi_read_timeout_sec)
+}
+
 /// 截图 / PDF 的输出路径支持 `{tab}` 与 `{index}` 占位符。
 ///
 /// 不加这个，`--tab all --out shot.png` 会让所有标签页抢同一个文件，
@@ -418,5 +449,65 @@ pub(crate) fn hint_for_error(message: &str) -> Option<&'static str> {
         Some("页面 CSP 限制了注入；改用封装命令（read/snapshot/click），或加 --world isolated")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod read_budget_tests {
+    use super::*;
+
+    /// P0-3：`read` 多目标默认使用较短的每目标预算（来自 settings，默认 10s）。
+    #[test]
+    fn read_defaults_to_short_budget() {
+        let budget = crate::settings::multi_read_timeout_sec();
+        assert_eq!(read_only_per_target_budget("read", None), Some(budget));
+    }
+
+    /// 其它只读 op 不被下调：只把 read 收窄，避免未评估就改变 find/snapshot/scan 的语义。
+    #[test]
+    fn other_ops_keep_caller_budget() {
+        for op in ["find", "snapshot", "scan", "frames"] {
+            assert_eq!(
+                read_only_per_target_budget(op, None),
+                None,
+                "{op} 不应被下调"
+            );
+        }
+    }
+
+    /// 写类 / 等待类 / exec 更不会被下调：`wait` 的语义就是等，`exec` 脚本可能本来就慢。
+    #[test]
+    fn write_and_wait_ops_keep_caller_budget() {
+        for op in ["click", "fill", "exec", "wait", "screenshot", "action"] {
+            assert_eq!(
+                read_only_per_target_budget(op, None),
+                None,
+                "{op} 不应被下调"
+            );
+        }
+    }
+
+    /// 显式 `--timeout` 一律原样：3 / 30 / 120 都返回 None（不改写调用方意图）。
+    #[test]
+    fn explicit_timeout_is_left_untouched() {
+        let budget = crate::settings::multi_read_timeout_sec();
+        for value in [3.0, 30.0, 120.0] {
+            assert_eq!(
+                read_only_per_target_budget("read", Some(&json!(value))),
+                None,
+                "显式 --timeout {value} 必须原样，不能被改写成 {budget}"
+            );
+        }
+        // 其它非空显式值（含无效类型）也一律原样，交给 daemon 校验。
+        assert_eq!(
+            read_only_per_target_budget("read", Some(&json!("abc"))),
+            None
+        );
+        assert_eq!(read_only_per_target_budget("read", Some(&json!(0))), None);
+        // 缺省 / null 才注入每目标预算。
+        assert_eq!(
+            read_only_per_target_budget("read", Some(&Value::Null)),
+            Some(budget)
+        );
     }
 }

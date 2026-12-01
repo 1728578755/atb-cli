@@ -1,6 +1,6 @@
 # 隐私说明
 
-适用于 `atb` 命令行工具（npm 包 `@g1728578755/atb`）与配套 Chrome 扩展 **ATB**（扩展文件版本 5.5.0）。
+适用于 `atb` 命令行工具（npm 包 `@g1728578755/atb`）与配套 Chrome 扩展 **ATB**（扩展文件版本 5.5.1）。
 
 安全边界与威胁模型见 [SECURITY.md](./SECURITY.md)；外部来源与依赖许可见 [SOURCES.md](./SOURCES.md)。
 
@@ -34,6 +34,7 @@ atb CLI（每次命令一个进程）
 | `~/.atb/ws-trust.json` | 扩展白名单与握手 token（权限 0600 / Windows ACL，与 `api-token` 同等） | `trust-extension` 的可选加固 | 删除后回到兼容模式 |
 | `~/.atb/idempotency.jsonl` | 幂等记录：默认只存 `key` / `scope` / 时间 / HTTP 状态，**不存响应体** | 60 秒内重发同一 `--idempotency-key` 时回放首次结果 | 删除即清空；不影响后续命令 |
 | `~/.atb/net-hooks.json` | 按 `browser:profile` 存的网络规则 | daemon 重启后恢复 `net` 规则 | 删除即清空规则 |
+| `~/.atb/snapshot-refs.json` | `@eN` 快照引用元数据：会话标识、URL 的 SHA-256 摘要（非原文）、拍摄时间，以及每个引用的 role / name / index（权限 0600 / Windows ACL） | daemon 重启后恢复「重启前快照」，让 `snapshot → click @eN` 不因空闲回收而断掉；恢复要求同一浏览器 / Profile / 标签 / URL 且 role+name 唯一命中 | `ATB_SNAPSHOT_REF_PERSIST=off` 关闭；默认 1800 秒（`ATB_SNAPSHOT_REF_TTL_SEC`）过期；删除文件即清空 |
 | `~/.atb/agent-tabs.json` | 智能体名到标签页的映射 | 多智能体互不串台 | 删除即清空分配记录 |
 | `~/.atb/logs/daemon.log` | daemon 运行日志（文件 0600、目录 0700） | 排查连接与命令失败 | 删除后下次运行重建 |
 | `~/.atb/banner.json` | 只存 `{agent, browser, at}`（当前 agent、可读浏览器名、上次提示时间） | `ATB_BROWSER_BANNER=once` 时避免重复提示「正在操作哪个浏览器」 | 删除后下次命令重新提示一次 |
@@ -66,6 +67,8 @@ atb CLI（每次命令一个进程）
 | 扩展自身重载 | 扩展自身的 `chrome.runtime.reload()` 与部署指纹（`.atb-build.json`） | 部署新版本后自动/手动重载；不读取其它扩展的配置 |
 
 页面数据只在 CLI（或经 CLI 转发的 Agent）主动下发命令时读取；扩展自身的管理与重载可能由 daemon 自动触发。扩展不会自行采集或外发页面内容。
+
+`snapshot-refs.json` **不存** URL 原文、输入框 `value`、整页 HTML、`backendNodeId`、Cookie 或凭证；名字命中敏感红名单（疑似口令 / 邮箱 / 卡号等）或为空、超长的引用直接跳过，不落盘。
 
 **页面正文默认不落盘**：常规命令只在内存里组装响应，退出即丢。唯一的例外是你显式开启 `ATB_IDEMPOTENCY_PERSIST=full`：此时幂等记录会把响应体写进 `~/.atb/idempotency.jsonl`，单条上限 256KB、TTL 60 秒，并且该文件不在任何上传/同步路径上。默认的 `redacted` 档只写键、范围、时间与状态。除此之外本地留存的是连接配置、扩展/Profile 标识、诊断状态，以及你显式要求持久化的注入脚本。
 
@@ -118,13 +121,15 @@ daemon 日志以排查为目的，可能记录：URL、错误码、错误上下�
 
 There is no telemetry, no analytics, no ads, no remote configuration and no remote code; everything ships inside the package.
 
-Local state lives in `~/.atb` (`config.json`, `api-token`, `ws-trust.json`, `idempotency.jsonl`, `net-hooks.json`, `agent-tabs.json`, `banner.json`, `logs/daemon.log`) plus the extension's own browser storage. `api-token`, `ws-trust.json` and `daemon.log` are 0600 inside a 0700 directory (Windows ACL for the token files). `banner.json` stores only the agent name, readable browser name and timestamp, and only when `ATB_BROWSER_BANNER=once` needs to avoid repeating the notice.
+Local state lives in `~/.atb` (`config.json`, `api-token`, `ws-trust.json`, `idempotency.jsonl`, `net-hooks.json`, `snapshot-refs.json`, `agent-tabs.json`, `banner.json`, `logs/daemon.log`) plus the extension's own browser storage. `api-token`, `ws-trust.json` and `daemon.log` are 0600 inside a 0700 directory (Windows ACL for the token files). `banner.json` stores only the agent name, readable browser name and timestamp, and only when `ATB_BROWSER_BANNER=once` needs to avoid repeating the notice.
 
 The `management` permission is **optional**: it is only used by `atb extensions` to read the installed-extension list after you explicitly authorize it in the extension settings, and the command is read-only.
 
 The GM shim used by `inject --userscript` stores `GM_*` values in the page's own `localStorage` under the `__atb_gm__:<namespace>:` prefix; it never writes those values to `chrome.storage` or uploads them. `GM_xmlhttpRequest` is not supported.
 
 Browser data (cookies including `httpOnly`, page DOM, network traffic, console output, downloads, tabs) is touched only when you run a command.
+
+`snapshot-refs.json` stores snapshot reference metadata only: session key, a SHA-256 digest of the URL (never the URL itself), the capture time, and each reference's role / name / index (0600, Windows ACL). It never stores input `value`s, page HTML, `backendNodeId`, cookies or credentials, and references whose names look like credentials / emails / card numbers are skipped. Disable with `ATB_SNAPSHOT_REF_PERSIST=off`; entries expire after 1800 seconds by default (`ATB_SNAPSHOT_REF_TTL_SEC`).
 
 Page bodies are **not** persisted by default. The only exception is an explicit `ATB_IDEMPOTENCY_PERSIST=full`: idempotency records then store the response body in `idempotency.jsonl` (256KB per record, 60-second TTL). The default `redacted` mode stores only key, scope, timestamp and status.
 

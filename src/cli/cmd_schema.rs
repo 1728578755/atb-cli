@@ -404,7 +404,11 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--inner-text-limit": opt("int"),
                 "--frame": opt("int"),
             }),
-            page_args(30.0),
+            // P0-3：`read --timeout` 没有默认值（`Option<f64>`）。显式给才下发；
+            // 缺省时单目标由 daemon 用 30s、多目标由 `/multi` 注入每目标 10s。
+            // `merge_args` 的 `extra` 覆盖 `base`，所以把覆盖放在 `page_args` 之后，
+            // 避免 schema 与 clap 漂移。
+            merge_args(page_args(30.0), json!({ "--timeout": opt("number") })),
         ),
         &["no_tabs", "target_not_found", "target_out_of_range"],
     );
@@ -493,6 +497,8 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--world": with_enum("string", "main", &["main", "isolated"]),
                 "--frame": opt("int"),
                 "--all-frames": flag(),
+                // 后台标签页可执行：走 CDP Runtime.evaluate，仅主 frame + MAIN world。
+                "--force-run": flag(),
                 // P2-3：大结果落盘；stdout 只留前 500 字预览。多目标必须带
                 // {tab} / {index} 占位符，否则 exit 2（output_path_collision）。
                 "--out": opt("path"),
@@ -508,6 +514,8 @@ fn schema_entries() -> Vec<CmdSchema> {
             "invalid_frame",
             // L1-13：位置参数脚本与 --file 同时给。
             "unsupported_combination",
+            // --force-run 在 daemon 侧复核到不支持的主 frame / world / monitor 组合。
+            "unsupported_flag",
             // P2-3：多目标 --out 缺占位符 / 写盘失败。
             "output_path_collision",
             "out_write_failed",
@@ -537,10 +545,14 @@ fn schema_entries() -> Vec<CmdSchema> {
     );
     push(
         "mouse-click",
-        "按坐标或元素发真实鼠标事件",
+        "按坐标或元素发真实鼠标事件（--at x,y 直接按页面坐标点）",
         merge_args(
             json!({
-                "<target>": required("string"),
+                // 2026-12-01：`--at x,y` 与 `<target>` 二选一，所以位置参数不再是
+                // 必填；两者都缺、或都给，由 CLI 报 invalid_argument /
+                // unsupported_combination（exit 2），不是 clap 层的一刀切。
+                "<target>": optional("string"),
+                "--at": opt("string"),
                 "--frame": opt("int"),
             }),
             merge_args(wait_common.clone(), page_args(30.0)),
@@ -554,13 +566,18 @@ fn schema_entries() -> Vec<CmdSchema> {
     );
     push(
         "fill",
-        "填写输入框（默认覆盖，--append 追加，--clear 清空）",
+        "填写输入框（默认覆盖并回读校验；--append 追加、--clear 清空/先清再填）",
         merge_args(
             json!({
                 "<target>": required("string"),
                 "<value>": optional("string"),
                 "--append": flag(),
+                // `--clear` 与 value 同时给出 = 先清空再填写（不再互斥报错）
                 "--clear": flag(),
+                // 回读校验：默认开启（不传也为 true），失败给 fill_mismatch。
+                "--verify": flag(),
+                "--no-verify": flag(),
+                "--verify-timeout": with_default("number", json!(0.0)),
                 "--frame": opt("int"),
             }),
             merge_args(wait_common.clone(), page_args(30.0)),
@@ -695,6 +712,10 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--selector": opt("string"),
                 "--text": opt("string"),
                 "--js": opt("string"),
+                // 条件等待的合并写法 js:/selector:/text:，与专用开关等价互斥
+                "--until": opt("string"),
+                // --poll 是 --interval 的毫秒写法
+                "--poll": opt("number"),
                 "--visible": flag(),
                 "--interval": with_default("number", json!(0.1)),
                 "--frame": opt("int"),

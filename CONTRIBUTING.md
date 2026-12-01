@@ -106,6 +106,9 @@ E2E 占用 `18766` 与 `18767` 端口，必须串行执行。并行会互相抢�
 | `resolved_target` | 单目标页面命令顶层字段只增不改（`tab_id` / `session_key` / `url` / `title` / `browser_id` / `profile_id` / `browser` / `profile` / `active` / `visible`）；`/open` `/multi` `/run` `/batch` `/scrape` `/broadcast` 按设计不富化 |
 | 本轮新增 / 明确的 `error_code` | `target_ambiguous`（exit 2）、`permission_required` / `extension_outdated` / `focus_failed` / `inject_script_threw` / `exec_result_not_found` / `special_scheme_open_failed` / `daemon_outdated`（exit 1）、`unsupported_selector`（exit 2）；全部带 `hint` |
 | 2026-11-30 新增 `error_code` | `login_required`（`scrape` 跳登录页，exit 1，不重试）、`out_write_failed`（`exec --out` 写盘失败，exit 1）；`output_path_collision` 沿用旧码（多目标 `--out` 缺占位符，exit 2） |
+| 2026-12-01 新增 `error_code` | `fill_mismatch`（`fill` 回读校验不一致，exit 1；**不得**归入 `invalid_*` / `unsupported_*` 用法错误前缀）。`unknown_ref` 仍只是错误文本前缀，不是结构化码；`tabs` 空列表的 `no_matching_tabs` / `no_target_tabs` / `extension_disconnected` 是 `warning_code` |
+| 上行字段与 DTO 同步 | CLI 写进 payload 的键必须在 daemon 对应请求 DTO 里存在：DTO 带 `deny_unknown_fields`，只改一端会让整条命令被 HTTP 422 打回（`batch` 的 `stop_on_error` 曾如此） |
+| 快照引用持久化 | `snapshot-refs.json` 只存 `session_key` / URL 摘要 / 时间 / `role` / `name` / `index`；不得加入 URL 原文、输入框 `value`、HTML 或凭证。恢复必须同 browser/profile/tab/URL 且 role+name 唯一命中；失败时仍是现有的 `ref_not_found`（无候选）或 `ref_ambiguous`（多候选）结构化错误码，编号不存在时是 `unknown_ref: …` 文本错误——不按编号硬点 |
 | optional 权限 | `management` 只能放 `optional_permissions`，由用户在扩展设置页授权；未授权时 `atb extensions` 返回 `permission_required`，不得静默降级 |
 | inject TTL | 新 daemon 的 `--persist` 默认 7200s；旧 daemon 不传 TTL 字段时扩展保持旧行为「永久」；永久必须显式 `--persist-forever --i-know-this-is-long-lived` |
 

@@ -378,6 +378,12 @@ pub(crate) async fn batch_steps(
     }
     let total = req.steps.len();
     let concurrency = req.concurrency.clamp(1, 32);
+    // 遇错即停（默认）：并发批里「停」的语义是「不再启动尚未开始的步骤」，
+    // 已经在跑的（最多 concurrency 个）不中断 —— 它们可能已经产生了页面副作用，
+    // 半路 abort 只会让结果更难解释。之前 `stop_on_error` 根本没进 DTO，
+    // 文件里的 `"stop_on_error": true` 反而让整个请求 422（见 dto.rs 的注释）。
+    let stop_on_error = req.stop_on_error;
+    let halt = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
     let agent = current_agent();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
@@ -386,6 +392,7 @@ pub(crate) async fn batch_steps(
         let state = state.clone();
         let permits = semaphore.clone();
         let agent = agent.clone();
+        let halt = halt.clone();
         set.spawn(with_agent(agent, async move {
             // S1-05：拿不到许可时不能「无许可继续执行」——那会让 `concurrency` 形同虚设，
             // 几十个步骤一起压浏览器。`.ok()` 把 Err 吞成 None 的旧写法在这里改成显式失败。
@@ -406,6 +413,11 @@ pub(crate) async fn batch_steps(
                     );
                 }
             };
+            // 拿许可之后再判一次「是否已被前面的失败叫停」：许可到手就轮到它执行，
+            // 此时还没有任何页面动作发生，跳过是安全的。
+            if stop_on_error && halt.load(Ordering::Relaxed) {
+                return (index, step.op, 0u64, Ok(skipped_step()));
+            }
             let step_started = Instant::now();
             let outcome = run_job(
                 &state,
@@ -414,6 +426,13 @@ pub(crate) async fn batch_steps(
                 Arc::new(AtomicBool::new(false)),
             )
             .await;
+            // 失败的**执行方自己在持 permit 期间**置 halt（不依赖收包循环）：
+            // concurrency=1 时下一步会在这个任务返回、`_guard` 析构的一瞬间拿到许可，
+            // 收包循环此时可能还没处理上一条结果 —— 先关闸才能保证「遇错即停」
+            // 在最小并发下也成立。收包循环里的同款置位保留作兜底（幂等）。
+            if stop_on_error && !outcome_is_ok(&outcome) {
+                halt.store(true, Ordering::Relaxed);
+            }
             (
                 index,
                 step.op,
@@ -424,22 +443,46 @@ pub(crate) async fn batch_steps(
     }
     let mut slots: Vec<Option<Value>> = vec![None; total];
     let mut ok_count = 0usize;
+    let mut skipped_count = 0usize;
     let mut panicked = 0usize;
     while let Some(joined) = set.join_next().await {
         match joined {
             Ok((index, op, elapsed_ms, outcome)) => {
                 let entry = match outcome {
                     Ok(value) => {
+                        // `stopped_by_error` 是本实现给「遇错即停」补的跳过标记：
+                        // 它既不执行也不阻塞，不能计入 failed，但也不能算成功。
+                        let skipped = value
+                            .get("skipped")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if skipped {
+                            skipped_count += 1;
+                        }
                         let inner_ok = value.get("ok").and_then(Value::as_bool).unwrap_or(true);
                         if inner_ok {
                             ok_count += 1;
+                        } else if stop_on_error {
+                            // 第一个失败叫停后续；已经在跑的步骤照常收包。
+                            halt.store(true, Ordering::Relaxed);
                         }
-                        json!({ "index": index, "op": op, "ok": inner_ok, "elapsed_ms": elapsed_ms, "result": value })
+                        let mut entry = json!({ "index": index, "op": op, "ok": inner_ok, "elapsed_ms": elapsed_ms, "result": value });
+                        if skipped {
+                            // 顶层也标一次：调用方通常只看 `steps[].ok`，
+                            // 不标的话「被叫停」和「真失败」在顶层完全同形。
+                            entry["skipped"] = json!(true);
+                        }
+                        entry
                     }
-                    Err(err) => json!({
-                        "index": index, "op": op, "ok": false,
-                        "elapsed_ms": elapsed_ms, "error": err.to_string()
-                    }),
+                    Err(err) => {
+                        if stop_on_error {
+                            halt.store(true, Ordering::Relaxed);
+                        }
+                        json!({
+                            "index": index, "op": op, "ok": false,
+                            "elapsed_ms": elapsed_ms, "error": err.to_string()
+                        })
+                    }
                 };
                 if let Some(slot) = slots.get_mut(index) {
                     *slot = Some(entry);
@@ -457,15 +500,47 @@ pub(crate) async fn batch_steps(
     }
     let steps: Vec<Value> = slots.into_iter().flatten().collect();
     Json(json!({
-        "ok": ok_count == total && panicked == 0,
+        // 被叫停跳过的步骤既不算成功也不算失败：整批 `ok` 只要求
+        // 「没有失败、没有 panic」，跳过的步骤单独计数（与 `/run` 的
+        // `stopped_at` 语义对齐：一旦停过，`ok` 必然已经是 false）。
+        "ok": ok_count + skipped_count == total && panicked == 0,
         "count": steps.len(),
         "total": total,
-        "failed": total - ok_count,
+        "failed": total - ok_count - skipped_count - panicked,
+        "skipped": skipped_count,
+        "stop_on_error": stop_on_error,
         "panicked": panicked,
         "concurrency": concurrency,
         "elapsed_ms": started.elapsed().as_millis() as u64,
         "steps": steps
     }))
+}
+
+/// 「遇错即停」时未启动步骤的占位结果。
+///
+/// 形状与正常步骤一致（index / op / ok / elapsed_ms / result），调用方不用为
+/// 「没执行」单独写解析分支；`skipped: true` 与 `ok: false` 组合表达
+/// 「不是成功，但没有产生副作用」。
+/// 一步的结果是否算「成功」，口径与收包循环一致：
+/// `Err` 是失败；`Ok` 看内层 `ok`（缺省 true），但被叫停的跳过占位不算失败。
+fn outcome_is_ok(outcome: &Result<Value>) -> bool {
+    match outcome {
+        Err(_) => false,
+        Ok(value) => {
+            let skipped = value.get("skipped").and_then(Value::as_bool) == Some(true);
+            skipped || value.get("ok").and_then(Value::as_bool).unwrap_or(true)
+        }
+    }
+}
+
+fn skipped_step() -> Value {
+    json!({
+        "skipped": true,
+        "ok": false,
+        "status": "skipped",
+        "reason": "stop_on_error",
+        "error": "skipped: 前面的步骤失败，按 stop_on_error 未执行",
+    })
 }
 
 pub(crate) async fn job_submit(
@@ -791,6 +866,49 @@ pub(crate) async fn run_job(
         "screenshot" => screenshot_page(state, serde_json::from_value(args)?).await,
         "save-pdf" => save_pdf_page(state, serde_json::from_value(args)?).await,
         other => Err(anyhow!("unsupported async op: {other}")),
+    }
+}
+
+/// `batch` 停止语义回归（2026-12-01 HTTP 422 修复配套）。
+///
+/// 这里只测**纯判定逻辑**：构造一次真实 `batch_steps` 需要完整的 `AppState`，
+/// 而该结构正在被并行会话改动（`boot_ms` 字段的构造点尚未补齐，见本轮报告），
+/// 把它耦合进来会让本组测试随别人的半成品一起编译失败。停止语义本身完全可以
+/// 用纯函数表达：「这一步算不算失败」决定要不要置 halt。
+///
+/// 端到端用例（真 daemon + 假扩展，concurrency=1）放在 `tests/mock_extension.mjs`
+/// 里随主控的 e2e 一起补，见本轮报告的「剩余项」。
+#[cfg(test)]
+mod batch_stop_tests {
+    use super::*;
+
+    /// 跳过占位与失败不是一回事：`outcome_is_ok` 必须把 skipped 视为「不算失败」，
+    /// 否则执行方在持 permit 期间置 halt 时，会把「被自己跳过」的步骤再判一次失败。
+    #[test]
+    fn skipped_placeholder_is_not_a_failure() {
+        assert!(!outcome_is_ok(&Err(anyhow!("boom"))));
+        assert!(!outcome_is_ok(&Ok(json!({ "ok": false }))));
+        assert!(outcome_is_ok(&Ok(json!({ "ok": true }))));
+        assert!(
+            outcome_is_ok(&Ok(json!({}))),
+            "缺 ok 字段按历史口径视为成功"
+        );
+        assert!(outcome_is_ok(&Ok(skipped_step())));
+    }
+
+    /// 跳过占位的形状：调用方靠 `skipped` + `reason` 区分「没执行」与「执行失败」，
+    /// 字段缺失会让 skip 在 steps[] 里和普通失败同形。
+    #[test]
+    fn skipped_step_shape_is_stable() {
+        let value = skipped_step();
+        assert_eq!(value["skipped"], json!(true));
+        assert_eq!(value["ok"], json!(false));
+        assert_eq!(value["status"], json!("skipped"));
+        assert_eq!(value["reason"], json!("stop_on_error"));
+        assert!(
+            value["error"].as_str().is_some_and(|text| !text.is_empty()),
+            "跳过必须带可读原因：{value}"
+        );
     }
 }
 

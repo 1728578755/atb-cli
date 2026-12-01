@@ -15,7 +15,7 @@
 
 | 命令 | 关键参数 | 返回要点 |
 | --- | --- | --- |
-| `tabs` | `--ids` / `--fields tab_id,title,url` / `--limit N` / `--mine` / `--full` / `--url-contains` / `--title-contains` / `--filter` / `--format json\|jsonl\|tsv` | 标签清单，含 browser_id / profile_id / tab_id；`--limit 0` = 不截断，`tabs_count` 始终是原始总数，另给 `returned_count`；大列表附 `suggest` |
+| `tabs` | `--ids` / `--fields tab_id,title,url` / `--limit N` / `--mine` / `--full` / `--url-contains` / `--title-contains` / `--filter` / `--format json\|jsonl\|tsv` | 标签清单，含 browser_id / profile_id / tab_id；`--limit 0` = 不截断，`tabs_count` 始终是原始总数，另给 `returned_count`；大列表附 `suggest`；空列表带 `warning_code`：`no_matching_tabs`（过滤没命中）/ `no_target_tabs`（没有可操作标签）/ `extension_disconnected`（桥未连接，`retryable:true`） |
 | `focus` | `--tab` / `--browser` / `--profile` / `--no-window` / `--timeout` | 把目标标签切前台；`focused` / `tab_id` / `url` / `title` / `window_id` / `window_focused`；只取第一个目标 |
 | `use <target>` | `--browser` / `--profile` | 把当前 agent 的默认目标固定到该标签；命中多个返回 `target_ambiguous`，不会静默取第一个 |
 | `tabtree` | `--full` | 按 browser → profile → 标签页树形展示归属 |
@@ -46,7 +46,7 @@ atb click --tab all '#load-more' --dry-run
 
 | 命令 | 关键参数 | 返回要点 |
 | --- | --- | --- |
-| `read` | `--selector` / `--max-chars`（默认 20000） / `--links` / `--no-forms` / `--include-hidden` / `--frame` | 标题、正文、表单结构、计数；open shadow DOM 结果带 `scope:"shadow"` |
+| `read` | `--selector` / `--max-chars`（默认 20000） / `--links` / `--no-forms` / `--include-hidden` / `--frame` / `--timeout`（秒，不传则单目标 30、多目标每目标 10） | 标题、正文、表单结构、计数；open shadow DOM 结果带 `scope:"shadow"` |
 | `scan` | `--text-only` / `--tabs-only` / `--fast` / `--max-nodes` | 内容感知结果；`--fast` 走紧凑抽取 |
 | `snapshot` | `--interactive-only` / `--limit`（默认 200） / `--offset` / `--details` / `--js` / `--max-nodes` | 带 `@eN` 引用的可操作树；JS 快照透传 `scope` / `frame_count` / `shadow_*` / `coverage_complete` / `coverage_hint` |
 | `find` | `<selector>` / `--text` / `--xpath` / `--limit`（默认 50） / `--exact` / `--include-hidden` / `--frame` | 命中的元素、位置与可用于后续动作的 selector；shadow 内路径写作 `宿主 >>> 相对路径` |
@@ -54,7 +54,7 @@ atb click --tab all '#load-more' --dry-run
 | `frames` | 无 | 页面内 iframe 列表与 frame_id |
 | `cookies` | `--url` / `--clear` / `--domain` | Cookie 列表（含 httpOnly），仅本地返回 |
 
-单目标页面命令的响应顶层还会带 `resolved_target`（tab_id / session_key / url / title / browser_id / profile_id / active）、`browser`、`profile`、`warnings`、`hint`。目标在后台时 `warnings` 含 `tab_hidden` / `timers_throttled`，先 `focus` 再等懒加载或动画。
+单目标页面命令的响应顶层还会带 `resolved_target`（tab_id / session_key / url / title / browser_id / profile_id / active）、`browser`、`profile`、`warnings`、`hint`。目标在后台时 `warnings` 含 `tab_hidden` / `timers_throttled`，先 `focus` 再等懒加载或动画。daemon 未能脱离调用方 Job Object 时，普通 JSON 回包的 `warnings` 追加 `daemon_not_persistent` 并附 hint；`tabs --format jsonl|tsv` 没有顶层 JSON，同一提示走 stderr。
 
 `snapshot --js` 强制走 DOM 快照，不依赖 CDP；CDP 被其它扩展 iframe 挡住时用。默认折叠无操作价值的 generic 容器；要保留无障碍树里的 generic 节点用 `--no-skip-generic`。
 
@@ -72,20 +72,24 @@ atb click --tab all '#load-more' --dry-run
 | 命令 | 关键参数 | 返回要点 |
 | --- | --- | --- |
 | `click <target>` | `--frame` / `--wait-js` / `--timeout` | 点击结果与 `warnings`（如 `action_target_covered`） |
-| `mouse-click <target>` | `--frame` | 按坐标或元素发真实鼠标事件；普通 click 无效时用 |
-| `fill <target> [value]` | `--append` / `--clear` / `--frame` | 默认覆盖，返回写入后的值 |
+| `mouse-click [<target>]` | `--at X,Y`（页面视口坐标）/ `--frame`（仅元素目标） | 发真实鼠标事件；`<target>` 与 `--at` 二选一，`--at` 不支持 `--frame`；普通 click 无效时用 |
+| `fill <target> [value]` | `--append` / `--clear`（可与 value 同时给 = 先清再填）/ `--frame` | 默认覆盖；daemon 侧默认回读校验，不一致回 `fill_mismatch`（exit 1） |
 | `send-keys <keys>` | `--target` / `--frame` | 向焦点元素或指定元素发按键（`Enter`、组合键） |
 | `hover <target>` | `--index` / `--frame` | 触发 hover 菜单 |
 | `select <target>` | `--value` / `--label` / `--index` | 选中项与 `el.value`；未命中时返回可选列表 |
 | `check <target>` | `--index` | 勾选 checkbox / radio；已勾选返回 `unchanged:true` |
 | `scroll` | `--to top` / `--to bottom` / `--dy <像素>` | 滚动后的位置 |
 | `upload <target> <file...>` | `--frame` | 给文件输入框设置本地文件，可传多个 |
-| `wait` | `--selector` / `--text` / `--js` / `--visible` / `--dom-stable[=ms]` / `--network-idle[=ms]` / `--timeout`（默认 10） / `--interval` | 条件成立即返回；超时返回 `ok:false` 与 `error:"timeout"`（退出码 1）；`--js` 超时带最近 5 次 `last_values` |
+| `wait` | `--until 'js:\|selector:\|text:<条件>'` / `--selector` / `--text` / `--js` / `--visible` / `--dom-stable[=ms]` / `--network-idle[=ms]` / `--timeout`（秒，默认 10） / `--interval`（秒，默认 0.1） / `--poll`（毫秒） | 条件成立即返回；`--until` 是三种条件的前缀写法，可与 `--poll 250` 搭配；`--poll` 与 `--interval` 只能给一个；超时 `ok:false`（退出码 1），`--js` 超时带最近 5 次 `last_values`；`--dry-run` 本地出计划，不拉 daemon |
 | `inject <script>` | `--file` / `--userscript` / `--gm-namespace` / `--cleanup-selector`（可多次） / `--cleanup-file` / `--persist <name>` / `--ttl <sec>` / `--persist-forever --i-know-this-is-long-lived` / `--remove <name>` / `--list` / `--match` / `--world` / `--all-frames` / `--no-preflight` | 注入结果 `executed` / `returned` / `threw` / `duration_ms` / `cleanup`；`--persist` 命名后每次导航自动重放，默认 2 小时过期；`--list` 给 `expires_in_sec` / `warning` |
 
 所有操作类命令都支持 `--wait-js`：动作完成后在页面内等条件成立，比固定 `sleep` 稳。`--index` 用于命中多个元素时按索引取（从 0 开始）。顶层只有 `check`（勾选）；需要取消勾选时，在 `run` 步骤里用 `{"op":"uncheck",...}`，当前没有 `atb uncheck` 顶层命令。
 
 `wait --dom-stable` 等 DOM 连续静默 500ms（`ATB_WAIT_DOM_STABLE_MS`），`wait --network-idle` 等在途 fetch / XHR 归零并静默；两者都接受显式毫秒值，如 `--dom-stable 800`。
+
+`wait --until` 的三种前缀：`js:<表达式>`、`selector:<CSS>`、`text:<文本>`；不带前缀按 JS 表达式处理。`--poll` 是毫秒写法（`250` = `--interval 0.25`），与 `--interval` 互斥（同时给会报 `unsupported_combination`）。轮询在页面内完成，daemon 只注入一次。
+
+`snapshot` 生成 `@eN` 引用后，引用元数据会落盘到 `~/.atb/snapshot-refs.json`（默认开启，`ATB_SNAPSHOT_REF_PERSIST=off` 关闭；`ATB_SNAPSHOT_REF_TTL_SEC` 默认 1800 秒可调），daemon 重启后同一浏览器/Profile/标签/URL 的 `@eN` 仍可按 role+name 唯一重定位；URL 只存摘要，不存输入框原值与凭证。恢复失败时是 `ref_not_found`（新页面找不到同名元素）或 `ref_ambiguous`（多个同名候选），编号本身不在快照里是 `unknown_ref: …`；重新 `snapshot` 即可。
 
 `inject --userscript` 注入最小 GM shim：`GM_getValue` / `GM_setValue` / `GM_deleteValue` / `GM_listValues` / `GM_registerMenuCommand` / `GM_log` / `GM_addStyle` / `GM_info` / `unsafeWindow`。`GM_xmlhttpRequest` 不支持，`@require` 不会自动加载。脚本抛错时顶层 `ok:false` + `inject_script_threw`，但 `executed:true` 表示副作用可能已经发生。`--persist` 默认 7200 秒过期（扩展设置 `persistTtlSec` 参与默认值），永久驻留必须同时给 `--persist-forever --i-know-this-is-long-lived`。
 
@@ -106,10 +110,10 @@ atb click --tab all '#load-more' --dry-run
 
 | 命令 | 关键参数 | 返回要点 |
 | --- | --- | --- |
-| `exec <script>` | `--file`（可多次，按顺序拼接；`-` 读 stdin） / `--out FILE`（大结果落盘，多目标需 `{tab}`/`{index}`） / `--world main\|isolated` / `--frame` / `--all-frames` / `--wait-js` / `--max-chars`（`--max-bytes` 别名） / `--no-preflight` | `js_return`；超长会截断预览；`--out` 时回包带 `out` / `written_bytes` / `truncated_preview`；本地配平检查默认 `strict`（`ATB_JS_CHECK`） |
+| `exec <script>` | `--file`（可多次，按顺序拼接；`-` 读 stdin） / `--out FILE`（大结果落盘，多目标需 `{tab}`/`{index}`） / `--world main\|isolated` / `--frame` / `--all-frames` / `--wait-js` / `--max-chars`（`--max-bytes` 别名） / `--no-preflight` / `--force-run`（后台标签走 CDP `Runtime.evaluate`，回包 `result.via:"cdp-runtime-evaluate"`；仅主 frame + MAIN world，与 `--frame` / `--all-frames` / `--world isolated` / `--monitor` 冲突，受 `ATB_NO_DEBUGGER` 限制） | `js_return`；超长会截断预览；`--out` 时回包带 `out` / `written_bytes` / `truncated_preview`；本地配平检查默认 `strict`（`ATB_JS_CHECK`） |
 | `userscript <file-or-url>` | `--parse-only` / `--tab` | 解析 `==UserScript==` 并打开安装页；`--parse-only` 只返回 `metadata` / `valid`（仅本地文件） |
-| `run <steps.json>` | `--continue-on-error` | 串行执行多步，遇错即停 |
-| `batch <steps.json>` | `--concurrency`（默认 4，1-32） | 并发执行多步，步骤需显式给 `switch_tab_id` |
+| `run <steps.json>` | `--continue-on-error` | 串行执行有依赖的多步，默认遇错即停；回包 `{ok,count,total,stopped_at,steps[]}` |
+| `batch <steps.json>` | `--concurrency`（默认 4，1-32；越界 exit 2） | 并发执行互不依赖的多步，步骤需显式给 `switch_tab_id`；默认遇错即停（只停未开始的步骤），回包含 `skipped` / `failed` / `stop_on_error` |
 | `scrape` | `--urls` / `--out` / `--js-file` / `--concurrency`（4，1..=32） / `--batch`（4，1..=32） / `--retry`（3） / `--timeout`（30） / `--group-title` / `--record-attempts` | JSONL：每行 `{url, tab_id, ok, data, error, elapsed_ms, attempts, outcome_unknown}`；越界退出 2，`outcome_unknown` 不重试且最终退出 4；跳登录页的行 `error_code:"login_required"`（不重试，摘要单独计数） |
 | `job list` | `--limit`（默认 20） | 最近的后台任务 |
 | `job get <jobId>` | 无 | 任务状态与结果 |
@@ -138,7 +142,13 @@ atb click --tab all '#load-more' --dry-run
 }
 ```
 
-`run` 在同一个标签页串行执行，遇错即停；`batch` 并发执行，每步必须显式给 `switch_tab_id`。两者都省掉 N−1 次进程启动与 HTTP 往返。
+`run` 在同一个标签页串行执行，适合有前后依赖的流程（后一步依赖前一步的结果），默认遇错即停；`batch` 并发执行互不依赖的步骤，每步应显式给 `switch_tab_id`（或 `browser` / `profile`），否则所有步骤都落到同一个默认标签、受会话锁串行，并发度形同虚设。两者都省掉 N−1 次进程启动与 HTTP 往返。
+
+两者的停止语义不同：
+
+- `run`：遇错后**不再执行后续任何步骤**，回包 `stopped_at` 是首个失败步骤的下标，后续步骤不出现在 `steps[]` 里。
+- `batch`：`stop_on_error`（默认 `true`）只阻止**尚未开始**的步骤；已经在跑的（最多 `--concurrency` 个）会正常收尾——它们可能已经产生页面副作用，半路中断只会让结果更难解释。被跳过的步骤返回 `{ok:false, skipped:true, status:"skipped", reason:"stop_on_error"}`，计入 `skipped` 而不计入 `failed`；整批 `ok` 只要求「没有失败、没有 panic」。`batch` 没有 `--continue-on-error`，要跑完整批就在步骤文件里写 `"stop_on_error": false`。
+- 两种管道的最终生效值都回显在 `result_meta.stop_on_error`；`--dry-run` 输出计划体，不解析目标、不碰浏览器。
 
 `exec` / `click` / `fill` / `mouse-click` / `send-keys` 还支持 `--monitor`（等待页面变化）以及 `--wait-js` / `--wait-timeout` / `--wait-interval`。`monitor` 返回 `change = {changed, added, removed, attributes, text, samples}`；旧的 `change.top_change` 已移除。
 

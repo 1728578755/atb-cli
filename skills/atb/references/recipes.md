@@ -310,3 +310,58 @@ atb screenshot --full-page --out fallback.png
 - `--require-cdp` 下 CDP 不可用会返回 `cdp_required`，不会静默降级；不需要强约束时去掉它，让截图回落。
 - 整页 `clip_box` 用 CSS px；`--max-height` 仍按设备像素。`position:fixed/sticky` 在 CDP `captureBeyondViewport` 下可能在底部重复，逐屏拼接则每屏重复，这是浏览器渲染限制。
 - 后台标签先 `focus`；`captureVisibleTab` 只能截浏览器前台窗口的激活标签，跨窗口切换会让 `captured_tab` 与目标不一致。
+
+## 16. 条件等待与多步流程
+
+场景：结果出现时间不确定，不写死 `sleep`；多步流程在一次请求内串行跑完，避免每步一次冷启动。
+
+以下假设目标标签页里已经有一个本地测试页（`file://` 或 `http://localhost` 均可自建），页面含 `#query` 输入框、`#search` 按钮、`#result` 结果区和 `#status` 状态行。
+
+```bash
+# 1. 已有页面：确认目标是它（未显式 --tab 时用本 agent 的默认标签页）
+atb tabs --ids
+atb read --selector '#query' --max-chars 500
+
+# 2. 输入合成搜索词、点击，再等结果出现（不写死 sleep）
+atb fill '#query' 'synthetic-keyword'
+atb click '#search'
+atb wait --js 'return !!document.querySelector("#result")' --interval 0.25 --timeout 15
+atb wait --until 'js:document.querySelector("#result")' --poll 250 --timeout 15
+
+# 3. 同一页面的其它等待写法
+atb wait --selector '#result' --visible --timeout 10
+atb wait --text 'synthetic-keyword' --timeout 10
+```
+
+```json
+{
+  "stop_on_error": true,
+  "steps": [
+    { "op": "fill", "args": { "target": "#query", "value": "synthetic-keyword" } },
+    { "op": "click", "args": { "target": "#search" } },
+    { "op": "wait", "args": { "js": "return !!document.querySelector('#result')", "interval": 0.25, "timeout": 15 } },
+    { "op": "exec", "args": { "script": "return document.querySelector('#status').innerText" } }
+  ]
+}
+```
+
+```bash
+atb run flow.json --dry-run   # 只输出计划；逐步骤跑本地 preflight
+atb run flow.json             # 串行执行，遇错即停
+```
+
+注意：
+
+- `wait` 的 `--timeout` / `--interval` 单位是**秒**（默认 10 / 0.1，`ATB_WAIT_MIN_INTERVAL_MS` 下限 50ms）；`--poll` 是**毫秒**写法（`250` = `--interval 0.25`），二者只能给一个；`--dom-stable` / `--network-idle` 的**值**也是毫秒，别混。
+- `--until` 是 `--selector` / `--text` / `--js` 的前缀合并写法（`js:` / `selector:` / `text:`，裸串按 JS）；与这三个开关不能同时给（`unsupported_combination`）。`wait --dry-run` 在本地输出计划（`mode_used` / `condition` / `timeout` / `interval`），不拉起 daemon。
+- `--js` 谓词可写 `return ...`、裸表达式或带 `await` 的多语句；成功后回包 `ok:true` / `matched:true` / `mode_used:"js"` / `polls` / `elapsed_ms`。多条件同时给时按 `js > selector > text > dom-stable > network-idle` 只跑一个，`mode_used` 说明实际用的是哪个。
+- 普通 `wait` 超时是**退出码 1**（`job wait` 的 3 不适用）。`--js` 超时 `error_code:"wait_js_failed"`，`error` 是「duration 内求值为假」的说明，并带 `last_values`（最近 5 次求值，可能为空）；`--selector` / `--text` 超时 `error_code:"wait_timeout"`、`error:"timeout"`、`reason:"timeout"`。页面 CSP 禁止 `unsafe-eval` 时 daemon 自动改走 CDP 轮询。
+- `run --dry-run` 不解析目标、不碰浏览器：逐步骤本地 preflight（`op` 合法性、CSS 选择器、JS 配平）后输出 `{ok,dry_run,op,count,total,stopped_at,steps[]}`；每步只有 `index` / `op` / `args` / `ok` / `problem`，**没有** `elapsed_ms` / `result`。
+- `run` 的失败看每步回包的 `ok`，不只 HTTP 成功：`wait` 没等到（`ok:false`）也算失败，默认立即停止。真实执行回包 `{ok,count,total,stopped_at,steps[]}`，每步带 `index` / `op` / `ok` / `elapsed_ms` / `result`（或 `error`）。
+- 默认遇错即停；要全跑完加 `--continue-on-error`，或文件里写 `"stop_on_error": false`。文件写 `true` 又同时给 `--continue-on-error` 会以 `unsupported_combination` 退出 2；生效值回显在 `result_meta.stop_on_error`。
+- 步骤参数用 snake_case（`switch_tab_id`、`wait_js`、`timeout`……），与对应命令的请求字段同名；`op` 可用值以 `atb run --help` / `atb schema --json` 为准。`run` 不支持 `--async`（退出 2）。
+
+用 `run` 还是 `batch`：
+
+- 后一步依赖前一步（等结果、按结果填下一格）→ `run`：串行、默认遇错即停，后续步骤不再执行，`stopped_at` 指首个失败步。
+- 各步骤互不依赖、只是要一次打多个标签 → `batch`：并发（`--concurrency` 默认 4，1..=32）。每步在 `args` 里写 `switch_tab_id` 才能分别落到不同标签；不写就都走默认会话，并发度会被同一标签的串行锁吃掉。默认 `stop_on_error:true`，语义是**只停尚未开始的步骤**，已在跑的收尾；被跳过的步骤回 `{ok:false,skipped:true,status:"skipped",reason:"stop_on_error"}`，计入 `skipped` 不计 `failed`。`batch` 没有 `--continue-on-error`，跑完整批要在文件里写 `"stop_on_error": false`。

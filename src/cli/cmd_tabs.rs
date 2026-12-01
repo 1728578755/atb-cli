@@ -222,6 +222,13 @@ pub(crate) fn cmd_tabs(args: TabsArgs, is_async: bool) -> Result<()> {
         print_json(value);
         return Ok(());
     }
+    // P0-1：jsonl/tsv 按行输出、没有顶层 JSON，必须另把「daemon 非常驻」提示到
+    // stderr（stdout 仍是纯数据行）。json 路径由 `print_json` 统一并入 warnings。
+    let persistent_warning = if args.format != "json" && daemon_persistent() == Some(false) {
+        Some("daemon 未能脱离调用方的 Job Object，CLI 退出后可能被一起回收（每条命令都会冷启动）；需要常驻时单独在终端运行 atb daemon")
+    } else {
+        None
+    };
     let trimming = fields.is_some() || args.limit.is_some();
     match args.format.as_str() {
         "jsonl" => {
@@ -265,6 +272,10 @@ pub(crate) fn cmd_tabs(args: TabsArgs, is_async: bool) -> Result<()> {
                 print_json(value);
             }
         }
+    }
+    if let Some(warning) = persistent_warning {
+        use std::io::Write;
+        let _ = writeln!(io::stderr(), "warning: {warning}");
     }
     Ok(())
 }

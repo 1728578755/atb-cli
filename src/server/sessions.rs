@@ -1259,6 +1259,10 @@ pub(crate) async fn select_tab(state: &AppState, selector: SessionSelector) -> R
         }
         drop(driver);
     }
+    // P0-2：内存里没有该标签的快照时，尝试用落盘的引用元数据恢复一份
+    // `generation == 0` 的缓存（同身份、同 URL、TTL 内、且没有被新快照覆盖）。
+    // 恢复出的引用只能按 role/name 重定位，见 `cdp::resolve_ref_lookup`。
+    ensure_restored_snapshot(state, &session_key).await;
     // 2026-11-13：把解析结果写进请求级 task-local，响应中间件据此补
     // resolved_target / browser / profile / tab_hidden 警告。
     record_resolved_target(state, &session_key).await;

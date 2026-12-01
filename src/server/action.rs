@@ -35,6 +35,8 @@ impl CdpCallResult {
 pub(crate) enum OperationKind {
     Click,
     Fill,
+    /// `fill --verify-timeout` 的二次回读：只读 `value`，不写任何东西。
+    FillReadValue,
     MouseClick,
 }
 
@@ -97,6 +99,29 @@ pub(crate) async fn target_operation_value(
     kind: OperationKind,
     req: TargetActionRequest,
 ) -> Result<Value> {
+    // `mouse-click --at x,y`：按页面坐标派发真实鼠标事件，不解析元素。
+    // 只有 mouse-click 有这个语义；其它动作带 point 属于参数误用。
+    if let Some(point) = req.point {
+        if !matches!(kind, OperationKind::MouseClick) {
+            return Err(fill_usage_error(
+                "point 只适用于 mouse-click（--at x,y）",
+                "按坐标点击请用 `atb mouse-click --at x,y`；其它动作请给元素目标",
+            ));
+        }
+        if req.frame_id.is_some() {
+            return Err(fill_usage_error(
+                "mouse-click --at 不支持 frame_id：真实鼠标事件只能打在主框架视口",
+                "去掉 --frame，或改用元素目标（@e / CSS）让 daemon 自行测量坐标",
+            ));
+        }
+        return mouse_click_at(state, req, point).await;
+    }
+    if matches!(kind, OperationKind::MouseClick) && req.target.trim().is_empty() {
+        return Err(fill_usage_error(
+            "mouse-click: 需要元素目标或 --at x,y",
+            "元素用 `<target>`（CSS / @e），坐标用 `--at x,y`",
+        ));
+    }
     let options = OperationOptions {
         monitor: req.monitor,
         wait_js: req.wait_js,
@@ -114,6 +139,102 @@ pub(crate) async fn target_operation_value(
         options,
     )
     .await
+}
+
+/// `mouse-click --at x,y` 的 daemon 侧实现。
+///
+/// 与元素路径共用同一批 CDP 调用（`Page.bringToFront` + `Input.dispatchMouseEvent`
+/// 移动 / 按下 / 抬起），差别只在「坐标是调用方给的」而不是量出来的。
+/// 回包字段与元素路径对齐：`success` / `x` / `y`，另加 `via:"point"`。
+async fn mouse_click_at(
+    state: &AppState,
+    req: TargetActionRequest,
+    point: [f64; 2],
+) -> Result<Value> {
+    let tab_id = select_tab(
+        state,
+        SessionSelector::new(req.switch_tab_id, req.browser, req.profile),
+    )
+    .await?;
+    let [x, y] = point;
+    if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+        return Err(fill_usage_error(
+            format!("mouse-click --at 坐标必须是非负有限数（收到 {x},{y}）"),
+            "坐标是页面视口坐标（CSS px），例如 --at 1220,576",
+        ));
+    }
+    let timeout = secs(req.timeout.max(0.1));
+    let commands = vec![
+        json!({ "cmd": "cdp", "method": "Page.bringToFront", "allowFocus": true }),
+        json!({ "cmd": "cdp", "method": "Input.dispatchMouseEvent", "params": { "type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0, "pointerType": "mouse" } }),
+        json!({ "cmd": "cdp", "method": "Input.dispatchMouseEvent", "params": { "type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1, "pointerType": "mouse" } }),
+        json!({ "cmd": "cdp", "method": "Input.dispatchMouseEvent", "params": { "type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1, "pointerType": "mouse" } }),
+    ];
+    let response = batch_cdp_call(state, &tab_id, commands, timeout).await?;
+    // 命中测试留证据：坐标点是页面事实，调用方需要知道那里到底是谁。
+    let target_info = page_point_hit_test(state, &tab_id, x, y, timeout)
+        .await
+        .unwrap_or(Value::Null);
+    let mut out = json!({
+        "status": "success",
+        "tab_id": tab_id.rsplit(':').next().unwrap_or_default(),
+        "session_key": tab_id,
+        "operation": {
+            "success": true,
+            "via": "point",
+            "x": x.round(),
+            "y": y.round(),
+            "hit": target_info,
+            "trusted": true,
+        },
+        "cdp_results": response.get("results").cloned().unwrap_or(Value::Null),
+    });
+    // 坐标上没有可命中元素时如实标注：点击已经发出，但页面可能没有任何响应。
+    if target_info.is_null() {
+        out["warnings"] = json!([{
+            "code": "point_no_hit",
+            "message": "该坐标上没有可命中元素（elementFromPoint 返回 null）：点击已发出，但页面可能没有任何响应",
+        }]);
+    }
+    Ok(out)
+}
+
+/// 坐标处的命中元素（只读，失败返回 None，不影响点击结论）。
+async fn page_point_hit_test(
+    state: &AppState,
+    session_key: &str,
+    x: f64,
+    y: f64,
+    timeout: Duration,
+) -> Result<Value> {
+    // 原始字符串避免行尾反斜杠续行；`{{` / `}}` 仍由 format! 折叠成单个花括号，
+    // 生成的 JS 与单行版本逐 token 等价（换行只是空白）。
+    let script = format!(
+        r#"return (function() {{
+  const el = document.elementFromPoint({x}, {y});
+  if (!el) return null;
+  return {{
+    tag: String(el.tagName || '').toLowerCase(),
+    id: el.id || null,
+    cls: (typeof el.className === 'string' ? el.className : '') || null,
+    text: String(el.innerText || el.textContent || '').trim().slice(0, 80)
+  }};
+}})();"#
+    );
+    let target = ExecTargetOptions::default();
+    let executed = execute_page_js_with_target(
+        state,
+        &script,
+        SessionSelector::new(Some(session_key.to_string()), None, None),
+        true,
+        timeout,
+        &target,
+    )
+    .await?;
+    Ok(page_payload(executed, "js_return")
+        .get("js_return")
+        .cloned()
+        .unwrap_or(Value::Null))
 }
 
 pub(crate) fn json_result(result: Result<Value>) -> Value {
@@ -265,34 +386,205 @@ pub(crate) async fn fill(
 }
 
 pub(crate) async fn fill_value(state: &AppState, req: FillRequest) -> Result<Value> {
-    if req.clear && req.has_value {
-        return Err(anyhow!("fill: --clear 不能和 value 同时使用"));
-    }
+    // 参数组合必须在**任何页面动作之前**判完（P1-5）：
+    // 旧实现在 `--clear` + value 时先报错、却已经把值写进去了，
+    // 调用方看到失败会重试，于是同一次输入被执行两次。
     if req.clear && req.append {
-        return Err(anyhow!("fill: --clear 不能和 --append 同时使用"));
+        return Err(fill_usage_error(
+            "fill: --clear 不能和 --append 同时使用",
+            "先 --clear 清空，再单独执行一次带 --append 的 fill",
+        ));
     }
-    if !req.clear && !req.has_value {
-        return Err(anyhow!("fill: value is required unless --clear is used"));
+    if !req.has_value && req.clear {
+        // 只有 --clear：清空本身是合法动作（value 传空串）。
+    } else if !req.has_value {
+        return Err(fill_usage_error(
+            "fill: 需要 value（只清空请用 --clear）",
+            "填写内容作为第二个位置参数传入；清空输入框用 `atb fill <target> --clear`",
+        ));
     }
-    let value = if req.clear { String::new() } else { req.value };
+    // `--clear` + value 的语义是「先清空再填写」，不再互斥报错（P1-5 建议 1）。
+    // 页面脚本 setValue 本来就是「先按 clear 置空、再写入」的原子序列，这里不需要
+    // 额外发一次清空：中间态对页面不可见，也就没有「报错但已产生副作用」。
+    // `req` 的字段全部按引用取用（不搬走），`--verify-timeout` 的二次回读还要整份。
+    let value = req.value.clone();
     let options = OperationOptions {
         monitor: req.monitor,
-        wait_js: req.wait_js,
+        wait_js: req.wait_js.clone(),
         wait_timeout: req.wait_timeout,
         wait_interval: req.wait_interval,
         timeout: req.timeout,
         frame_id: req.frame_id,
     };
-    let payload = json!({ "value": value, "append": req.append, "clear": req.clear });
-    run_target_operation(
+    // 选择器字段先克隆：后面 `--verify-timeout` 的二次回读还要用整份 req。
+    let selector = SessionSelector::new(
+        req.switch_tab_id.clone(),
+        req.browser.clone(),
+        req.profile.clone(),
+    );
+    let payload = json!({
+        "value": value,
+        "append": req.append,
+        // clear=true 时页面脚本先置空再写 value：只清空时 value 为空串。
+        "clear": req.clear || (!req.append && req.has_value),
+        "verify": req.verify,
+        "verifyTimeoutMs": req.verify_timeout_ms,
+    });
+    let result = run_target_operation(
         state,
         OperationKind::Fill,
-        SessionSelector::new(req.switch_tab_id, req.browser, req.profile),
+        selector,
         &req.target,
         Some(payload),
         options,
     )
-    .await
+    .await?;
+    // 回读校验在页面脚本里已经做过一次（`applied`），这里把结论提到顶层并统一成
+    // 稳定码：页面通道、CDP 通道、无 eval 通道三条路径的回包形状不同，调用方不该
+    // 自己去找 `operation.applied`。
+    if !req.verify {
+        return Ok(result);
+    }
+    // `--verify-timeout`：受控组件常在下一次渲染才把值写回，写完立即读会得到
+    // 旧值。窗口 >0 时再读一次，只有「最终稳定下来的值」算数。
+    if req.verify_timeout_ms > 0 {
+        if let Some(failure) = fill_recheck_value(state, &req, &result).await {
+            return Ok(mark_fill_mismatch(result, failure));
+        }
+        return Ok(result);
+    }
+    if let Some(failure) = fill_verify_failure(&result) {
+        return Ok(mark_fill_mismatch(result, failure));
+    }
+    Ok(result)
+}
+
+/// 把回读不一致写成内层 `ok:false`（由 `json_result_with_inner_ok` 上浮成顶层失败）。
+///
+/// 保留 `operation` / `resolved_target` 等既有字段：调用方既要稳定码，也要看
+/// expected / actual 的差异；口令字段的明文由页面脚本掩码，这里不再拼接正文。
+fn mark_fill_mismatch(mut result: Value, failure: String) -> Value {
+    result["ok"] = json!(false);
+    result["error_code"] = json!("fill_mismatch");
+    result["error"] = json!(failure);
+    result["hint"] = json!(FILL_MISMATCH_HINT);
+    result
+}
+
+/// `--verify-timeout` 的二次回读：等窗口结束后读一次当前值。
+///
+/// 只读，不写：此时的差异说明「页面已把值改了」，再写一次会覆盖用户/组件的
+/// 真实状态，属于二次副作用。读失败（元素消失 / 通道拒绝）按「无法证明写入生效」
+/// 处理，同样报 fill_mismatch 并带上原因。
+async fn fill_recheck_value(state: &AppState, req: &FillRequest, result: &Value) -> Option<String> {
+    let expected = if req.append {
+        // append 的期望值与页面脚本口径一致：写入前的值 + 追加内容。页面脚本已经
+        // 判过一次 applied，这里只在它报成功时做二次确认，因此沿用它的 expected。
+        result
+            .pointer("/operation/expected")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    } else {
+        Some(req.value.clone())
+    };
+    // 没有 session_key 说明回包不是页面动作的产物（例如通道错误）：
+    // 无法回读就不在这里下结论，交由上层的 `fill_verify_failure` 判定。
+    let session_key = result
+        .pointer("/session_key")
+        .and_then(Value::as_str)
+        .map(str::to_string)?;
+    // 先按窗口等待，再读：等待用 daemon 侧计时器（后台标签的页面定时器会被节流）。
+    tokio::time::sleep(Duration::from_millis(req.verify_timeout_ms.min(10_000))).await;
+    let timeout = secs(req.timeout.max(0.1));
+    let read = page_action_for(
+        OperationKind::FillReadValue,
+        state,
+        &session_key,
+        req.target.clone(),
+        None,
+        timeout,
+    )
+    .await;
+    match read {
+        Ok(value) => {
+            let actual = value.get("value").and_then(Value::as_str).unwrap_or("");
+            match expected {
+                // 敏感字段回包是掩码：只比对长度，不对明文。
+                Some(want) if actual == "•••" => {
+                    let want_len = want.chars().count() as u64;
+                    let got_len = value.get("length").and_then(Value::as_u64).unwrap_or(0);
+                    if want_len != got_len {
+                        return Some(format!(
+                            "fill_mismatch: 等待 {}ms 后读回长度仍与期望不一致（expected len:{want_len}，actual len:{got_len}）",
+                            req.verify_timeout_ms
+                        ));
+                    }
+                    None
+                }
+                Some(want) if actual != want => Some(format!(
+                    "fill_mismatch: 等待 {}ms 后读回的值仍与期望不一致（expected {want:?}，actual {actual:?}）",
+                    req.verify_timeout_ms
+                )),
+                _ => None,
+            }
+        }
+        Err(err) => Some(format!(
+            "fill_mismatch: 等待 {}ms 后无法回读目标值（{err}）；写入可能没有生效",
+            req.verify_timeout_ms
+        )),
+    }
+}
+
+/// `fill` 参数组合错误的统一形态：`invalid_argument` → CLI 映射 exit 2。
+fn fill_usage_error(message: impl Into<String>, hint: impl Into<String>) -> anyhow::Error {
+    SessionSelectError {
+        code: "invalid_argument",
+        message: message.into(),
+        hint: hint.into(),
+        retryable: false,
+        retry_after_ms: None,
+    }
+    .into_anyhow()
+}
+
+/// 回读不一致时的下一步：写失败和「写进去又被弹回」要分开排查。
+pub(crate) const FILL_MISMATCH_HINT: &str =
+    "写入后读回的值与期望不一致：页面组件把值弹回（Closure/受控组件常见）。\
+     先确认目标选择器指向的是真正接收输入的节点（role=textbox 的自定义组件要传 selector），\
+     受控组件异步回填时可加 --verify-timeout 等待；确认组件行为后用 --no-verify 显式跳过校验";
+
+/// 从各通道的回包里提取「写入是否真的生效」。
+///
+/// 三条通道的形状：
+/// - 页面内 `__abcAct('setValue')`：`operation.applied` / `operation.value`；
+/// - CDP `dom_fill`：`success:true` + `mode`，读回不一致时直接是 `Err`（码在错误文本里）；
+/// - `role=textbox` 自定义组件：`success:false` + `error:"role_textbox_write_failed"`。
+///
+/// 已经以 `Err` 上抛的通道由调用链处理；这里只看「回包说成功、但结论可疑」的情况。
+pub(crate) fn fill_verify_failure(result: &Value) -> Option<String> {
+    let operation = result.get("operation").unwrap_or(&Value::Null);
+    if operation.get("applied").and_then(Value::as_bool) == Some(false) {
+        let expected = operation
+            .get("expected")
+            .and_then(Value::as_str)
+            .unwrap_or("(未回传)");
+        let actual = operation
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or("(未回传)");
+        return Some(format!(
+            "fill_mismatch: 写入后读回的值与期望不一致（expected {expected}，actual {actual}）"
+        ));
+    }
+    // 页面脚本自己报 ok:false 但调用链把它包成了成功（防回归）：一律判失败。
+    if operation.get("ok").and_then(Value::as_bool) == Some(false) {
+        let why = operation
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("页面动作未成功");
+        return Some(format!("fill_mismatch: {why}"));
+    }
+    None
 }
 
 pub(crate) async fn mouse_click(
@@ -805,10 +1097,10 @@ pub(crate) async fn run_target_action(
             ));
         }
         if !is_ref_target(target) {
-            let script = if matches!(kind, OperationKind::Fill) {
-                "setValue"
-            } else {
-                "click"
+            let script = match kind {
+                OperationKind::Fill => "setValue",
+                OperationKind::FillReadValue => "readValue",
+                _ => "click",
             };
             let operation = page_action_with_fallback(
                 state,
@@ -832,10 +1124,10 @@ pub(crate) async fn run_target_action(
                 "该 @e 引用没有可用的 CSS 选择器，不支持跨 frame 操作；请先 snapshot（会生成 selector）或改用 CSS 选择器"
             ));
         };
-        let script = if matches!(kind, OperationKind::Fill) {
-            "setValue"
-        } else {
-            "click"
+        let script = match kind {
+            OperationKind::Fill => "setValue",
+            OperationKind::FillReadValue => "readValue",
+            _ => "click",
         };
         let operation = page_action_with_fallback(
             state,
@@ -932,6 +1224,19 @@ pub(crate) async fn run_target_action(
         // 失败后按快照里的 role/name 重定位出唯一 selector，再走
         // `mouse_click_selector`（CDP 仍不可用时它内部会回落合成事件）。
         // 重定位不到就原样返回 CDP 错误并补 hint，绝不猜一个节点去点。
+        // 只读回读没有 CDP 等价物：`dom_fill` 会写值。走页面脚本。
+        OperationKind::FillReadValue => {
+            page_action_with_fallback(
+                state,
+                tab_id,
+                "readValue",
+                json!(target),
+                json!({}),
+                timeout,
+                None,
+            )
+            .await
+        }
         OperationKind::MouseClick => {
             match dom_mouse_click(state, tab_id, &object_id, timeout).await {
                 Ok(value) => Ok(value),
@@ -1013,12 +1318,17 @@ pub(crate) async fn run_target_action(
             // CDP 不可用（其他扩展 iframe）且页面禁 eval 时，至少把 CSS 选择器类操作救回来。
             // 只对 click / fill 有「等价的页面内实现」：mouse-click 的页面内等价物就是
             // JS click，那会静默换掉语义（P1-09），所以这里明确排除。
-            if !is_ref_target(target) && matches!(kind, OperationKind::Click | OperationKind::Fill)
+            if !is_ref_target(target)
+                && matches!(
+                    kind,
+                    OperationKind::Click | OperationKind::Fill | OperationKind::FillReadValue
+                )
             {
                 let (op, params) = match kind {
                     OperationKind::Fill => {
                         ("setValue", payload.clone().unwrap_or_else(|| json!({})))
                     }
+                    OperationKind::FillReadValue => ("readValue", json!({})),
                     _ => ("click", json!({})),
                 };
                 if let Ok(mut value) = page_action_with_fallback(
@@ -1169,6 +1479,7 @@ pub(crate) async fn page_action_for(
 ) -> Result<Value> {
     let (op, params) = match kind {
         OperationKind::Fill => ("setValue", payload.unwrap_or_else(|| json!({}))),
+        OperationKind::FillReadValue => ("readValue", json!({})),
         OperationKind::Click => ("click", json!({})),
         // P1-09：mouse-click 以前落到 `_ => click`，实际执行的是页面内 JS click。
         // 真实鼠标事件走 CDP（Input.dispatchMouseEvent），必须由 `dom_mouse_click` 完成。
@@ -1547,5 +1858,75 @@ pub(crate) async fn collect_mutation_watch(
                 ),
             }
         }
+    }
+}
+
+/// fill 回读校验的纯判定（2026-12-01）：不碰页面，只锁「回包说什么算成功」。
+///
+/// 端到端（受控组件弹回值）需要真浏览器，由 `tests/mock_extension.mjs` 的
+/// fill 场景覆盖；这里守的是稳定码与提示不会被改坏。
+#[cfg(test)]
+mod fill_verify_tests {
+    use super::*;
+
+    /// 页面脚本报 `applied:false` → 必须给稳定的 fill_mismatch 文案（含 expected/actual）。
+    #[test]
+    fn applied_false_reports_mismatch_with_expected_and_actual() {
+        let result = json!({
+            "operation": {
+                "ok": true,
+                "applied": false,
+                "expected": "\"+31645159246\"",
+                "value": "\"+6285643963077\""
+            }
+        });
+        let failure = fill_verify_failure(&result).expect("applied:false 必须判失败");
+        assert!(failure.contains("fill_mismatch"), "{failure}");
+        assert!(failure.contains("+31645159246"), "{failure}");
+        assert!(failure.contains("+6285643963077"), "{failure}");
+    }
+
+    /// 页面动作 ok:false（即使包装层没上浮）同样不能报成功。
+    #[test]
+    fn page_action_failure_is_not_success() {
+        let result = json!({ "operation": { "ok": false, "error": "target not found: #x" } });
+        let failure = fill_verify_failure(&result).expect("ok:false 必须判失败");
+        assert!(failure.contains("target not found"), "{failure}");
+    }
+
+    /// 正常写入（applied:true）与缺少校验字段的旧扩展回包都不算失败：
+    /// `applied` 缺失是旧扩展的行为，不能因此把成功判死。
+    #[test]
+    fn applied_true_or_missing_is_success() {
+        let ok = json!({ "operation": { "ok": true, "applied": true } });
+        assert!(fill_verify_failure(&ok).is_none());
+        let legacy = json!({ "operation": { "ok": true } });
+        assert!(fill_verify_failure(&legacy).is_none());
+        let cdp = json!({ "operation": { "success": true, "mode": "value" } });
+        assert!(fill_verify_failure(&cdp).is_none());
+    }
+
+    /// 校验失败时的回包改写：内层 ok:false + 稳定码 + 可执行 hint，且保留 operation。
+    #[test]
+    fn mark_fill_mismatch_keeps_operation_and_sets_code() {
+        let original = json!({
+            "status": "success",
+            "operation": { "ok": true, "applied": false, "expected": "a", "value": "b" },
+        });
+        let marked = mark_fill_mismatch(original, "fill_mismatch: expected a, actual b".into());
+        assert_eq!(marked["ok"], json!(false));
+        assert_eq!(marked["error_code"], json!("fill_mismatch"));
+        assert_eq!(marked["hint"], json!(FILL_MISMATCH_HINT));
+        assert!(
+            marked.get("operation").is_some(),
+            "读回明细必须保留：调用方要能看 expected/actual"
+        );
+    }
+
+    /// `fill_mismatch` 不在「用法错误」前缀里：它必须是 exit 1（执行失败），
+    /// 让调用方按 `--verify-timeout` / `--no-verify` 重试，而不是被当成命令写错。
+    #[test]
+    fn fill_mismatch_is_not_a_usage_error() {
+        assert!(!crate::cli::is_usage_error_code("fill_mismatch"));
     }
 }

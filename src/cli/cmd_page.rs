@@ -706,6 +706,29 @@ pub(crate) fn cmd_exec(args: ExecArgs, is_async: bool) -> Result<()> {
     if no_preflight {
         payload["no_preflight"] = json!(true);
     }
+    // 同上：`force_run` 只在显式开启时下发，旧 daemon 不会因缺字段报 422。
+    // 本地先拒绝已知不支持的主 frame 之外组合（直连 API 的调用方由 daemon 复核）。
+    if args.force_run {
+        let unsupported = if args.all_frames {
+            Some("--all-frames")
+        } else if args.frame.is_some() {
+            Some("--frame")
+        } else if args.world.eq_ignore_ascii_case("isolated") {
+            Some("--world isolated")
+        } else if args.monitor {
+            Some("--monitor")
+        } else {
+            None
+        };
+        if let Some(flag) = unsupported {
+            return Err(usage_failure(
+                "unsupported_combination",
+                format!("exec --force-run 不支持与 {flag} 一起用（只承诺主 frame + MAIN world）"),
+                "去掉 --force-run 走页面通道；或去掉冲突的 --frame / --all-frames / --world isolated / --monitor",
+            ));
+        }
+        payload["force_run"] = json!(true);
+    }
     omit_absent_numbers(&mut payload, &["max_bytes"]);
     // `exec --async --dry-run` 以前会在 is_async 分支里直接提交 job（P1-03）。
     // 现在与其它命令走同一份计划输出：不 ensure_server、不发任何请求（P0-01 / P1-1）。
@@ -853,6 +876,10 @@ pub(crate) fn cmd_snapshot(args: SnapshotArgs, is_async: bool) -> Result<()> {
 }
 
 pub(crate) fn cmd_read(args: ReadArgs, is_async: bool) -> Result<()> {
+    // P0-3：`--timeout` 只在调用方**显式**给出时才下发给 daemon。
+    // - 单目标：daemon 自己用默认 30s（`read_value` 里 `unwrap_or(30.0)`）；
+    // - 多目标：`/multi` 对「缺省 / 空值」注入每目标 10s，显式 30 / 120 完全原样。
+    // 旧实现 CLI 默认填 30.0，daemon 无法区分「没给」与「显式 30」，多目标永远降不下来。
     let mut payload = json!({
         "selector": args.selector,
         "max_chars": args.max_chars,
@@ -867,12 +894,17 @@ pub(crate) fn cmd_read(args: ReadArgs, is_async: bool) -> Result<()> {
         "switch_tab_id": args.tab,
         "browser": args.browser,
         "profile": args.profile,
-        "timeout": args.timeout,
     });
+    if let Some(timeout) = args.timeout {
+        payload["timeout"] = json!(timeout);
+    }
     omit_absent_numbers(
         &mut payload,
-        &["max_nodes", "budget_ms", "inner_text_limit"],
+        &["max_nodes", "budget_ms", "inner_text_limit", "timeout"],
     );
+    // HTTP 超时：显式值按业务超时 + 余量；未给时按 daemon 默认 30s 估算，
+    // 保证 CLI 的等待窗口不小于 daemon 侧的实际预算。
+    let http_timeout = http_budget(args.timeout.unwrap_or(30.0));
     // P0-01 / P1-1：dry-run + async 必须在 ensure_server()/HTTP 之前短路。
     if async_dry_run_plan("read", &payload, is_async)? {
         return Ok(());
@@ -888,7 +920,7 @@ pub(crate) fn cmd_read(args: ReadArgs, is_async: bool) -> Result<()> {
             args.tab.as_deref(),
             args.browser.as_deref(),
             args.profile.as_deref(),
-            http_budget(args.timeout),
+            http_timeout,
         )?;
     }
     Ok(())

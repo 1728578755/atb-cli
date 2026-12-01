@@ -8,12 +8,61 @@
 
 | 版本线 | 当前 | 真相源 |
 | --- | --- | --- |
-| CLI / daemon | `0.8.1` | `package.json` / `Cargo.toml` |
+| CLI / daemon | `0.8.2` | `package.json` / `Cargo.toml` |
 | CLI ↔ daemon API 协议 | `5` | `atb status` |
-| Chrome 扩展 | `5.5.0` | `assets/atb_bridge/manifest.json` |
+| Chrome 扩展 | `5.5.1` | `assets/atb_bridge/manifest.json` |
 | 扩展 ↔ daemon 消息协议 | `4` | `atb status` |
 
 0.3.7 及更早版本、以及重构前的逐条修复记录，见 [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md)。
+
+## [0.8.2] - 2026-12-01
+
+### Added
+
+- **`wait --until` / `--poll`**：`--until 'js:<表达式>' | 'selector:<CSS>' | 'text:<文本>'`
+  （裸串按 JS）合并三种条件，`--poll` 用毫秒写轮询间隔（`250` = `--interval 0.25`）；
+  两者与专用开关互斥，冲突报 `unsupported_combination`。
+- **`mouse-click --at X,Y`**：按页面视口坐标（CSS px）发真实鼠标事件，与 `<target>` 二选一；
+  `--at` 不支持 `--frame`（在 CLI 侧直接拒绝）。
+- **`tabs` 空列表带 `warning_code`**：区分 `no_matching_tabs`（过滤没命中）、
+  `no_target_tabs`（没有可操作标签）、`extension_disconnected`（桥未连接，`retryable:true`
+  并带 `retry_after_ms`），不再一律说「没有标签页」。
+- **`read` 多目标默认短预算**：未显式给 `--timeout` 时按每目标
+  `ATB_MULTI_READ_TIMEOUT_SEC`（默认 10s，2..=300）独立计算；显式值原样下发，单目标仍取 daemon 默认 30s。
+- **`@eN` 引用持久化**：`snapshot` 响应返回前把引用元数据（`session_key`、URL 的 SHA-256 摘要、
+  时间、`role` / `name` / `index`）写入 `~/.atb/snapshot-refs.json`（0600 / Windows ACL），
+  daemon 重启后同一 browser/profile/tab/URL 且 TTL 内可按 role+name 唯一重定位恢复。
+  只存摘要与语义字段，不存 URL 原文、输入框 `value`、HTML 或凭证。`ATB_SNAPSHOT_REF_PERSIST`
+  （默认 `on`）关闭，`ATB_SNAPSHOT_REF_TTL_SEC`（默认 1800s）调窗口。
+- **`daemon_not_persistent` 告警**：daemon 未脱离调用方 Job Object 时，普通命令 JSON 回包的
+  `warnings` 追加该机器码并附 hint；`status` 保持原 `daemon.persistent` 结构不叠加；
+  `tabs --format jsonl|tsv` 走 stderr（stdout 仍是纯数据行）。
+- **`exec --force-run`**：后台标签页改走 CDP `Runtime.evaluate`（`result.via:"cdp-runtime-evaluate"`），
+  不依赖页面定时器、不自动切前台；仅支持普通网页主 frame + MAIN world，与 `--frame` /
+  `--all-frames` / `--world isolated` / `--monitor` 冲突（`unsupported_flag`）。尊重
+  `ATB_NO_DEBUGGER`；页面冻结到无法求值时如实失败，不重试。
+- **请求耗时 `timing`**：`exec` / `read` / 多目标（`/multi`）回包新增 `timing.http_ms`（CLI→daemon 的 HTTP 往返，含 401 后的 token 失效重试）；本次命令冷启动过 daemon 时另带 `timing.daemon_boot_ms`（启动到 ready）。扩展握手与页面执行暂无分项，不写占位值。
+
+### Changed
+
+- **扩展 5.5.1**（独立补丁版本线）：`ops/page_action.js` 新增只读 `readValue`，供 `fill` 的二次校验回读；
+  敏感字段只回 `value:"•••"` 与长度，不回明文，与 `setValue` 的掩码口径一致。主副本
+  `assets/page_action.js` 与扩展副本保持逐字节一致（`sync-extension-assets --check` 守卫）。
+
+### Fixed
+
+- **`fill` 假成功**：写入后默认回读 `value`，不一致返回 `ok:false` + `fill_mismatch`
+  （exit 1，带 expected/actual），不再把受控组件弹回旧值报成成功；`--verify-timeout` 是二次
+  回读等待窗口（上限 10000ms），`--no-verify` 关闭校验。`--clear` 与值同时给表示「先清空
+  再填写」（不再互斥报错）。`<input type="password">` 的回执与二次校验统一掩码为 `•••`，只比长度。
+- **`atb batch` 每条命令都被 HTTP 422 拒绝**：CLI 一直把合并后的
+  `stop_on_error` 写进上行 payload，但 daemon 的 `BatchRequest` 没有该字段又带
+  `deny_unknown_fields`，导致 `unknown field stop_on_error`、`batch` 完全不可用。
+  daemon 补上字段并按 CLI 已承诺的语义执行：默认遇错即停，仅「不再启动尚未开始的步骤」，
+  已运行的步骤正常收尾；未开跑的步骤返回 `skipped:true` + `status:"skipped"` +
+  `reason:"stop_on_error"`，不计入 `failed`，`steps[]` 中该条 `ok:false`。回包新增
+  `skipped` / `stop_on_error` / `failed` / `panicked` / `concurrency` / `elapsed_ms`。
+  文件里显式 `"stop_on_error": false` 时跑完整批（`batch` 没有 `--continue-on-error`）。
 
 ## [0.8.1] - 2026-11-30
 
@@ -91,7 +140,7 @@ v10 审阅残余（11 项「部分」）与 v11 / v12 复审未闭环项的收�
 
 ## [0.8.0] - 2026-11-13
 
-截至 2026-11-13，CLI 仍为 `0.8.1`；扩展为 `5.5.0`（扩展消息协议仍为 `4`）。本轮聚焦「测试用户脚本 / 前端页面」链路的可观测性与防误判，全部为向后兼容的加法。
+截至 2026-11-13，CLI 仍为 `0.8.2`；扩展为 `5.5.0`（扩展消息协议仍为 `4`）。本轮聚焦「测试用户脚本 / 前端页面」链路的可观测性与防误判，全部为向后兼容的加法。
 
 ### Added
 
@@ -417,7 +466,7 @@ v10 审阅残余（11 项「部分」）与 v11 / v12 复审未闭环项的收�
 
 0.3.x 的最后一个版本。该版本及更早的逐条记录见 [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md)。
 
-[Unreleased]: https://github.com/1728578755/atb-cli/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/1728578755/atb-cli/compare/v0.8.2...HEAD
 [0.7.2]: https://github.com/1728578755/atb-cli/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/1728578755/atb-cli/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/1728578755/atb-cli/compare/v0.6.0...v0.7.0

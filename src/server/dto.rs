@@ -68,6 +68,13 @@ pub(crate) struct ExecRequest {
     /// CLI 侧已跳过本地 JS 配平检查（daemon 不再重复检查，仅记录在响应里）。
     #[serde(default, alias = "noPreflight")]
     pub(crate) no_preflight: bool,
+    /// 后台标签页强制走 CDP `Runtime.evaluate`（experimental）。
+    ///
+    /// 仅支持主 frame + MAIN world 的普通页面；与 `frame_id` / `all_frames` /
+    /// `world=ISOLATED` 互斥（daemon 直接拒绝，不静默降级）。旧 daemon 的
+    /// `ExecRequest` 带 `deny_unknown_fields`，所以 CLI 只在显式 `--force-run` 时下发。
+    #[serde(default, alias = "forceRun")]
+    pub(crate) force_run: bool,
 }
 
 /// `/open` 请求体。
@@ -193,7 +200,12 @@ pub(crate) struct SnapshotRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TargetActionRequest {
+    /// 元素目标；`mouse-click --at x,y` 时为空，改用 `point`。
+    #[serde(default)]
     pub(crate) target: String,
+    /// `mouse-click --at x,y` 的页面视口坐标：给了它就跳过元素解析，直接派发 Input.*。
+    #[serde(default)]
+    pub(crate) point: Option<[f64; 2]>,
     #[serde(alias = "switchTabId")]
     pub(crate) switch_tab_id: Option<String>,
     pub(crate) browser: Option<String>,
@@ -228,6 +240,16 @@ pub(crate) struct FillRequest {
     pub(crate) clear: bool,
     #[serde(default)]
     pub(crate) has_value: bool,
+    /// 写入后回读校验（默认开启）。
+    ///
+    /// 旧行为是「写进去就报 ok」，而 Closure/Wiz、Vue 2 这类受控组件常在
+    /// `input` 事件里把值弹回，命令成功但页面仍是旧值是真实发生过的误判来源。
+    /// 默认值必须是 true：调用方不传就是想要可信结论。
+    #[serde(default = "default_true")]
+    pub(crate) verify: bool,
+    /// 回读校验的等待窗口（毫秒）：0 表示写完立即读，受控组件异步回填时可调大。
+    #[serde(default)]
+    pub(crate) verify_timeout_ms: u64,
     #[serde(default)]
     pub(crate) monitor: bool,
     #[serde(alias = "waitJs")]
@@ -751,11 +773,54 @@ pub(crate) struct BatchRequest {
     /// 并发度：同时在多个标签页上执行的上限。
     #[serde(default = "default_batch_concurrency")]
     pub(crate) concurrency: usize,
+    /// 某一步失败后是否终止整批，默认终止。
+    ///
+    /// CLI 的 `batch` 一直把 `stop_on_error` 写进上行 payload（`cmd_batch` 的
+    /// `apply_stop_on_error`，文件值 / `--continue-on-error` 合并后回显），但本结构
+    /// 以前没有这个字段、又带 `deny_unknown_fields` —— 于是**每一条** `atb batch`
+    /// 都在 HTTP 422 被拒（`unknown field stop_on_error`），命令完全不可用。
+    /// 这里补上字段并按 CLI 已承诺的语义执行：默认遇错即停，文件显式
+    /// `"stop_on_error": false` 时才继续；不再让「参数存在但被忽略」复发。
+    #[serde(default = "default_true", alias = "stopOnError")]
+    pub(crate) stop_on_error: bool,
 }
 
 #[cfg(test)]
 mod contract_tests {
     use super::*;
+
+    /// `atb batch` 的真实上行 payload（`cmd_pipeline::cmd_batch`：load_steps 之后
+    /// 写入 `concurrency`，再经 `apply_stop_on_error` 写入 `stop_on_error`）。
+    ///
+    /// 这个 DTO 带 `deny_unknown_fields`，字段一旦漏声明就是 HTTP 422 ——
+    /// 以前 `stop_on_error` 漏了，于是**每一条** `atb batch` 都 422 不可用。
+    /// 这里锁住「CLI 写什么、daemon 就得收什么」。
+    #[test]
+    fn cli_batch_payload_parses() {
+        let payload = r#"{
+            "steps": [
+                {"op": "exec", "args": {"script": "return 1", "switch_tab_id": "111"}},
+                {"op": "read", "args": {"switch_tab_id": "222"}}
+            ],
+            "concurrency": 4,
+            "stop_on_error": true
+        }"#;
+        let req: BatchRequest = serde_json::from_str(payload).expect("CLI batch payload");
+        assert_eq!(req.steps.len(), 2);
+        assert_eq!(req.concurrency, 4);
+        assert!(req.stop_on_error);
+
+        // camelCase 兼容（与 run / 其它 DTO 同一套 alias 口径）。
+        let camel: BatchRequest =
+            serde_json::from_str(r#"{"steps":[],"concurrency":1,"stopOnError":false}"#)
+                .expect("stopOnError alias");
+        assert!(!camel.stop_on_error);
+
+        // 缺省：遇错即停（与 RunRequest 的默认值一致，也与 CLI 回显的语义一致）。
+        let minimal: BatchRequest = serde_json::from_str(r#"{"steps":[]}"#).expect("最小请求体");
+        assert!(minimal.stop_on_error);
+        assert_eq!(minimal.concurrency, default_batch_concurrency());
+    }
 
     /// NET-01：拼错/多余的字段必须报错，而不是静默丢掉（命令成功但参数没生效）。
     #[test]
@@ -814,6 +879,8 @@ mod contract_tests {
         assert_eq!(req.wait_timeout, 3.0);
         assert_eq!(req.wait_interval, 0.1);
         assert!(!req.no_monitor);
+        // --force-run 缺省必须为 false：旧调用方不带该字段，行为完全不变。
+        assert!(!req.force_run);
         let open: OpenRequest =
             serde_json::from_str(r#"{"url":"https://example.com"}"#).expect("最小 open 请求体");
         assert!(open.keep_alive);

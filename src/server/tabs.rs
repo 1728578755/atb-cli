@@ -623,14 +623,28 @@ pub(crate) async fn tabs(
                         "hint": "确认 Chrome 已打开且扩展已连接（status）；或先 open 一个页面。扩展重连最长约 30-60 秒",
                     })
                 } else {
-                    // 旧写法 `&state.driver.read().await` 传的是 &RwLockReadGuard，
-                    // 这里显式解引用拿 &DriverState（has_live_bridge 的实参类型）。
-                    let bridge_alive = has_live_bridge(&*state.driver.read().await);
-                    let (warning_code, retryable) = if bridge_alive {
-                        ("no_target_tabs", false)
-                    } else {
-                        ("extension_disconnected", true)
+                    // P1-2 / P1-3：与目标解析共用 `classify_empty_snapshot`，同一时刻
+                    // `tabs` 与 `read --tab url:` 必须给出同一病因。上游已经做过
+                    // `refresh_tabs_via_extension` 的宽限，所以这里「桥在但会话为 0」
+                    // 是刷新后的**确定**状态，报 `no_target_tabs`（不再误判成桥断）。
+                    let (bridge_alive, active_sessions) = {
+                        let driver = state.driver.read().await;
+                        (
+                            has_live_bridge(&driver),
+                            driver.sessions.values().filter(|s| s.is_active()).count(),
+                        )
                     };
+                    let (warning_code, retryable) =
+                        match classify_empty_snapshot(bridge_alive, active_sessions) {
+                            SnapshotState::ExtensionDisconnected => {
+                                ("extension_disconnected", true)
+                            }
+                            // 「真没标签」与「快照待定」对 tabs 都是可 open 的后置状态；
+                            // 重试同一条查询不会凭空产生标签页。
+                            SnapshotState::SnapshotPending | SnapshotState::NoTargetTabs => {
+                                ("no_target_tabs", false)
+                            }
+                        };
                     let mut metadata = json!({
                         "tabs_count": 0,
                         "tabs": items,

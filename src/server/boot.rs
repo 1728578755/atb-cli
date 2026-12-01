@@ -119,6 +119,9 @@ pub async fn run_daemon() -> Result<()> {
         idempotency: Arc::new(Mutex::new(HashMap::new())),
         late_results: Arc::new(Mutex::new(HashMap::new())),
         daemon_persistent: daemon_persistent(),
+        // P0-2：快照引用持久化表。盘上内容在首次需要恢复时懒加载
+        // （`ensure_restored_snapshot`），启动阶段不做多余读盘。
+        restore_state: Arc::new(Mutex::new(SnapshotRestoreState::default())),
     };
 
     // 读回上次落盘的 net 规则：daemon 重启后 persist 注入仍在页面/扩展侧，
@@ -444,7 +447,11 @@ pub(crate) async fn ping(State(state): State<AppState>) -> Json<Value> {
         "pid": std::process::id(),
         "protocol": crate::protocol::PROTOCOL_VERSION,
         "version": env!("CARGO_PKG_VERSION"),
-        "ws_bind_error": ws_bind_error
+        "ws_bind_error": ws_bind_error,
+        // P0-1：只增字段。`/ping` 是 CLI 每条命令都必经的往返，把「daemon 是否
+        // 脱离调用方 Job Object」放在这里，CLI 不用为每条命令额外请求 /health 就能
+        // 把非常驻告警并入普通命令的 JSON（含 `tabs --format json`）。
+        "daemon_persistent": state.daemon_persistent,
     }))
 }
 
