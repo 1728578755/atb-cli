@@ -34,6 +34,22 @@ const EXT_VERSION = (() => {
   }
 })();
 
+// `Page.captureScreenshot` 带 clip 时用的固定回包（512 字节：PNG 签名 + 填充）。
+// 长度固定，测试可以直接断言「落盘字节数 == 回包 bytes」。不带 clip 时仍回老的单像素 PNG。
+const CLIP_SHOT_BASE64 = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(504, 0x2e),
+]).toString("base64");
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+// 图像点选面板的 bframe 几何（来自 CONTRACT §2 的实测值）：
+// content quad → rect{x:84.4,y:83.6,w:400,h:580}，配合格中心 (70,190) 得到 page.x 154.4。
+const GRID_FRAME_QUAD = [84.4, 83.6, 484.4, 83.6, 484.4, 663.6, 84.4, 663.6];
+const GRID_FRAME_BACKEND_NODE_ID = 57;
+const RECAPTCHA_ANCHOR_URL = "https://www.google.com/recaptcha/api2/anchor?hl=en&v=mock";
+const RECAPTCHA_BFRAME_URL = "https://www.google.com/recaptcha/api2/bframe?hl=en&v=mock";
+
 class WsClient {
   constructor(socket) {
     this.socket = socket;
@@ -130,9 +146,12 @@ function connectOnce(port) {
 
 /**
  * 启动假扩展；daemon 未就绪时自动重试连接。
+ *
+ * `mockGrid` / `mockPick` 只影响 `challenge grid` / `challenge pick` 这条新链路：
+ * 不传时 state 里是 null，页面脚本与 `frames` 命令的回包与以前逐字一致。
  * @returns {{ close: () => void, state: { tabs: Array, polls: number, commands: string[] } }}
  */
-export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_PORT } = {}) {
+export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_PORT, mockGrid = null, mockPick = null } = {}) {
   const state = {
     tabs: [{ id: 101, url: "https://mock.local/start", title: "Mock Start" }],
     nextTabId: 102,
@@ -141,6 +160,10 @@ export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_POR
     waitAfter: Number(process.env.MOCK_WAIT_AFTER || 5),
     // challenge 场景：cleared（默认，无验证码）/ widget-cleared / token / need-human / timeout。
     challengeScenario: process.env.MOCK_CHALLENGE || "cleared",
+    // 图像点选：null 表示「没有面板」（新链路关闭，老回包不变）。
+    //   { visible, selected:[6], error_bar, error_kind, expired, tiles? }
+    mockGrid,
+    mockPick,
     // 页面侧 net 规则（mock 的 __abcNet route/hook/reset 会读写它）。
     netRoutes: [],
     // challenge wait 每次下发的参数快照（need-human 场景用来看 focusAfterMs 是否递减）。
@@ -395,6 +418,88 @@ export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_POR
       const tokenFields = profile.token ? [{ name: "cf-turnstile-response", length: 982 }] : [];
       const action = opts.action === "detect" ? "status" : String(opts.action || "wait");
 
+      // ---- action=grid：图像点选面板（CONTRACT §1 的返回对象）----
+      //
+      // 由 state.mockGrid 控制，且**永远**带上 detected/blocking/probed/matched/ok：
+      // daemon 的 `challenge_status_usable()` 只认 detected/blocking 的布尔值，
+      // 连续两片缺失会被判成 `challenge_probe_failed`（历史教训，别删）。
+      if (action === "grid") {
+        const cfg = state.mockGrid && typeof state.mockGrid === "object" ? state.mockGrid : {};
+        const visible = cfg.visible !== false;
+        const selectedList = Array.isArray(cfg.selected) ? cfg.selected.map(Number) : [6];
+        const rows = 3;
+        const cols = 3;
+        const frameId = opts.frameId ?? opts.frame_id;
+        const echoFrame =
+          frameId === undefined || frameId === null
+            ? {}
+            : { frame: { frame_id: Number(frameId) } };
+        const gridBase = {
+          ok: true,
+          detected: true,
+          blocking: true,
+          probed: true,
+          matched: true,
+          kind: "image-grid",
+          vendor: "recaptcha",
+          prompt: "Select all images with\na fire hydrant\nClick verify once there are none left.",
+          prompt_lines: [
+            "Select all images with",
+            "a fire hydrant",
+            "Click verify once there are none left.",
+          ],
+          keyword: "fire hydrant",
+          rows,
+          cols,
+          selected: selectedList.slice(),
+          verify: { x: 342, y: 551, w: 88, h: 40 },
+          reload: { x: 0, y: 0, w: 0, h: 0 },
+          error_bar: cfg.error_bar ?? null,
+          error_kind: cfg.error_kind ?? null,
+          expired: cfg.expired === true,
+          url: RECAPTCHA_BFRAME_URL,
+          ...echoFrame,
+        };
+        if (!visible) {
+          // 面板不在（或已过期、rect 归零）：页面脚本按契约回 kind:'none' + visible:false，
+          // daemon 据此转成 challenge_no_panel。
+          return {
+            ...gridBase,
+            kind: "none",
+            visible: false,
+            rows: 0,
+            cols: 0,
+            tiles: [],
+            selected: [],
+            verify: null,
+            reload: null,
+          };
+        }
+        // 9 格：（col-1/row-1）间距 130，中心点 (70,190) 起，与真机 3×3 完全一致。
+        const tiles = [];
+        for (let index = 1; index <= rows * cols; index += 1) {
+          const row = Math.ceil(index / cols);
+          const col = ((index - 1) % cols) + 1;
+          tiles.push({
+            index,
+            row,
+            col,
+            dom_id: String(index - 1),
+            x: 70 + 130 * (col - 1),
+            y: 190 + 130 * (row - 1),
+            w: 130,
+            h: 130,
+            selected: selectedList.includes(index),
+          });
+        }
+        return {
+          ...gridBase,
+          visible: true,
+          tiles,
+          selected: tiles.filter((tile) => tile.selected).map((tile) => tile.index),
+        };
+      }
+
       if (action === "status") {
         return {
           ...base,
@@ -540,10 +645,17 @@ export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_POR
     challenge: "__abcChallenge",
   };
 
-  const handlePageOp = (op, args, tabId) => {
+  const handlePageOp = (op, args, tabId, frameId = null) => {
     const entry = PAGE_OP_ENTRY[op];
     if (!entry) return { ok: true, op, mode: "mock" };
-    const payload = args && typeof args === "object" ? args : {};
+    const payload = args && typeof args === "object" ? { ...args } : {};
+    // 真扩展把 frameId 放在 pageOp 消息顶层（src/server/snapshot.rs 的
+    // page_op_via_extension），页面脚本本身收不到；grid 链路需要它来确认
+    // 「读的是哪个 bframe」，契约 §6 要求把它回显进 data.frame。只对 challenge 透传，
+    // 其它 op 的 payload 保持与以前逐字一致。
+    if (op === "challenge" && frameId !== null && frameId !== undefined) {
+      payload.frameId = frameId;
+    }
     const call =
       op === "action"
         ? `${entry}("${payload.op || "click"}", ${JSON.stringify(payload)})`
@@ -564,6 +676,103 @@ export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_POR
       }
     }
     return handleUserCode(code, tabId);
+  };
+
+  // challenge grid/pick 用到的 CDP 命令（DOM 域 + 带 clip 的截图）。
+  // 返回 `{ok,data}` 与真实扩展同形；不认识的方法返回 null，由调用方回落到老行为。
+  const mockCdpCommand = (method, params = {}) => {
+    if (method === "DOM.enable") {
+      return { ok: true, data: {} };
+    }
+    if (method === "DOM.getFrameOwner") {
+      // 只在 grid/pick 模式下给几何；默认回 null，保持「没有验证码 iframe」的老行为。
+      if (!state.mockGrid && !state.mockPick) return null;
+      // bframe iframe 元素的 backendNodeId：下一步 DOM.getBoxModel 用它换算页面坐标。
+      return { ok: true, data: { backendNodeId: GRID_FRAME_BACKEND_NODE_ID } };
+    }
+    if (method === "DOM.getBoxModel") {
+      if (!state.mockGrid && !state.mockPick) return null;
+      return {
+        ok: true,
+        data: {
+          model: {
+            content: GRID_FRAME_QUAD.slice(),
+            padding: GRID_FRAME_QUAD.slice(),
+            border: GRID_FRAME_QUAD.slice(),
+            margin: GRID_FRAME_QUAD.slice(),
+            width: 400,
+            height: 580,
+          },
+        },
+      };
+    }
+    if (method === "DOM.getDocument") {
+      // 只在 grid/pick 模式下造一棵「bframe iframe 挂在主文档」的树：
+      // 复用 collect_iframe_ids 的定位路径也能拿到 nodeId 57。默认返回 null → 老回包。
+      if (!state.mockGrid && !state.mockPick) return null;
+      return {
+        ok: true,
+        data: {
+          root: {
+            nodeId: 1,
+            nodeType: 9,
+            nodeName: "#document",
+            children: [
+              {
+                nodeId: GRID_FRAME_BACKEND_NODE_ID,
+                nodeType: 1,
+                nodeName: "IFRAME",
+                attributes: ["src", RECAPTCHA_BFRAME_URL],
+              },
+            ],
+          },
+        },
+      };
+    }
+    if (method === "DOM.describeNode") {
+      // challenge_frames / iframe_doc_url 只读 `/node/contentDocument/documentURL`，
+      // 不是 node.frameId；写错位置会让 bframe 的 url 变成空串，被当成 opaque iframe。
+      if (!state.mockGrid && !state.mockPick) return null;
+      return {
+        ok: true,
+        data: {
+          node: {
+            nodeId: GRID_FRAME_BACKEND_NODE_ID,
+            backendNodeId: GRID_FRAME_BACKEND_NODE_ID,
+            nodeType: 1,
+            nodeName: "IFRAME",
+            frameId: "mock-bframe",
+            attributes: ["src", RECAPTCHA_BFRAME_URL],
+            contentDocument: { documentURL: RECAPTCHA_BFRAME_URL },
+          },
+        },
+      };
+    }
+    if (method === "Page.getFrameTree") {
+      // 只在 grid/pick 模式下给 recaptcha 子帧；默认仍是空树，避免影响老用例。
+      if (!state.mockGrid && !state.mockPick) return null;
+      return {
+        ok: true,
+        data: {
+          frameTree: {
+            frame: { id: "mock-main", url: "https://mock.local/", parentId: null },
+            childFrames: [
+              { frame: { id: "mock-anchor", parentId: "mock-main", url: RECAPTCHA_ANCHOR_URL } },
+              { frame: { id: "mock-bframe", parentId: "mock-main", url: RECAPTCHA_BFRAME_URL } },
+            ],
+          },
+        },
+      };
+    }
+    if (method === "Page.captureScreenshot") {
+      const clip = params && params.clip;
+      if (clip) {
+        // 带 clip：回固定 512 字节内容并回显 clip，测试据此断言落盘字节数。
+        return { ok: true, data: { data: CLIP_SHOT_BASE64, clip } };
+      }
+      return { ok: true, data: { data: TINY_PNG_BASE64 } };
+    }
+    return null;
   };
 
   const handleCdp = (code) => {
@@ -590,15 +799,8 @@ export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_POR
         },
       };
     }
-    if (code.method === "Page.captureScreenshot") {
-      // 1x1 透明 PNG
-      return {
-        ok: true,
-        data: {
-          data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-        },
-      };
-    }
+    const challengeCdp = mockCdpCommand(code.method, code.params);
+    if (challengeCdp) return challengeCdp;
     if (code.method === "Runtime.evaluate" || code.method === "Runtime.callFunctionOn") {
       return { ok: true, data: { result: { value: true } } };
     }
@@ -732,7 +934,22 @@ export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_POR
         return;
       }
       if (code.cmd === "frames") {
-        ws.send({ type: "result", id, result: { tabId: code.tabId, count: 2, frames: [{ frame_id: 0, parent_frame_id: -1, url: "https://mock.local/" }, { frame_id: 7, parent_frame_id: 0, url: "https://mock.local/child" }] } });
+        // grid/pick 链路：固定给 anchor(246) + bframe(249) 两个直挂主帧的 recaptcha frame，
+        // daemon 靠 bframe 的 url 自动定位（不传 --frame 的路径）。默认仍是老的 mock 两帧。
+        const challengeFrames =
+          state.mockGrid || state.mockPick
+            ? [
+                { frame_id: 246, parent_frame_id: 0, url: RECAPTCHA_ANCHOR_URL },
+                { frame_id: 249, parent_frame_id: 0, url: RECAPTCHA_BFRAME_URL },
+              ]
+            : null;
+        ws.send({
+          type: "result",
+          id,
+          result: challengeFrames
+            ? { tabId: code.tabId, count: challengeFrames.length, frames: challengeFrames }
+            : { tabId: code.tabId, count: 2, frames: [{ frame_id: 0, parent_frame_id: -1, url: "https://mock.local/" }, { frame_id: 7, parent_frame_id: 0, url: "https://mock.local/child" }] },
+        });
         return;
       }
       if (code.cmd === "openTab") {
@@ -779,7 +996,7 @@ export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_POR
         // **已经剥掉 `{ok,data}` 外层** 的 `{ op, value }`。旧 mock 多包了一层，
         // 和真实扩展不一致，这里按真实形状发送。
         const op = String(code.op || "");
-        const value = handlePageOp(op, code.args, message.tabId);
+        const value = handlePageOp(op, code.args, message.tabId, code.frameId);
         ws.send({ type: "result", id, result: { op, value } });
         return;
       }
@@ -808,7 +1025,10 @@ export function startMockExtension({ waitForReady = true, port = DEFAULT_EXT_POR
               },
             });
           } else {
-            results.push({ ok: true });
+            // grid/pick 的 DOM 域命令（getBoxModel / getFrameOwner / captureScreenshot）
+            // 同 cdp 通道一致：命中就给真实形状，否则保持老的 `{ok:true}`。
+            const piped = mockCdpCommand(command.method, command.params);
+            results.push(piped ? piped.data : { ok: true });
           }
         }
         // 与 background.js 的 handleBatch 同形：{ ok, results, count, failed }

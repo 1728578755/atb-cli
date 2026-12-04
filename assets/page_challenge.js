@@ -537,9 +537,15 @@ function __abcChallenge(opts) {  opts = opts || {};
       hints.push('拦截式挑战页且需要人工：challenge focus 把标签页带到前台，人完成后 challenge wait 会继续');
     }
     if (!blocking && interactive) {
+      // 提示必须按 vendor 分开说，并且点明「图像点选已有自动化入口」。
+      // 旧文案一律写「提交前需要人完成」，实测会把调用方直接引向人工 ——
+      // 而 reCAPTCHA v2 的面板已经有 `challenge grid` / `challenge pick`
+      // 这条智能体视觉驱动的路径，说「需要人」等于指错方向。
       hints.push(kind === 'slider'
-        ? '滑块/点选类验证码：需要人工拖动或点选，先 challenge focus 把标签页带到前台，处理完再继续'
-        : '页面里存在验证码组件：可正常浏览，提交前需要人完成');
+        ? '滑块类验证码：需要人工拖动轨迹，先 challenge focus 把标签页带到前台'
+        : (vendor === 'recaptcha'
+          ? 'reCAPTCHA 组件在页面上：勾选框可自动点，图片点选走 `challenge grid` 读面板 → `challenge pick --tiles` 逐轮点选'
+          : '页面里存在验证码组件：可正常浏览，提交前需要完成组件'));
     }
     if (!vendor && suspected) {
       hints.push('标题像拦截页（' + suspected + '）但没有任何 DOM/脚本证据：按普通页面处理，不要按验证码等待');
@@ -834,6 +840,313 @@ function __abcChallenge(opts) {  opts = opts || {};
         });
       }, timeoutMs);
     });
+  }
+
+  // ---- action=grid：读图片点选面板（reCAPTCHA v2 形态，hCaptcha 同构）----
+  //
+  // 为什么单独一个 action：detect() 只回答「这页有没有挑战」，而调用方的点选循环
+  // 每轮要的是「每格在哪、哪格已选、有没有报错」。这三样必须**一次**拿全
+  // （CONTRACT §0）——多一次往返就少一轮点选，速度是需求本身，不是优化项。
+  // 坐标全部是 bframe 视口 CSS px：页面偏移由 daemon 的 to_screen 补，
+  // 这里再做换算会把同一份数据偏移两次。
+  if (action === 'grid') {
+    // 中心点 + 尺寸：调用方拿 (x, y) 直接点，拿 w/h 判断这一格点得到点不到。
+    // 取中心而不是左上角，因为 mouse-click 的 --at 语义就是「点这个点」。
+    const gridBox = function (node) {
+      if (!node) return null;
+      let box = null;
+      try { box = node.getBoundingClientRect(); } catch (_) { return null; }
+      if (!box) return null;
+      return {
+        x: Math.round(box.x + box.width / 2),
+        y: Math.round(box.y + box.height / 2),
+        w: Math.round(box.width),
+        h: Math.round(box.height)
+      };
+    };
+
+    // 提示语节点首选 desc-wrapper，hCaptcha / 旧版没有它时退回 instructions。
+    // innerText 会按渲染结果换行（这正是 prompt_lines 需要的东西），但它依赖布局；
+    // 精简 DOM / 测试桩里没有 innerText，只能退回 textContent。
+    const gridText = function (node) {
+      if (!node) return '';
+      let text = '';
+      try {
+        if (typeof node.innerText === 'string' && node.innerText) text = node.innerText;
+        else text = String(node.textContent || '');
+      } catch (_) {
+        try { text = String(node.textContent || ''); } catch (_) { return ''; }
+      }
+      return String(text).replace(/\r\n?/g, '\n').trim();
+    };
+
+    // 选中态三判据（CONTRACT §1）。td 的 class 在点击前后不变，只能看 checkbox；
+    // 三条任一命中即 true —— 不同版本里 tile-selected / checked / display 的
+    // 出现时机不一致，单靠任意一条都会漏。
+    const gridTileSelected = function (td) {
+      try {
+        if (td.classList && td.classList.contains('rc-imageselect-tile-selected')) return true;
+      } catch (_) {}
+      let checkbox = null;
+      try { checkbox = td.querySelector('.rc-imageselect-checkbox'); } catch (_) {}
+      if (!checkbox) return false;
+      try {
+        if (typeof window.getComputedStyle === 'function') {
+          const style = window.getComputedStyle(checkbox);
+          if (style && style.display !== 'none') return true;
+        }
+      } catch (_) {}
+      return String(checkbox.className || '').indexOf('checked') >= 0;
+    };
+
+    // 行/列不写死 3×3：4×4 变体、hCaptcha 的网格都走同一条路径。
+    // 按 >8px 间距把中心坐标分组（同组=同一行/列，实测抖动 1-2px），
+    // 再取组内均值当基准 —— 拿首值当基准会把相邻格算成两行。
+    const gridClusters = function (values) {
+      const sorted = values.slice().sort(function (a, b) { return a - b; });
+      const groups = [];
+      for (let i = 0; i < sorted.length; i += 1) {
+        const group = groups[groups.length - 1];
+        if (!group || sorted[i] - group[group.length - 1] > 8) groups.push([sorted[i]]);
+        else group.push(sorted[i]);
+      }
+      return groups.map(function (group) {
+        let sum = 0;
+        for (let i = 0; i < group.length; i += 1) sum += group[i];
+        return sum / group.length;
+      });
+    };
+
+    // 取最近的聚类中心而不是二分查找：格数最多 16，线性扫更省事也更好读。
+    const gridSlot = function (clusters, value) {
+      let best = 0;
+      let bestGap = Infinity;
+      for (let i = 0; i < clusters.length; i += 1) {
+        const gap = Math.abs(clusters[i] - value);
+        if (gap < bestGap) { bestGap = gap; best = i; }
+      }
+      return best + 1;
+    };
+
+    // 过期判定要先于「看得见」判定：面板过期时 bframe 被压成零尺寸（实测事实 6），
+    // 只看 DOM 会报一个「可见」的死面板，调用方就会对着它空转一轮。
+    const gridExpiredText = function (text) {
+      return /challenge expired|verification challenge expired/i.test(text);
+    };
+
+    let panel = null;
+    try { panel = document.querySelector('#rc-imageselect'); } catch (_) {}
+    const panelBox = gridBox(panel);
+    const visible = !!panelBox && panelBox.w > 8 && panelBox.h > 8;
+
+    // 面板之外的正文也要看：过期文案常落在 anchor 侧，bframe 里读不到。
+    //
+    // 必须走 `bodyTextHead()`：先 `String(body.textContent)` 再 slice 的那版会在
+    // **切片之前**把整页序列化一遍（大页面上是几十毫秒级），而本 action 会被
+    // 点选循环每轮调用一次。`tests/page_script_closeout.test.mjs` 专门守着这条：
+    // 文件里 `body.textContent` 只允许出现在 `bodyTextHead` 的降级兜底里。
+    let bodyHead = '';
+    try { bodyHead = bodyTextHead(4000); } catch (_) {}
+
+    let prompt = '';
+    try {
+      prompt = gridText(document.querySelector('.rc-imageselect-desc-wrapper'));
+      if (!prompt) prompt = gridText(document.querySelector('.rc-imageselect-instructions'));
+    } catch (_) {}
+    const promptLines = prompt
+      ? prompt.split('\n')
+        .map(function (line) { return line.trim(); })
+        .filter(function (line) { return line.length > 0; })
+      : [];
+
+    // 目标词提取要同时吃两种句式（实测都出现过）：
+    //   v2 九宫格：「Select all images with」/「a fire hydrant」
+    //   动态多图：「Select all squares with」/「motorcycles」（没有冠词）
+    // 旧实现只认「冠词 + 词」，第二种句式恒为 null —— 而调用方最常拿 keyword
+    // 做「这轮到底在找什么」的日志与判读提示，缺了它日志就变成一串 null。
+    let keyword = null;
+    for (let i = 0; i < promptLines.length; i += 1) {
+      const withArticle = /^(?:a|an|the)\s+(.+)$/i.exec(promptLines[i]);
+      if (withArticle) {
+        keyword = String(withArticle[1]).replace(/[.\s]+$/, '');
+        break;
+      }
+    }
+    if (!keyword) {
+      // 退一步：跳过「Select all images with」这类句首引导行，取第一条不像指令的短行。
+      for (let i = 0; i < promptLines.length; i += 1) {
+        const line = promptLines[i];
+        if (/^select\b/i.test(line)) continue;
+        if (/^click\b/i.test(line)) continue;
+        const bare = String(line).replace(/[.\s]+$/, '');
+        if (bare) { keyword = bare; break; }
+      }
+    }
+
+    // 三处错误条按优先级取第一个**可见**的（CONTRACT §1）：
+    // select_more 是「还有没选的」，incorrect 是「选错了」，dynamic_more 是动态图还在换。
+    //
+    // 必须判可见性：这三个节点一直挂在 DOM 里，Google 只靠 `display:none` 切换。
+    // 只读 textContent 会把上一轮的错误当成「这一轮又错了」——实测导致
+    // `challenge pick --verify` 在**已经通过**的情况下回 outcome:"failed"，
+    // 调用方于是白重试一轮。
+    let errorBar = null;
+    let errorKind = null;
+    const ERROR_SLOTS = [
+      ['.rc-imageselect-error-select-more', 'select_more'],
+      ['.rc-imageselect-incorrect-response', 'incorrect'],
+      ['.rc-imageselect-error-dynamic-more', 'dynamic_more']
+    ];
+    const gridShown = function (node) {
+      if (!node) return false;
+      try {
+        if (node.offsetParent === null && node.getClientRects && node.getClientRects().length === 0) return false;
+      } catch (_) {}
+      try {
+        if (typeof window.getComputedStyle === 'function') {
+          const style = window.getComputedStyle(node);
+          if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+        }
+      } catch (_) {}
+      return true;
+    };
+    for (let i = 0; i < ERROR_SLOTS.length; i += 1) {
+      let node = null;
+      try { node = document.querySelector(ERROR_SLOTS[i][0]); } catch (_) {}
+      if (!gridShown(node)) continue;
+      const text = gridText(node);
+      if (text) { errorBar = text; errorKind = ERROR_SLOTS[i][1]; break; }
+    }
+
+    const expired = gridExpiredText(prompt + '\n' + bodyHead);
+
+    // vendor 只报图片点选对应的那两家：grid 这个 action 对别的厂商没有意义，
+    // 把 detect() 认出的 turnstile / datadome 写进来只会误导调用方。
+    let vendor = null;
+    if (panel) {
+      vendor = 'recaptcha';
+    } else {
+      try {
+        if (document.querySelector('.h-captcha') ||
+            document.querySelector('#hcap-challenge-container') ||
+            document.querySelector('.task-image-grid')) {
+          vendor = 'hcaptcha';
+        }
+      } catch (_) {}
+    }
+
+    let url = '';
+    try { url = String(location.href); } catch (_) {}
+
+    if (!visible) {
+      // 面板不在（含过期后 bframe 归零）：不再往下读格子，
+      // 让 daemon 据此转成 challenge_no_panel。
+      return {
+        ok: true,
+        kind: 'none',
+        vendor: vendor,
+        visible: false,
+        prompt: prompt,
+        prompt_lines: promptLines,
+        keyword: keyword,
+        rows: 0,
+        cols: 0,
+        tiles: [],
+        selected: [],
+        verify: null,
+        reload: null,
+        error_bar: null,
+        error_kind: null,
+        expired: expired,
+        url: url
+      };
+    }
+
+    let tileNodes = [];
+    try { tileNodes = document.querySelectorAll('.rc-imageselect-tile'); } catch (_) {}
+
+    const tiles = [];
+    // 图片加载状态要报出去：面板刚弹出时 tile 是空白框，此时截图给调用方
+    // 等于给一张白纸 —— 实测因此判读过一整轮「9 格全是空白」。
+    let imagesReady = 0;
+    for (let i = 0; i < tileNodes.length; i += 1) {
+      const td = tileNodes[i];
+      const box = gridBox(td);
+      // 没有布局的格子跳过：没有坐标就点不了，塞进结果里只会让行号算错。
+      if (!box) continue;
+      tiles.push({
+        // index 用 DOM 序号（1 基），与单元格 id="0..8" 严格对应；
+        // 调用方传的 --tiles 就是这套编号。
+        index: i + 1,
+        row: 0,
+        col: 0,
+        dom_id: (td.id === undefined || td.id === null) ? String(i) : String(td.id),
+        x: box.x,
+        y: box.y,
+        w: box.w,
+        h: box.h,
+        selected: gridTileSelected(td),
+        loaded: (function () {
+          try {
+            const img = td.querySelector('img');
+            return !!(img && img.complete && img.naturalWidth > 0);
+          } catch (_) { return false; }
+        })()
+      });
+    }
+
+    const yClusters = gridClusters(tiles.map(function (tile) { return tile.y; }));
+    const xClusters = gridClusters(tiles.map(function (tile) { return tile.x; }));
+    const selected = [];
+    for (let i = 0; i < tiles.length; i += 1) {
+      tiles[i].row = gridSlot(yClusters, tiles[i].y);
+      tiles[i].col = gridSlot(xClusters, tiles[i].x);
+      if (tiles[i].selected) selected.push(tiles[i].index);
+    }
+
+    for (let i = 0; i < tiles.length; i += 1) {
+      if (tiles[i].loaded) imagesReady += 1;
+    }
+
+    let verify = null;
+    let reload = null;
+    // 按钮文案与禁用态都要报出去：动态多图面板在「什么都没选」时按钮是 SKIP，
+    // 选中之后才变 VERIFY；提交中会变禁用（浅蓝）。调用方据此判断「该提交」还是
+    // 「还在处理」，比只看坐标多两个关键信息。
+    let verifyText = null;
+    let verifyDisabled = null;
+    try {
+      const button = document.querySelector('#recaptcha-verify-button');
+      verify = gridBox(button);
+      if (button) {
+        verifyText = gridText(button) || null;
+        verifyDisabled = button.disabled === true || button.getAttribute('aria-disabled') === 'true';
+      }
+    } catch (_) {}
+    try { reload = gridBox(document.querySelector('#recaptcha-reload-button')); } catch (_) {}
+
+    return {
+      ok: true,
+      kind: 'image-grid',
+      vendor: vendor,
+      visible: true,
+      prompt: prompt,
+      prompt_lines: promptLines,
+      keyword: keyword,
+      rows: yClusters.length,
+      cols: xClusters.length,
+      tiles: tiles,
+      images_ready: imagesReady,
+      selected: selected,
+      verify: verify,
+      verify_text: verifyText,
+      verify_disabled: verifyDisabled,
+      reload: reload,
+      error_bar: errorBar,
+      error_kind: errorKind,
+      expired: expired,
+      url: url
+    };
   }
 
   return { ok: false, error: 'challenge: 未知 action ' + action };

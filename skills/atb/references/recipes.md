@@ -127,15 +127,16 @@ atb challenge solve --timeout 120
 atb challenge widget
 atb challenge click --at 320,410
 atb challenge status
-atb challenge focus   # 只有图片/短信等必须人做的验证
+atb challenge focus   # 只有滑块 / hCaptcha / 短信邮箱等必须人做的验证
 ```
 
 注意：
 
 - `open` 默认 `--challenge auto`：命中后先主动求解（定位组件、带轨迹点击），再等 token/跳转；不是只等待。`challenge solve` 手动跑同一路径，`challenge auto` 只求解一次，`challenge wait` 才是纯等待。
 - 自动求解失败先看 `challenge.auto_solve.reason`：`no-widget-frame` 表示组件没渲染；`click-no-effect` 表示点了没反应；`verifying_not_completed` 表示停在「正在验证」；`widget-removed-no-nav` 表示组件消失但没跳转。
-- 兜底顺序是 `widget` 取坐标 → `click --at` 自己点 → `status` 复查；只有图片点选、短信/邮箱验证这类需要人判读的场景才 `focus`。
+- 兜底顺序是 `widget` 取坐标 → `click --at` 自己点 → `status` 复查；只有滑块 / hCaptcha / 短信邮箱验证这类必须人做的场景才 `focus`。
 - 不要循环狂点：连续失败会浪费预算，也会让站点更警惕。
+- reCAPTCHA v2 的九宫格不走 `widget`：用 `grid` → `pick` 自己判读点选，见配方 17。
 
 ## 8. 下载文件
 
@@ -359,9 +360,41 @@ atb run flow.json             # 串行执行，遇错即停
 - `run --dry-run` 不解析目标、不碰浏览器：逐步骤本地 preflight（`op` 合法性、CSS 选择器、JS 配平）后输出 `{ok,dry_run,op,count,total,stopped_at,steps[]}`；每步只有 `index` / `op` / `args` / `ok` / `problem`，**没有** `elapsed_ms` / `result`。
 - `run` 的失败看每步回包的 `ok`，不只 HTTP 成功：`wait` 没等到（`ok:false`）也算失败，默认立即停止。真实执行回包 `{ok,count,total,stopped_at,steps[]}`，每步带 `index` / `op` / `ok` / `elapsed_ms` / `result`（或 `error`）。
 - 默认遇错即停；要全跑完加 `--continue-on-error`，或文件里写 `"stop_on_error": false`。文件写 `true` 又同时给 `--continue-on-error` 会以 `unsupported_combination` 退出 2；生效值回显在 `result_meta.stop_on_error`。
-- 步骤参数用 snake_case（`switch_tab_id`、`wait_js`、`timeout`……），与对应命令的请求字段同名；`op` 可用值以 `atb run --help` / `atb schema --json` 为准。`run` 不支持 `--async`（退出 2）。
+- 步骤参数用 snake_case（`switch_tab_id`、`wait_js`、`timeout`……），与对应命令的请求字段同名；步骤 `op` 的可用集合与 daemon 后台任务分派一致（`exec` / `read` / `scan` / `find` / `snapshot` / `wait` / `click` / `fill` / `mouse-click` / `send-keys` / `hover` / `select` / `check` / `uncheck` / `scroll` / `focus` / `upload` / `screenshot` / `save-pdf` / `inject` / `frames` / `cookies` / `downloads` / `net` / `action`）；`open` / `close` / `challenge` 等不能作为步骤 op：`--dry-run` 本地报 `unsupported_op`（exit 2），真跑时该步 `ok:false`、`error` 是 `unsupported async op: <op>`。`run` 命令本身不支持 `--async`（退出 2）。
 
 用 `run` 还是 `batch`：
 
 - 后一步依赖前一步（等结果、按结果填下一格）→ `run`：串行、默认遇错即停，后续步骤不再执行，`stopped_at` 指首个失败步。
 - 各步骤互不依赖、只是要一次打多个标签 → `batch`：并发（`--concurrency` 默认 4，1..=32）。每步在 `args` 里写 `switch_tab_id` 才能分别落到不同标签；不写就都走默认会话，并发度会被同一标签的串行锁吃掉。默认 `stop_on_error:true`，语义是**只停尚未开始的步骤**，已在跑的收尾；被跳过的步骤回 `{ok:false,skipped:true,status:"skipped",reason:"stop_on_error"}`，计入 `skipped` 不计 `failed`。`batch` 没有 `--continue-on-error`，跑完整批要在文件里写 `"stop_on_error": false`。
+
+## 17. reCAPTCHA v2 图像点选
+
+场景：九宫格 `Select all images with …` 面板。atb 只给几何、截图和可信点击，**看图判断哪几格命中由调用方完成**。
+
+```bash
+# 1. 读面板；面板没弹出来时 --restart 会先点一次 anchor 勾选框再读
+atb challenge grid --restart
+# 回包：prompt / keyword / rows / cols / tiles[] / selected / shot.path / round
+
+# 2. 打开 shot.path 那张截图，按 tiles[].row / col 对照 prompt，挑出命中的格号
+#    1 基、行优先：3×3 是 1–9，4×4 是 1–16；已经在 selected 里的格不要再点
+atb challenge pick --tiles 5,6
+# 回包：clicked[] / outcome:"grid" / grid（新面板） / selected
+
+# 3. 重复 2，直到当前面板里没有命中格
+
+# 4. 提交
+atb challenge pick --verify
+# 回包：verify_clicked:true / outcome: passed | failed | pending | expired
+```
+
+注意：
+
+- 一轮 = 一次 `challenge grid` 或一次 `challenge pick`；`pick` 默认回读新面板（放在 `grid` 字段），不要每轮再补一次 `grid`。
+- 选中的格会被 reCAPTCHA 换图或清空（不是 atb 改的），必须按新图重新判断；同一格重复点会把它取消选中。
+- 面板有效期约 2 分钟（`Verification challenge expired`）：`challenge_no_panel` / `outcome:"expired"` 时立刻 `grid --restart` 重开。
+- `--no-shot` 只回坐标不落图（省一次 CDP 往返）；`--shot-dir` / `--shot-scale`（默认 2，1.0–4.0）控制目录与倍率，默认 `<配置目录>/grid`（通常 `~/.atb/grid`）。
+- 参数按 action 严格区分：`--restart` 只对 `grid`，`--tiles` / `--verify` / `--no-grid` 只对 `pick`；给错 action 报 `unsupported_combination`（exit 2）。`--tiles` 写 0 / 重复 / 超过 16 个是 `challenge_pick_bad_tiles`（exit 2），超出当前 `rows×cols` 是 `challenge_pick_out_of_range`（exit 2）。
+- 提交前看一眼 `verify_disabled`：为 `true` 表示 VERIFY 按钮当前不可点（通常还没选格，或面板正在换图），先点上命中格 / 等图换完再 `--verify`。
+- 失败分支：`outcome:"failed"`（或 `error_bar` 有值）从 `grid --restart` 重来；`pending` 表示 settle 窗口内没有最终结论 —— 常见两种：token 还在路上，或站点发来了**新一轮**（回包 `grid.round` 已变、按钮回到 `SKIP`），所以先看回包的 `grid` 再决定是继续选还是重跑 `pick --verify`；`challenge_pick_click_failed` 说明面板刚换过一批图，重新 `grid` 拿最新格号再点。
+- 滑块 / hCaptcha / 短信邮箱验证仍需人工：只能 `challenge focus` 转人工，不要用 grid/pick 硬试。

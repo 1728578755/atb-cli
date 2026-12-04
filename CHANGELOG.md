@@ -8,12 +8,55 @@
 
 | 版本线 | 当前 | 真相源 |
 | --- | --- | --- |
-| CLI / daemon | `0.8.3` | `package.json` / `Cargo.toml` |
+| CLI / daemon | `0.9.0` | `package.json` / `Cargo.toml` |
 | CLI ↔ daemon API 协议 | `5` | `atb status` |
-| Chrome 扩展 | `5.5.1` | `assets/atb_bridge/manifest.json` |
+| Chrome 扩展 | `5.6.0` | `assets/atb_bridge/manifest.json` |
 | 扩展 ↔ daemon 消息协议 | `4` | `atb status` |
 
 0.3.7 及更早版本、以及重构前的逐条修复记录，见 [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md)。
+
+## [0.9.0] - 2026-12-04
+
+功能版：把 reCAPTCHA v2 的**图像点选**从「未来工作」变成可自动执行的链路。
+CLI ↔ daemon 协议保持 `5`，扩展 ↔ daemon 协议保持 `4`；新增两条命令与一批响应字段，
+没有破坏性变更。
+
+### Added
+
+- **`atb challenge grid`**：一次调用返回图像面板的全部判读材料 —— `prompt`（逐字）、
+  `prompt_lines`、`keyword`、`rows`/`cols`、每格的 `local`（bframe 内坐标）与
+  `page`（页面视口坐标）、`selected`、`verify` 坐标与按钮文案/禁用态、`error_bar`
+  （只认**可见**错误条）、`images_ready`、`expired`，并落盘一张按 `--shot-scale`
+  放大的面板截图（默认 2 倍）。`--restart` 可在面板未弹出/已过期时先点一次勾选框再读。
+- **`atb challenge pick --tiles 1,6 [--verify]`**：按格号发可信鼠标点击（CDP
+  `Input.dispatchMouseEvent`），可选立刻提交，默认**回读新面板**（`grid` 字段）并给出
+  `outcome`：`grid` / `passed` / `failed` / `expired` / `pending`。提交后按
+  `ATB_CHALLENGE_PICK_SETTLE_MS`（默认 2.5s）轮询结论，拿到 token 立刻返回。
+- 7 个新环境变量：`ATB_CHALLENGE_GRID_SHOT` / `_SHOT_DIR` / `_SHOT_SCALE` /
+  `_TIMEOUT_SEC` / `ATB_CHALLENGE_PICK_CONFIRM_MS` / `_SETTLE_MS` /
+  `ATB_CHALLENGE_GRID_CLEANUP_DAYS`。
+- 扩展 `5.6.0` 新增 `selfReload` 命令：daemon 在「扩展版本落后」时可请求重载，取代旧的
+  `management.reload` 通道，不必再靠用户手动去 `edge://extensions` 点重载。
+
+### Fixed
+
+- **扩展自动重载静默失效**：`request_extension_reload` 仍在发
+  `cmd:"management", method:"reload"`，而 SEC-09 已把 `management` 从强制权限降为
+  **optional**（只供 `atb extensions` 只读列举），`management.reload` 重载通道随之停用，
+  扩展恒回 `permission_removed` —— 升级后「文件已部署、行为照旧」。
+- **扩展页面脚本过旧时没有回落**：`challenge` 新 action 在旧扩展上恒报
+  「未知 action」，daemon 现在认这个症状并改用内嵌脚本执行，升级 CLI 即可生效。
+- **面板已过期被读成「面板正常」**：reCAPTCHA 过期时把 bframe 停在 `y=-9999` +
+  `visibility:hidden`，盒模型与 DOM 都还在。daemon 现在同时校验视口边界与计算样式，
+  不再把过期面板当成 9 格可点。
+- **失败归因文案按厂商区分**：reCAPTCHA 场景不再复用 Cloudflare/Turnstile 的
+  「CF 没给 token」提示。
+- **`challenge status` 的 hints 指错方向**：reCAPTCHA 组件不再提示「需要人完成」，
+  改为指向 `challenge grid` / `challenge pick`。
+- **`atb schema` 漏登记用法错误码**：`challenge`（含改 action 参数冲突）、`wait`、
+  `mouse-click` 都会返回 `unsupported_combination`（`challenge` 另有 `invalid_action`），
+  但 schema 的 `error_codes` 里没有，按 schema 分支的调用方会把它当成未知错误。
+  本次补登记，只是补字段、不改任何判定逻辑。
 
 ## [0.8.3] - 2026-12-01
 
@@ -485,7 +528,8 @@ v10 审阅残余（11 项「部分」）与 v11 / v12 复审未闭环项的收�
 
 0.3.x 的最后一个版本。该版本及更早的逐条记录见 [docs/CHANGELOG_ARCHIVE.md](docs/CHANGELOG_ARCHIVE.md)。
 
-[Unreleased]: https://github.com/1728578755/atb-cli/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/1728578755/atb-cli/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/1728578755/atb-cli/compare/v0.8.3...v0.9.0
 [0.7.2]: https://github.com/1728578755/atb-cli/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/1728578755/atb-cli/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/1728578755/atb-cli/compare/v0.6.0...v0.7.0

@@ -456,6 +456,54 @@ pub(crate) fn challenge_srcdoc_min_area() -> f64 {
     env_f64_clamped("ATB_CHALLENGE_SRCDOC_MIN_AREA", 2_000.0, 0.0, 1.0e9)
 }
 
+/// `ATB_CHALLENGE_GRID_SHOT`：图像点选读数时是否落盘面板截图（0 关闭），默认开。
+///
+/// 关掉之后 `challenge grid` 只回坐标不写文件 —— 已经在跑「确定性选择器」的
+/// 调用方不需要截图，少一次 CDP 往返能省 100ms 量级。
+pub(crate) fn challenge_grid_shot() -> bool {
+    env_bool("ATB_CHALLENGE_GRID_SHOT", true)
+}
+
+/// `ATB_CHALLENGE_GRID_SHOT_DIR`：面板截图目录；空串表示用 `<配置目录>/grid`。
+pub(crate) fn challenge_grid_shot_dir() -> String {
+    env_string("ATB_CHALLENGE_GRID_SHOT_DIR", "")
+}
+
+/// `ATB_CHALLENGE_GRID_SHOT_SCALE`：面板截图放大倍数，默认 2，值域 1..=4。
+///
+/// 1 倍是 bframe 原始 CSS 尺寸（400×580），九宫格里单格只有 130px，判读细节
+/// （例如「远处一根消防栓」）容易看错；2 倍是 800×1160，视觉模型仍能一屏读全。
+pub(crate) fn challenge_grid_shot_scale() -> f64 {
+    env_f64_clamped("ATB_CHALLENGE_GRID_SHOT_SCALE", 2.0, 1.0, 4.0)
+}
+
+/// `ATB_CHALLENGE_GRID_TIMEOUT_SEC`：`challenge grid` 的默认总预算（秒），默认 8，值域 1..=60。
+pub(crate) fn challenge_grid_timeout_sec() -> f64 {
+    env_f64_clamped("ATB_CHALLENGE_GRID_TIMEOUT_SEC", 8.0, 1.0, 60.0)
+}
+
+/// `ATB_CHALLENGE_PICK_CONFIRM_MS`：点完一格/提交后等页面反应的时间（毫秒），默认 60，值域 0..=2000。
+pub(crate) fn challenge_pick_confirm_ms() -> f64 {
+    env_f64_clamped("ATB_CHALLENGE_PICK_CONFIRM_MS", 60.0, 0.0, 2_000.0)
+}
+
+/// `ATB_CHALLENGE_PICK_SETTLE_MS`：点完 VERIFY 后等结论的窗口（毫秒），默认 2500，值域 0..=15000。
+///
+/// 实测 reCAPTCHA 提交后约 300ms 换图、1–2s 才下发 token。窗口太小会把「已通过」
+/// 读成「没通过」（旧实现固定 120ms，真实跑出过 `outcome:"failed"` 而 token 其实已到）。
+/// 窗口太大只是让「确实没过」这一轮慢一点 —— 拿到 token 会立刻返回，不等满窗口。
+pub(crate) fn challenge_pick_settle_ms() -> f64 {
+    env_f64_clamped("ATB_CHALLENGE_PICK_SETTLE_MS", 2_500.0, 0.0, 15_000.0)
+}
+
+/// `ATB_CHALLENGE_GRID_CLEANUP_DAYS`：面板截图的保留天数，默认 2，值域 0..=30（0 = 不清理）。
+///
+/// 默认值刻意短：这些图是排障用的中间产物，一轮挑战能产出十几张，
+/// 留两天足够回溯「昨天为什么点歪了」，再长就只是占磁盘。
+pub(crate) fn challenge_grid_cleanup_days() -> u32 {
+    env_usize_clamped("ATB_CHALLENGE_GRID_CLEANUP_DAYS", 2, 0, 30) as u32
+}
+
 /// `ATB_NET_RULE_MAX_BYTES`：单条规则 body 字节上限，默认 2MiB。
 pub(crate) fn net_rule_max_bytes() -> usize {
     env_usize_clamped(

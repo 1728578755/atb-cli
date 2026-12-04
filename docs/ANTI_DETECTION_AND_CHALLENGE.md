@@ -75,8 +75,9 @@ DIV#_333e9a51…(display:grid)
 | **JS Interstitial**（`Just a moment...`） | 标题 + `#cf-challenge-running` / `#challenge-stage`，`cdn-cgi/challenge-platform` 脚本 | ✅ 通常 3–8 秒自动放行 | 只需**等待**，不要乱点 |
 | **Managed Challenge（隐形 Turnstile）** | 同上，但内部跑 Turnstile 打分 | ⚠️ 多数能，取决于浏览器环境评分 | 等待为主；环境干净基本能过 |
 | **Turnstile 显式勾选框** | `challenges.cloudflare.com` iframe，300×65 | ✅ 能 | 等待 + **带轨迹点击** |
-| **图片点选 / 滑块**（reCAPTCHA 图片、阿里、极验、腾讯） | 需要视觉理解 | 尚未实现（未来工作） | 当前不自动处理；`challenge focus` 把标签带到前台，由使用者在页面上自行完成 |
-| **Hard Block**（1020 / 1015 / `Access denied`） | 纯文本拦截页，无 JS | 尚未实现（未来工作） | IP 或 ASN 级封禁，与浏览器无关，页面侧无解；换网络/换号 |
+| **reCAPTCHA v2 图像点选** | `#rc-imageselect` 九宫格 + `Select all images with …` | ✅ 已实现（智能体视觉驱动） | `challenge grid` 读面板 + 截图 → 智能体看 `shot.path` → `challenge pick --tiles` 点选 → 当前面板没有命中格后 `challenge pick --verify` |
+| **滑块 / 阿里 / 极验 / 腾讯 / hCaptcha** | 需要轨迹或专用协议 | 尚未实现（未来工作） | 当前不自动处理；`challenge focus` 把标签带到前台，由使用者在页面上自行完成 |
+| **Hard Block**（1020 / 1015 / `Access denied`） | 纯文本拦截页，无 JS | 不能自动越过（页面侧无解） | IP 或 ASN 级封禁，与浏览器无关，页面侧无解；换网络/换号 |
 | **需要手机/邮箱验证的 Managed Challenge** | 表单 | 尚未实现（未来工作） | 当前不自动处理；`challenge focus` 把标签带到前台，由使用者在页面上自行完成 |
 
 所以实现上必须有 `auto`（可等）/ `interactive`（需交互）/ `blocking`（阻断）三个正交标志位，而不是一个 `detected: true/false`。
@@ -85,7 +86,7 @@ DIV#_333e9a51…(display:grid)
 
 **代码落点**：`assets/page_challenge.js`（全部，**MAIN world**）；调用方 `src/server/challenge.rs::challenge_page_call`；探测入口在 `src/server/challenge_probe.rs`（`should_probe_challenge` / `attach_challenge_if_blocked`）
 
-核心是 `detect()` 函数（`page_challenge.js:157`）。它按"证据强度"打分，取最高分作为结论：
+核心是 `detect()` 函数（`page_challenge.js:357`）。它按"证据强度"打分，取最高分作为结论：
 
 ```js
 function hit(id, score, nextKind, isBlocking, isInteractive, isAuto, why) {
@@ -119,7 +120,7 @@ function hit(id, score, nextKind, isBlocking, isInteractive, isAuto, why) {
 const pending = document.readyState === 'loading';
 ```
 
-`wait` 循环里遇到 `pending` 必须 `clearSince = 0` 继续等（`page_challenge.js:360`）。
+`wait` 循环里遇到 `pending` 必须 `clearSince = 0` 继续等（`page_challenge.js:768`）。
 
 **(2) `token_ready` 是最硬的通过信号。**
 各家验证码完成后都会往隐藏字段写令牌，这比"iframe 消失了"可靠得多：
@@ -135,7 +136,7 @@ const TOKEN_SELECTORS = [
 再加一条通用兜底：任意 `input[type=hidden]`，名字同时含 `captcha|turnstile|recaptcha|hcaptcha` 与 `token|response|answer`，且 `value.length > 0`。
 
 **(3) 正文兜底必须限代价。**
-最初的写法是 `document.body.textContent.slice(0, 2000)`——切片发生在**整页序列化之后**。26 万节点的页面上，250ms 一次的轮询等于每秒把整棵树拼成字符串，页面直接卡死。正确做法是 `TreeWalker` 边走边停 + 三重门控（`page_challenge.js:121-155`）：
+最初的写法是 `document.body.textContent.slice(0, 2000)`——切片发生在**整页序列化之后**。26 万节点的页面上，250ms 一次的轮询等于每秒把整棵树拼成字符串，页面直接卡死。正确做法是 `TreeWalker` 边走边停 + 三重门控（`page_challenge.js:270-317`）：
 
 ```js
 const TEXT_SCAN_LIMIT = 2000, TEXT_SCAN_INTERVAL_MS = 1000, TEXT_SCAN_MAX_NODES = 20000;
@@ -209,14 +210,14 @@ while (stack.length) {
 }
 ```
 
-拿不到就退回几何兜底（`challenge_auto_solve:7426`）：
+拿不到就退回几何兜底（`challenge_auto_solve`，`src/server/challenge.rs`）：
 
 - 紧凑型 Turnstile（`h <= 96`，典型 300×65）：勾选框在约 `(30, h/2)`
 - 整页挑战 iframe：组件居中，勾选框在 `((w-300)/2 + 30, (h-65)/2 + 32)`，再补中心点与左侧点
 
 #### 第三步：带轨迹的可信点击
 
-**不要一步跳到坐标按下**。Turnstile 会统计 `mousemove` 的熵与时间分布，"瞬移 + 点击"的命中率明显更低（`challenge_click_at:7332`）：
+**不要一步跳到坐标按下**。Turnstile 会统计 `mousemove` 的熵与时间分布，"瞬移 + 点击"的命中率明显更低（`challenge_click_at`，`src/server/challenge_click.rs`）：
 
 ```rust
 const STEPS: u32 = 5;
@@ -334,8 +335,8 @@ window.__abcChlSeenAt = Date.now();   // 记录「第一次判定为拦截」的
 4. 脚本里**不再写任何其他 `window.*` 全局**，时间戳改由 daemon 侧计；
 5. 识别判据优先用 DOM（隐藏的 `cf-turnstile-response` 字段 + 无可见 iframe/stage），
    页面全局只作为辅助证据，不再单点依赖。
-6. `wait` 的 `ok` 跟 `cleared` 走：超时 / `need_human` 回 `ok:false`（`error:"timeout"` /
-   `error_code:"challenge_wait_timeout"`），不再是「`ok:true` + `cleared:false`」；daemon 仍按
+6. `wait` 的 `ok` 跟 `cleared` 走：超时 / `need_human` 回 `ok:false` + 顶层
+   `error_code:"challenge_timeout"`（页面侧那一次的回包里仍是 `error:"timeout"` / `error_code:"challenge_wait_timeout"`，会收进 `challenge` 字段），不再是「`ok:true` + `cleared:false`」；daemon 仍按
    `cleared` 判定，并保留 `passed` 语义。
 7. `hard_block` 只在 **CF 专属证据**成立时为 true（`.cf-error-details` / `#cf-error-details` /
    `[id^="cf-error"]`，或页脚 `Cloudflare Ray ID`）；普通 403 是 `blocked:true, hard_block:false`，
@@ -418,6 +419,52 @@ if !blocking && (!interactive || token_ready) { return cleared: true }
 
 ---
 
+### 2.7 reCAPTCHA v2 图像点选：grid → pick 循环（0.9.0）
+
+`atb` 不做图像语义判断：它负责把面板读成结构化几何（每格 `index` / `row` / `col` / `local` / `page`）、落盘高清截图、按格号发可信鼠标点击，并在点完后回读新面板。**看图决定点哪几格的是调用方（智能体）**。
+
+**一轮 = 一次 `challenge grid` 或一次 `challenge pick`**。两者回包都带当前面板（`pick` 的 `grid` 字段，`--no-grid` 时为 `null`），所以不要在一次 `pick` 后再补一次 `grid`。
+
+```bash
+atb challenge grid --restart
+# → prompt / prompt_lines / keyword / rows / cols / tiles[] / shot.path
+
+atb challenge pick --tiles 5,6
+# → clicked[] / outcome:"grid" / grid（点完后的新面板）
+
+atb challenge pick --verify
+# → verify_clicked / outcome
+```
+
+可照做的步骤：
+
+1. `atb challenge grid --restart` 拿 `prompt` 与 `shot.path`；`grid` 不带 `--restart` 只读当前面板（约 0.4–0.5s）。
+2. 打开 `shot.path`，按 `tiles[].row` / `col` 对照 `prompt` / `keyword` 判断哪些格命中。
+3. `atb challenge pick --tiles <命中格号>`；回包 `grid` 是**点完那一刻**的面板。换图有延迟：点中被服务端认定命中的格子随后会被换成新图，但常常晚于回包 —— 实测 `pick --tiles 6,7,8` 的即时回包里 `selected` 仍是 `[6,7,8]`、截图里还是原图加蓝勾，要到下一轮才看到新图。所以别把「回包已换图」当判据，按第 2 步重新看图。
+4. 重复 2–3，直到**当前面板没有命中格**；不要提前提交，也不要重复提交同一批格号。
+5. `atb challenge pick --verify`，看 `outcome`：`passed` 收工；`pending` 是提交后出现了新一轮面板但 settle 窗口内没有最终结论，按新面板继续选；`failed` / `expired` 从第 1 步重来。
+6. 兜底：`outcome:"expired"` 表示面板过期（有效期约 2 分钟），`atb challenge grid --restart` 重开。
+
+**读懂 `error_bar` / `error_kind`（只在上一轮被判错/没选够时出现）**：
+
+| `error_kind` | 页面文案 | 含义与处置 |
+| --- | --- | --- |
+| `select_more` | `Select more` | 同类目标少选了，继续在当前面板补选 |
+| `incorrect` | `Please try again.` | 上一轮判错，站点重发一组新图，按新面板重新看 |
+| `dynamic_more` | `Please also check the new images.` | 动态模式：提交时还有新图没看，按新面板继续选，别直接重开 |
+
+`round` 每次面板刷新（点选换图、判错重发、`--restart` 重开）都会自增，可以据此判断「这是不是同一轮」。三种面板形态实测都出现过：3×3 静态、3×3 动态（提示 `Click verify once there are none left`）、4×4 静态；4×4 的提交按钮会随状态变化 —— 未选 `SKIP` → 已选且还有下一轮 `NEXT` → 最后一轮 `VERIFY`，所以「按钮文案」比「选中数量」更可靠。
+
+`--tiles` 容错 `1,6` / `1 6` / `[1,6]` / `1，6`（中文逗号）；格号 1-based，3×3 是 1–9，4×4 是 1–16。`--no-shot` 不落图，`--shot-dir` / `--shot-scale`（默认 2，1.0–4.0）控制路径与倍率。
+
+错误码：`challenge_no_panel`（面板未弹出 / 已过期 / 被隐藏）、`challenge_grid_unavailable`（面板在但读不到格子，先重试一次）、`challenge_frame_not_found`（连 bframe 都没定位到）、`challenge_pick_bad_tiles`（格号写法非法：无法解析 / 为 0 / 超过 16 个 / 重复）、`challenge_pick_out_of_range`、`challenge_pick_nothing`、`challenge_pick_click_failed`。
+
+环境变量：`ATB_CHALLENGE_GRID_SHOT`(1) / `ATB_CHALLENGE_GRID_SHOT_DIR`(`<config>/grid`) / `ATB_CHALLENGE_GRID_SHOT_SCALE`(2) / `ATB_CHALLENGE_GRID_TIMEOUT_SEC`(8) / `ATB_CHALLENGE_PICK_CONFIRM_MS`(60) / `ATB_CHALLENGE_PICK_SETTLE_MS`(2500) / `ATB_CHALLENGE_GRID_CLEANUP_DAYS`(2)。
+
+实现侧两个非直觉点（排障先看）：过期面板的 DOM / 盒模型仍是 400×580 且 9 格齐全，必须用「视口边界 + 计算样式」双检；三个错误条节点常驻 DOM，只用 `display:none` 切换，读 `textContent` 会把上一轮的错误当成这一轮。完整清单见 `AGENTS.md` §13.7。
+
+---
+
 ## 3. 防止站点检测到自动化
 
 ### 3.1 设计原则
@@ -460,14 +507,14 @@ const PAGE_OP_WORLD = {
 
 ### 3.3 入口不可枚举 + 自擦除
 
-**代码落点**：`assets/page_stealth.js:436`、`page_net.js` 同款
+**代码落点**：`assets/page_stealth.js:463`、`page_net.js` 同款
 
 如果在扩展注入的 classic script 里写顶层 `function __abcStealth(){}`，会创建 **non-configurable** 的全局绑定（V8 的 `DONT_DELETE` 位）：
 
 - `delete window.__abcStealth` 恒返回 `false` —— 审计函数自己成了**永远擦不掉的指纹**；
 - 函数声明是**可枚举**的，`Object.keys(window)` 一行就能列出来。
 
-正确写法（`page_stealth.js:436`）：
+正确写法（`page_stealth.js:463`）：
 
 ```js
 Object.defineProperty(window, '__abcStealth', {
@@ -507,7 +554,7 @@ const STATE_SLOT = /^__atb_net_[a-z0-9]{8}$/;   // 必须加锚点
 
 为什么必须三检：页面随手写个 `__atb_net_fake`，只按前缀匹配的实现会把它当成本工具槽位——`audit` 误报 `own_net_hook`；`scrub` 更糟，会**删掉页面的属性**还报 `restored: ['state-only']`（毁数据）。
 
-还有一条容易踩的：**读 `window[name]` 会触发页面的 getter**。页面可以放一个"求值即计数"的 getter，我们每跑一次审计就在帮他标记自动化。正确读法是只看属性描述符的 `value` 槽（`dataValue`，`page_stealth.js:94`），访问器一律当"不存在"。
+还有一条容易踩的：**读 `window[name]` 会触发页面的 getter**。页面可以放一个"求值即计数"的 getter，我们每跑一次审计就在帮他标记自动化。正确读法是只看属性描述符的 `value` 槽（`dataValue`，`page_stealth.js:102`），访问器一律当"不存在"。
 
 ### 3.5 页面角标：默认关闭 + closed shadow DOM
 
@@ -515,7 +562,7 @@ const STATE_SLOT = /^__atb_net_[a-z0-9]{8}$/;   // 必须加锚点
 
 ### 3.6 不附加调试器（结构性优势）
 
-**代码落点**：`README.md:190`、`ATB_NO_DEBUGGER`
+**代码落点**：`src/settings.rs::no_debugger`（`ATB_NO_DEBUGGER`）、`src/server/cdp.rs`
 
 Chrome 被 CDP attach 时会弹"已开始调试此浏览器"横幅，这一条本身就是极强的自动化信号（部分检测直接读这个状态）。
 
@@ -595,9 +642,9 @@ atb launch --restart     # 温和关闭同 profile 的实例，带参数重开�
 
 ### 3.8 scrub：顺序不能反，且不能"假干净"
 
-**代码落点**：`assets/page_stealth.js:367 scrub`
+**代码落点**：`assets/page_stealth.js:390 scrub`
 
-固定顺序（`page_stealth.js:372-401`）：
+固定顺序（`page_stealth.js:390-449`）：
 
 ```
 1. 调 __abcNet({action:'reset'})   → 把 fetch / XHR.open 还原成原生
@@ -664,6 +711,7 @@ atb stealth scrub
 | `ATB_NO_DEBUGGER=1` | 彻底禁止 CDP attach | ✅ 更干净，但 `challenge solve` 主动点击失效 |
 | `ATB_IDLE_TTL` | daemon 空闲退出秒数 | 无 |
 | `ATB_AGENT` | 智能体身份（会话隔离） | 无 |
+| `ATB_CHALLENGE_GRID_SHOT` / `_SHOT_DIR` / `_SHOT_SCALE` / `_GRID_TIMEOUT_SEC` / `ATB_CHALLENGE_PICK_CONFIRM_MS` / `_PICK_SETTLE_MS` / `_GRID_CLEANUP_DAYS` | 图像点选截图、读面板预算、点击确认与提交 settle、截图保留天数 | 无（只影响本地产物与节奏） |
 
 ---
 
@@ -699,6 +747,7 @@ atb stealth audit
 | 正常页（无挑战） | `atb open https://example.com` | 不多花往返，无 `challenge` 字段 |
 | JS interstitial | `atb challenge wait` | 3–8s 内 `cleared:true`，`via` 有值 |
 | Turnstile 显式勾选 | `atb challenge solve` | `clicks>0` 且 `passed:true` |
+| reCAPTCHA v2 图像点选 | `atb challenge grid --restart` → `atb challenge pick --tiles …` → `--verify` | `tiles.length == rows*cols`、`shot.path` 可读取、点选后回包带新 `grid`；最终 `outcome:"passed"` 或 `status.token_ready:true` |
 | 滑块（尚未实现自动求解） | `atb challenge solve --no-focus` | `need_human` 早于总超时返回 |
 | 硬封禁页 | `atb challenge status` | `blocking:true, auto:false`，页面侧无解，需更换网络出口 |
 | 后台标签打开 | `atb open ... --background` | 不抢焦点；必要时先激活再等 |
@@ -723,7 +772,8 @@ node --test tests/asset_parity.test.mjs   # 确认 assets 与扩展目录里的�
 | 边界 | 原因 | 应对 |
 | --- | --- | --- |
 | **hard block（1020/1015）当前不自动处理** | IP / ASN 级封禁，与浏览器无关，页面侧无解 | 换网络出口、换账号 |
-| **图片点选 / 滑块尚未实现自动求解** | 需要视觉理解与人类操作 | `challenge focus` 把标签带到前台，由使用者在页面上自行完成 |
+| **reCAPTCHA v2 图像点选不理解图像** | `atb` 只提供几何、截图与可信点击；命中哪些格必须由调用方判读 | 读 `shot.path` 后按 `tiles[].row/col` 选格，再 `challenge pick --tiles` |
+| **滑块 / 阿里 / 极验 / 腾讯 / hCaptcha 尚未实现自动求解** | 需要轨迹或专用协议 | `challenge focus` 把标签带到前台，由使用者在页面上自行完成 |
 | **行为侧、IP 侧管不了** | 鼠标轨迹只覆盖验证码点击那一下 | 控制请求频率、避免批量同一路径 |
 | **后台标签会节流** | Chrome 对后台 tab 的 timer 降频 | 等待前用 `tabs/switch`（`allowFocus:false`）激活 |
 | **closed shadow root 内探会失效** | Turnstile 内部结构随版本变 | 有几何兜底；`diag` 里能看到每一步失败原因 |
@@ -750,7 +800,7 @@ node --test tests/asset_parity.test.mjs   # 确认 assets 与扩展目录里的�
 | P2 | **`diag` 结构化上报** | 把 `challenge_frames` 的三级 CDP 失败原因聚合成一个 `error_code` | 排障从"瞎猜"变"看码" |
 | P2 | **行为轨迹参数化** | 步数、抖动幅度、间隔从固定值改成可选 profile（`fast` / `natural`） | 让用户按场景取舍速度与拟人度 |
 | P3 | **审计增加"一致性"检查** | UA vs UA-CH vs `navigator.platform` vs 屏幕尺寸 vs 时区是否自洽 | 抓出"伪装留下的一致性硬伤"（当前刻意不做伪装，此项为将来留口） |
-| 未来工作 | **图片点选 / 滑块 / 手机邮箱验证的自动求解** | 需要视觉理解与真实人类操作，当前不自动处理；实现前走 `challenge focus` 人工通道，由使用者在页面上自行完成 | 覆盖剩余挑战类型 |
+| 未来工作 | **滑块 / 阿里 / 极验 / 腾讯 / hCaptcha / 手机邮箱验证的自动求解** | 需要轨迹或专用协议，当前不自动处理；reCAPTCHA v2 图像点选已由 `challenge grid` + `pick` 覆盖（调用方视觉驱动）。其余场景实现前走 `challenge focus` 人工通道 | 覆盖剩余挑战类型 |
 | 未来工作 | **hard block 的页面侧处理** | IP / ASN 级封禁与浏览器无关，页面侧无解；即便立项也依赖更换网络出口，不是纯软件可解 | — |
 
 ---
@@ -760,6 +810,9 @@ node --test tests/asset_parity.test.mjs   # 确认 assets 与扩展目录里的�
 | 能力 | 文件 | 关键位置 |
 | --- | --- | --- |
 | 挑战/验证码识别、等待、token 判定（MAIN world） | `assets/page_challenge.js` | `detect()`、`wait`、`tokenState()`、入口 `__abcChallenge`（不可枚举 + 可配置） |
+| 图像点选读面板（页面脚本） | `assets/page_challenge.js` | 只有 `__abcChallenge({action:'grid'})`：读 `#rc-imageselect`、`.rc-imageselect-tile`、`#recaptcha-verify-button`，坐标只返回 bframe 视口 CSS px（页面偏移由 daemon 补）。**点选动作不在这里**——它是 CDP `Input.dispatchMouseEvent` |
+| 图像点选 daemon（grid / pick、截图、round、outcome） | `src/server/challenge_grid.rs` | `challenge_grid` / `challenge_pick`、`ChallengeFrame::to_screen`、`Page.captureScreenshot`、`outcome` 判定 |
+| 图像点选 CLI | `src/cli/cmd_action.rs` | `--tiles` 容错解析、`--verify` / `--no-grid` / `--shot-*` / `--restart`；schema 在 `src/cli/cmd_schema.rs` |
 | 挑战 CLI | `src/cli/cmd_action.rs` | `ChallengeArgs`、`open --challenge` 的参数透传（`src/cli/cmd_open.rs`） |
 | 挑战主流程（status/wait/solve/focus） | `src/server/challenge.rs` | `challenge_value` |
 | 主动求解（点击） | `src/server/challenge.rs` | `challenge_auto_solve`（元素驱动：等组件→点→看证据）、`challenge_click_point` |
@@ -773,6 +826,7 @@ node --test tests/asset_parity.test.mjs   # 确认 assets 与扩展目录里的�
 | stealth 调用通道（MAIN world） | `src/server/challenge.rs` | `stealth_page_call`、`stealth_value` 的 `extension_ok` |
 | 世界选择（ISOLATED/MAIN） | `assets/atb_bridge/background.js` | `PAGE_OP_WORLD`（`challenge: 'MAIN'`） |
 | 挑战判定单元测试 | `tests/challenge_detect.test.mjs` | 全文（closed shadow root / 未下发 / 普通 widget / 普通页面四种形状）|
+| 图像点选契约测试 | `tests/challenge_grid.test.mjs` | 9 格、仿射换算、shot 字节、`outcome`、越界 / 空参 |
 | 反检测单元测试 | `tests/stealth_audit.test.mjs` | 全文 |
 
 ---

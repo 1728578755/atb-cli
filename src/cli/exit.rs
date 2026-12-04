@@ -417,6 +417,9 @@ pub(crate) fn is_usage_error_code(code: &str) -> bool {
             // 这里用**精确码**而不是 `net_rule_` 前缀：daemon 的规则校验未来可能新增
             // 真正可重试的 `net_rule_*`，不能被一刀切归成用法错误。
             | "net_rule_too_large"
+            // challenge pick 的格号超出当前面板的行×列：调用方改 --tiles 即可，
+            // 不是可重试的 daemon 失败（CONTRACT §3/§6.8 要求 exit 2）。
+            | "challenge_pick_out_of_range"
     )
 }
 
@@ -432,6 +435,8 @@ mod tests {
         assert!(is_usage_error_code("too_many_nodes"));
         // 单条 body 超上限同样是「改 payload 才解决」。
         assert!(is_usage_error_code("net_rule_too_large"));
+        // challenge pick 的格号越界：daemon 回的码，但语义是「改 --tiles」，exit 2。
+        assert!(is_usage_error_code("challenge_pick_out_of_range"));
         // 精确码而不是前缀：`net_rule_` 家族未来的其它码不能被顺手判成 2。
         assert!(!is_usage_error_code("net_rule_pending_flush"));
         // 反例：这些是执行失败/环境故障，不能被前缀或白名单误判成 2。

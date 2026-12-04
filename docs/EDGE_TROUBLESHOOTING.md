@@ -22,7 +22,7 @@ node -e "console.log(require('<你的扩展目录>/manifest.json').version)"   #
 ```
 
 - **两边一致** → 浏览器跑的是当前代码，继续往下排查；
-- **卡片上更旧**（例如磁盘 5.4.2、卡片 5.0.1）→ 浏览器从没重载过，`Service worker registration failed`
+- **卡片上更旧**（例如磁盘 5.6.0、卡片上仍是旧版本）→ 浏览器从没重载过，`Service worker registration failed`
   多半是上一次替换文件时读到了半截 `background.js`。这种情况**改代码没用**，点一次「重新加载」即可。
 
 ### 为什么会出现「半截文件」
@@ -73,6 +73,39 @@ node scripts/deploy-extension.mjs --to "<镜像目录>"
 
 判断是不是这一类问题的旁证：扩展页显示旧版本、`atb status` 里看不到这个浏览器（SW 没起来就不会连 daemon）、
 但用干净 profile 启动同一个目录能正常加载（`CDP Bridge installed`）。
+
+### `stale:true` 不告诉你「浏览器加载的是哪个目录」
+
+`atb status` 只会说「磁盘上的随包版本是 X、连上来的是 Y」，**不会说浏览器到底在从哪个路径加载**。
+本机实测因此绕了一整圈：以为磁盘已经是新版、只是没重载，实际 Edge 加载的是另一棵树里的旧副本。
+
+定位顺序（别反过来）：
+
+```bash
+# 1. 先看连上来的版本
+atb status            # extension.bundled_version / connected_versions / stale
+
+# 2. 再把候选目录的 manifest 版本逐个读出来，谁等于 connected 那个版本就是它在跑
+node -e "console.log(require('<候选目录>/manifest.json').version)"   # 候选目录可能不止一个
+
+# 3. 认定目录后重新部署（逐字节校验），再确认 stale 变 false
+node scripts/deploy-extension.mjs --to "<认定后的目录>"
+```
+
+- `atb launch --restart` **不要**用来「顺便重载扩展」：Windows 上它会按进程名把所有同族浏览器
+  （稳定版 / Beta / Dev）一起关掉，代价远大于收益。
+- 扩展因 manifest 变更断连后会自动重连；**没有**人工点重载也能读到新文件，但前提是改的确实是它加载的那份。
+
+### 多个浏览器实例时，`capabilities` 的 `extension_version` 会误导
+
+同时连着 Chrome 和 Edge 时，`atb capabilities` 给出的单个 `extension_version` 只是其中一个实例的值，
+不是你要操作的那个。**逐个实例核实**用：
+
+```bash
+atb browsers          # profiles[].extension_version + is_default，一行一个实例
+```
+
+`atb status` 的 `connection.profiles[]` 也是逐实例的，与 `atb browsers` 口径一致。
 
 ---
 
@@ -172,14 +205,14 @@ atb doctor        # 逐项自检
 atb logs --tail 100
 ```
 
-### 扩展 5.4.2 起的行为变化
+### 扩展行为变化（5.4.2 起引入或沿用，当前 5.6.0 仍适用）
 
-- **open shadow DOM**：`find` / `snapshot` / `read` 现在会递归 open shadow root，返回项多出 `scope` / `host_selector` / `shadow_path` 字段（这些字段 5.4.0 之前的版本就已提供）。旧版扩展不返回这些字段，daemon 仍按旧形状解析，不会报错，但拿不到 shadow 内容——这才是「明明页面上有按钮却 `find` 不到」的常见原因，先确认扩展卡片是 5.4.2。
-- **exec 取消帧**：daemon 在命令超时/取消时会向扩展发 `{cmd:"cancel", execId}`。**旧 daemon 不认识这个帧也无所谓**：扩展只是不提前释放那次 CDP attach，等 idle 定时器回收即可，命令结果与错误语义都不受影响。反过来，5.4.2 扩展配旧 daemon 时也不会因为缺少 cancel 帧而失败。
+- **open shadow DOM**：`find` / `snapshot` / `read` 现在会递归 open shadow root，返回项多出 `scope` / `host_selector` / `shadow_path` 字段（这些字段 5.4.0 之前的版本就已提供）。旧版扩展不返回这些字段，daemon 仍按旧形状解析，不会报错，但拿不到 shadow 内容——这才是「明明页面上有按钮却 `find` 不到」的常见原因，先确认扩展卡片是 5.6.0。
+- **exec 取消帧**：daemon 在命令超时/取消时会向扩展发 `{cmd:"cancel", execId}`。**旧 daemon 不认识这个帧也无所谓**：扩展只是不提前释放那次 CDP attach，等 idle 定时器回收即可，命令结果与错误语义都不受影响。反过来，带 cancel 帧处理的新扩展配旧 daemon 时也不会因为缺少这个帧而失败。
 - `extension_not_connected`：端口不一致（默认 18765）→ `set-extension-port` 或改扩展 popup 里的端口；
 - `compatibility.ok:false` 且 `issues[].kind=extension_outdated`：浏览器里跑的是旧版扩展文件，
   覆盖目录后重新加载；
-- 刚重启 daemon：扩展重连最长约 30-60 秒（MV3 alarm 下限），稍等再试。
+- 刚重启 daemon：扩展会按 300ms→5s 退避自动重连，通常几秒内恢复；仍连不上再看 `atb status`。
 
 ---
 

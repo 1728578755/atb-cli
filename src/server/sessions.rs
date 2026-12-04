@@ -916,9 +916,13 @@ pub(crate) async fn request_extension_reload(
             return;
         }
     }
+    // `management` 权限已随 SEC-09 移除，旧写法（`cmd:"management", method:"reload"`）
+    // 恒回 permission_removed —— 自动重载于是静默失效，用户升级后必须手动去
+    // edge://extensions 点重载，否则新页面脚本永远不生效。
+    // 5.6.0 起扩展自己有 `selfReload` 命令；老扩展会回 Unknown cmd，日志里看得见。
     let payload = json!({
         "id": Uuid::new_v4().to_string(),
-        "code": json!({ "cmd": "management", "method": "reload" }).to_string(),
+        "code": json!({ "cmd": "selfReload" }).to_string(),
         "tabId": tab_id.unwrap_or_default(),
     })
     .to_string();

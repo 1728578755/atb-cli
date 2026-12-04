@@ -55,7 +55,8 @@ pub(crate) struct WaitArgs {
 #[derive(Debug, Args)]
 pub(crate) struct ChallengeArgs {
     /// status（默认，识别）| wait（等自动放行）| solve（主动求解 + 等结果）| auto（只求解一次）|
-    /// click（点一次，配合 --at）| widget（只返回组件位置与可点坐标）| focus（带到前台）
+    /// click（点一次，配合 --at）| widget（只返回组件位置与可点坐标）| focus（带到前台）|
+    /// grid（读取图像点选面板 + 截图）| pick（按格号点选，可立即提交验证）
     #[arg(default_value = "status")]
     pub(crate) action: String,
     /// wait/solve 的总超时（秒）；不传时由服务端按 action 取默认（wait 30s，solve 120s）
@@ -80,6 +81,27 @@ pub(crate) struct ChallengeArgs {
     /// 坐标从 `challenge widget` 拿，用于自动求解失败后由智能体自己点
     #[arg(long, value_name = "X,Y")]
     pub(crate) at: Option<String>,
+    /// 与 action=pick 配合：要点的格号（1 基），容错 `1,6` / `1 6` / `[1,6]` / `1，6`
+    #[arg(long, value_name = "LIST")]
+    pub(crate) tiles: Option<String>,
+    /// 与 action=pick 配合：点完立刻点 VERIFY 提交
+    #[arg(long)]
+    pub(crate) verify: bool,
+    /// 与 action=pick 配合：点完不回读新面板（默认回读，省一次往返）
+    #[arg(long = "no-grid")]
+    pub(crate) no_grid: bool,
+    /// 与 action=grid/pick 配合：不落盘面板截图（默认落盘）
+    #[arg(long = "no-shot")]
+    pub(crate) no_shot: bool,
+    /// 与 action=grid/pick 配合：面板截图目录（默认由服务端取 `<config>/grid`）
+    #[arg(long = "shot-dir", value_name = "DIR")]
+    pub(crate) shot_dir: Option<String>,
+    /// 与 action=grid/pick 配合：截图缩放（1.0–4.0，默认 2.0）
+    #[arg(long = "shot-scale", default_value_t = 2.0)]
+    pub(crate) shot_scale: f64,
+    /// 与 action=grid 配合：面板不在时先点 anchor 复选框重开
+    #[arg(long)]
+    pub(crate) restart: bool,
     #[arg(long)]
     pub(crate) tab: Option<String>,
     #[arg(long)]

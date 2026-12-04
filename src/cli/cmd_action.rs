@@ -84,6 +84,66 @@ pub(crate) fn parse_point(raw: &str) -> Result<[f64; 2]> {
     }
 }
 
+/// 解析 `challenge pick --tiles`：容错 `1,6` / `1 6` / `[1,6]` / `1，6`（中文逗号）。
+///
+/// 只做本地能立刻判死的检查：非数字、0、重复、超过 16 个。格号是否越界取决于
+/// 面板是 3×3 还是 4×4，交给 daemon 回 `challenge_pick_out_of_range`。
+pub(crate) fn parse_tiles(raw: &str) -> Result<Vec<u32>> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let normalized = inner.replace('，', ",");
+    let mut tiles: Vec<u32> = Vec::new();
+    for token in normalized.split(|ch: char| ch == ',' || ch.is_whitespace()) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let index = token.parse::<u32>().map_err(|_| {
+            usage_failure(
+                "challenge_pick_bad_tiles",
+                format!("challenge pick --tiles: 无法解析格号 `{raw}`（格号从 1 开始）"),
+                "--tiles 用逗号或空格分隔，例如 `--tiles 1,6`、`--tiles \"1 6\"` 或 `--tiles \"[1,6]\"`",
+            )
+        })?;
+        if index == 0 {
+            return Err(usage_failure(
+                "challenge_pick_bad_tiles",
+                format!("challenge pick --tiles: 格号从 1 开始，收到 0（原始输入 `{raw}`）"),
+                "3×3 面板用 1–9，4×4 用 1–16；先 `atb challenge grid` 拿到每个格号",
+            ));
+        }
+        tiles.push(index);
+    }
+    if tiles.len() > 16 {
+        return Err(usage_failure(
+            "challenge_pick_bad_tiles",
+            format!(
+                "challenge pick --tiles: 最多 16 个格号，收到 {} 个（原始输入 `{raw}`）",
+                tiles.len()
+            ),
+            "只列这一轮要点的格号；一次点不完可以分多次 pick",
+        ));
+    }
+    let mut duplicate = None;
+    for (position, index) in tiles.iter().enumerate() {
+        if tiles[..position].contains(index) {
+            duplicate = Some(*index);
+            break;
+        }
+    }
+    if let Some(index) = duplicate {
+        return Err(usage_failure(
+            "challenge_pick_bad_tiles",
+            format!("challenge pick --tiles: 格号 {index} 重复（原始输入 `{raw}`）"),
+            "每个格号只写一次；重复点同一格会让面板状态不可预期",
+        ));
+    }
+    Ok(tiles)
+}
+
 pub(crate) fn cmd_mouse_click(args: MouseClickCommandArgs, is_async: bool) -> Result<()> {
     let point = args.at.as_deref().map(parse_point).transpose()?;
     let target = match (&args.target, point) {
@@ -374,7 +434,23 @@ fn wait_plan(payload: &Value) -> Value {
 }
 
 /// dry-run 时的「将要做什么」：不解析目标（需要 daemon 往返），但把动作语义写清楚。
-fn challenge_plan(action: &str, args: &ChallengeArgs, point: Option<[f64; 2]>) -> Vec<String> {
+fn challenge_plan(
+    action: &str,
+    args: &ChallengeArgs,
+    point: Option<[f64; 2]>,
+    tiles: &[u32],
+) -> Vec<String> {
+    let grid_read = if args.no_shot {
+        "读取 reCAPTCHA 图像面板：逐格坐标 + 已选态（不落盘截图）".to_string()
+    } else {
+        // 整数值补一位小数（2 → 2.0），和契约/schema 的默认值写法保持一致。
+        let scale = if args.shot_scale.fract() == 0.0 {
+            format!("{:.1}", args.shot_scale)
+        } else {
+            args.shot_scale.to_string()
+        };
+        format!("读取 reCAPTCHA 图像面板：逐格坐标 + 已选态，并落盘面板截图（scale {scale}）")
+    };
     let mut would = vec![match action {
         "status" | "detect" => {
             "识别当前页是否处于挑战页（POST /challenge action=status，不等待）".to_string()
@@ -400,8 +476,39 @@ fn challenge_plan(action: &str, args: &ChallengeArgs, point: Option<[f64; 2]>) -
         },
         "widget" => "返回挑战组件的可点区域与建议坐标".to_string(),
         "focus" => "把目标标签页带到前台（不操作页面内容）".to_string(),
+        "grid" => {
+            if args.restart {
+                format!("{grid_read}；面板不在时先点 anchor 复选框重开")
+            } else {
+                grid_read
+            }
+        }
+        "pick" => {
+            let listed = tiles
+                .iter()
+                .map(|index| index.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let clicking = match (tiles.is_empty(), args.verify) {
+                (false, true) => format!("按格号点选 {listed} 并提交验证"),
+                (false, false) => format!("按格号点选 {listed}（暂不提交验证）"),
+                (true, true) => "不点格，直接提交 VERIFY".to_string(),
+                (true, false) => "什么都不点（缺 --tiles/--verify，真跑会直接报错）".to_string(),
+            };
+            if args.no_grid {
+                format!("{clicking}；点完不回读新面板")
+            } else {
+                format!("{clicking}；点完立刻回读新面板")
+            }
+        }
         _ => format!("challenge {action}"),
     }];
+    if matches!(action, "grid" | "pick") && !args.no_shot {
+        would.push(format!(
+            "面板截图会落盘到 {}",
+            args.shot_dir.as_deref().unwrap_or("<config>/grid")
+        ));
+    }
     if let Some(confirm_ms) = args.confirm_ms {
         would.push(format!("点击后等待页面确认 {confirm_ms}ms"));
     }
@@ -419,12 +526,21 @@ pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
     // `detect` 是 daemon 侧 `status` 的历史别名，保留兼容。
     if !matches!(
         action.as_str(),
-        "status" | "detect" | "wait" | "solve" | "auto" | "click" | "widget" | "focus"
+        "status"
+            | "detect"
+            | "wait"
+            | "solve"
+            | "auto"
+            | "click"
+            | "widget"
+            | "focus"
+            | "grid"
+            | "pick"
     ) {
         return Err(usage_failure(
             "invalid_action",
             format!("challenge: 未知 action {action}"),
-            "可选 status（识别，detect 同义）| wait（等放行）| solve（求解并等结果）| auto（求解一次）| click（按坐标点）| widget（取组件坐标）| focus（带到前台）",
+            "可选 status（识别，detect 同义）| wait（等放行）| solve（求解并等结果）| auto（求解一次）| click（按坐标点）| widget（取组件坐标）| focus（带到前台）| grid（读图像面板）| pick（按格号点选）",
         ));
     }
     // 坐标是纯本地解析（不碰 daemon），dry-run 也要照常校验。
@@ -440,10 +556,83 @@ pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
         ));
     }
     let point = args.at.as_deref().map(parse_point).transpose()?;
+    let is_grid_pick = matches!(action.as_str(), "grid" | "pick");
+    // grid/pick 专属开关：其它 action 带上直接判用法错误，而不是静默忽略
+    // （语义同上面的 --at：任何「看起来生效、实际被丢掉」的参数都是陷阱）。
+    let mut stray = Vec::new();
+    if args.tiles.is_some() {
+        stray.push("--tiles");
+    }
+    if args.verify {
+        stray.push("--verify");
+    }
+    if args.no_grid {
+        stray.push("--no-grid");
+    }
+    if args.restart {
+        stray.push("--restart");
+    }
+    if args.no_shot {
+        stray.push("--no-shot");
+    }
+    if args.shot_dir.is_some() {
+        stray.push("--shot-dir");
+    }
+    if (args.shot_scale - 2.0).abs() > f64::EPSILON {
+        stray.push("--shot-scale");
+    }
+    if !is_grid_pick && !stray.is_empty() {
+        return Err(usage_failure(
+            "unsupported_combination",
+            format!(
+                "challenge {action} 不接受 {}（只对 grid/pick 有效）",
+                stray.join("、")
+            ),
+            "去掉这些参数；图像点选用 `challenge grid` / `challenge pick --tiles 1,6`",
+        ));
+    }
+    // 再细分：--restart 只对 grid 有效，--tiles/--verify/--no-grid 只在 pick 上有语义。
+    if args.restart && action == "pick" {
+        return Err(usage_failure(
+            "unsupported_combination",
+            "challenge pick 不接受 --restart（只有 grid 需要重新打开面板）",
+            "先跑 `challenge grid --restart` 重开面板，再用 `challenge pick --tiles ...` 点选",
+        ));
+    }
+    if action == "grid" && (args.tiles.is_some() || args.verify || args.no_grid) {
+        return Err(usage_failure(
+            "unsupported_combination",
+            "challenge grid 不接受 --tiles/--verify/--no-grid（这些只在 pick 上生效）",
+            "grid 只读面板；点选请接着用 `challenge pick --tiles 1,6`",
+        ));
+    }
+    // --shot-scale 越界：服务端会夹紧，但 CLI 静默改值会让调用方以为「按 8 倍截了」。
+    // 沿用本文件对 --timeout/--at 的既有风格：越界直接 exit 2，不偷偷夹紧。
+    if !(1.0..=4.0).contains(&args.shot_scale) || !args.shot_scale.is_finite() {
+        return Err(usage_failure(
+            "invalid_argument",
+            format!(
+                "challenge --shot-scale 必须在 1.0–4.0 之间，当前为 {}",
+                args.shot_scale
+            ),
+            "截图缩放越大越清晰也越慢；默认 2.0，通常 1.5–2 已经够用",
+        ));
+    }
+    let tiles = match args.tiles.as_deref() {
+        Some(raw) => parse_tiles(raw)?,
+        None => Vec::new(),
+    };
+    if action == "pick" && tiles.is_empty() && !args.verify {
+        return Err(usage_failure(
+            "challenge_pick_nothing",
+            "challenge pick: 既没有 --tiles 也没有 --verify，这一轮不会点任何东西",
+            "两种用法：`challenge pick --tiles 1,6`（只点格并回读新面板）或 `challenge pick --verify`（只提交验证）；两者可同时给",
+        ));
+    }
     if DRY_RUN.load(Ordering::Relaxed) {
         // dry-run 的承诺是「什么动作都不做」：目标标签页解析需要 daemon 往返，
         // 这里跳过，并把「实际会怎么选目标」写进 plan（L1-01）。
-        let would = challenge_plan(&action, &args, point);
+        let would = challenge_plan(&action, &args, point, &tiles);
         print_json(json!({
             "ok": true,
             "result": {
@@ -485,6 +674,33 @@ pub(crate) fn cmd_challenge(args: ChallengeArgs, is_async: bool) -> Result<()> {
     // 显式写过才带上，避免 0 撞上预检区间。
     if args.reload_after > 0.0 {
         payload["reload_after"] = json!(args.reload_after);
+    }
+    // grid/pick 的字段只在「非默认值」时下发：服务端默认 shot=true、with_grid=true、
+    // shot_scale=2.0、verify=false，重复下发只会让 payload 变胖。
+    if is_grid_pick {
+        if action == "grid" && args.restart {
+            payload["restart"] = json!(true);
+        }
+        if action == "pick" {
+            if !tiles.is_empty() {
+                payload["tiles"] = json!(tiles);
+            }
+            if args.verify {
+                payload["verify"] = json!(true);
+            }
+            if args.no_grid {
+                payload["with_grid"] = json!(false);
+            }
+        }
+        if args.no_shot {
+            payload["shot"] = json!(false);
+        }
+        if let Some(dir) = args.shot_dir.as_deref() {
+            payload["shot_dir"] = json!(dir);
+        }
+        if (args.shot_scale - 2.0).abs() > f64::EPSILON {
+            payload["shot_scale"] = json!(args.shot_scale);
+        }
     }
     // 数值预检（L1-02）：`--timeout nan` 会被 `json!` 序列化成 null 静默丢掉，
     // 服务端于是按默认值执行——调用方以为限了 5s，实际等了 30s。

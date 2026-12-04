@@ -4,11 +4,11 @@
 
 ## 支持版本
 
-只有最新 minor 接受安全修复。当前线是 `0.8.x`，最新版 `0.8.3`。
+只有最新 minor 接受安全修复。当前线是 `0.9.x`，最新版 `0.9.0`。
 
-- 报告前先升级到最新 `0.8.x`，旧补丁版的问题可能在当前版已修复。
+- 报告前先升级到最新 `0.9.x`，旧补丁版的问题可能在当前版已修复。
 - `0.6.x` 及更早不再接受安全修复。
-- 扩展版本需与 CLI 配套（当前扩展 `5.5.1`，消息协议 `4`）。
+- 扩展版本需与 CLI 配套（当前扩展 `5.6.0`，消息协议 `4`）。
 
 ## 报告漏洞
 
@@ -56,7 +56,7 @@
 | optional `management` | 默认未授予；用户必须到扩展设置页点击授权；`atb extensions` 只调用 `getAll` | 授权后 CLI 能读到本机已安装扩展的名称/版本/启用状态；不能启用、停用或卸载 |
 | 用户脚本 GM 存储 | `GM_*` 键值写入页面 `localStorage`（`__atb_gm__:<namespace>:`） | 同源页面脚本可读；不要把敏感数据放进 GM 存储，也不要在不可信页面注入来源不明的用户脚本 |
 | Cookie 可读 | 能读含 `httpOnly` 的 Cookie | 拿到 CLI 或扩展控制权即可导出登录态 |
-| 挑战自动交互 | `challenge` 会点击可交互组件并等待放行；失败时智能体用 `widget` + `click --at` 自行兜底，最后才转人工 | 站点不放行时超时失败；需要视觉/短信验证的仍要人 |
+| 挑战自动交互 | `challenge` 会点击可交互组件并等待放行；失败时智能体用 `widget` + `click --at` 自行兜底，reCAPTCHA v2 图像点选走 `challenge grid` → `challenge pick` 循环，最后才转人工 | 站点不放行时超时失败；需要视觉/短信验证的仍要人 |
 
 以上取舍是公开的、有意的。不要把「配置了 token」理解成安全边界，它只覆盖一个方向。
 
@@ -104,7 +104,7 @@ proof，扩展不会泄露任何标签数据。**没配 token 时** `auth_requir
 ### HTTP API 的两个前提
 
 - 只接受回环 `Host`：`127.0.0.1` / `localhost` / `[::1]` / `::1`（大小写不敏感）。这是对 DNS rebinding 的纵深防御，不替代 `api-token`。
-- `api-token` 仍然必需：`/ping` 是唯一免鉴权端点，其余请求都要 `x-atb-api-token`；未授权的 POST 进不到幂等中间件，不会留下缓存或落盘记录。
+- `api-token` 仍然必需：`/ping` 是唯一免鉴权端点，其余请求都要 `x-agent-browser-token`；未授权的 POST 进不到幂等中间件，不会留下缓存或落盘记录。
 
 ### 幂等记录的落盘口径
 
@@ -175,7 +175,7 @@ proof，扩展不会泄露任何标签数据。**没配 token 时** `auth_requir
 
 ## English summary
 
-Only the latest minor (`0.8.x`) receives security fixes; upgrade before reporting.
+Only the latest minor (`0.9.x`) receives security fixes; upgrade before reporting.
 
 Report privately through GitHub Security Advisories. If unavailable, open an issue that only says a private channel is needed, with no exploit details. We aim to reply within 3 business days and do not promise a fix SLA.
 

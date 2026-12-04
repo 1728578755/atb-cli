@@ -1,6 +1,6 @@
 # 能力现状：已实现 / 下一步 / 边界
 
-更新时间：2026-12-01（扩展 5.5.1 ATB，CLI 0.8.3，CLI↔daemon 协议 5，扩展协议 4）
+更新时间：2026-12-04（扩展 5.6.0 ATB，CLI 0.9.0，CLI↔daemon 协议 5，扩展协议 4）
 
 顶层命令 **61 个**（`atb --help`，不含 `help`；另有 `net` / `job` / `challenge` / `stealth` / `network` / `console` / `lookup` / `profile-label` / `trust-extension` 等子命令）。主命令名为 `atb`，npm 另提供 `atb2` 兼容别名。
 
@@ -20,9 +20,22 @@
 | 批量语义 | `run` / `batch` | `run` 遇错即停；`batch` 只停未开始步骤，已运行收尾，跳过项 `skipped:true`；修复 `stop_on_error` 导致的 422 |
 | 引用持久化 | `snapshot` → `@eN` | 引用元数据落 `~/.atb/snapshot-refs.json`；只存 URL 摘要与语义字段 |
 | 可观测性 | `timing` / `daemon_not_persistent` | `http_ms` / `daemon_boot_ms`；非常驻 daemon 告警 |
-| 扩展 5.5.1 | `ops/page_action.js` | 新增只读 `readValue`，供 `fill` 二次校验；敏感字段只回长度 |
+| 扩展 5.6.0 | `ops/page_action.js` | 新增只读 `readValue`，供 `fill` 二次校验；敏感字段只回长度 |
 
-### 0.8.3：目标身份、环境快照与长任务可观测性（2026-11-13）
+### 0.9.0：reCAPTCHA v2 图像点选（2026-12-04）
+
+**图像点选已实现**：atb 负责定位 bframe、把每一格换算成主页面坐标、发可信鼠标点击、截图并回读新面板；**哪几格命中由调用方（智能体）看 `shot.path` 自行判读**。滑块（阿里 / 极验 / 腾讯）、hCaptcha、短信 / 邮箱验证仍未实现。
+
+| 能力 | 命令 / 字段 | 说明 |
+|---|---|---|
+| 读图像面板 | `challenge grid [--restart] [--no-shot] [--shot-dir DIR] [--shot-scale 2]` | 返回 `prompt` / `prompt_lines` / `keyword` / `rows` / `cols` / `tiles[]{index,row,col,selected,local,page}` / `selected` / `verify{local,page}` / `verify_text` / `verify_disabled` / `error_bar` / `error_kind` / `images_ready` / `expired` / `frame{frame_id,node_id,url,quad,rect}` / `round` / `shot{path,scale,width,height,bytes,clip}` / `warnings` / `elapsed_ms`；截图默认 2× 落 `<config>/grid` |
+| 错误条判读 | `grid.error_bar` / `grid.error_kind` | 只回**可见**错误条；`error_kind` 三态：`select_more`（同类少选）/ `incorrect`（上轮判错、站点整组重发）/ `dynamic_more`（动态模式提交时还有新图没看）。`round` 每次面板刷新自增，可判断是否同一轮 |
+| 按格点选 | `challenge pick --tiles <LIST>` | 1-based 格号，容错 `1,6` / `1 6` / `[1,6]` / `1，6`；回包 `clicked[]{index,page,trusted,ms}` / `verify_clicked` / `outcome`（`grid` / `passed` / `failed` / `expired` / `pending`）/ `status{token_ready,detected,need_human}` / `grid`（新面板，`--no-grid` 时为 `null`）/ `elapsed_ms` |
+| 提交验证 | `challenge pick --verify` | 不带格号只提交；`outcome` 是动作结论，不影响 `ok`（`failed` / `expired` 仍 exit 0） |
+| 错误码 | `challenge_no_panel` / `challenge_grid_unavailable` / `challenge_frame_not_found` / `challenge_pick_bad_tiles` / `challenge_pick_out_of_range` / `challenge_pick_nothing` / `challenge_pick_click_failed` | 面板未弹出 / 已过期 / 被隐藏；面板在但读不到格子；连 bframe 都没定位到；格号写法非法（无法解析 / 为 0 / 超过 16 个 / 重复）；格号越界；空选择；点击未发出 |
+| 环境变量 | `ATB_CHALLENGE_GRID_SHOT`(1) / `ATB_CHALLENGE_GRID_SHOT_DIR`(`<config>/grid`) / `ATB_CHALLENGE_GRID_SHOT_SCALE`(2) / `ATB_CHALLENGE_GRID_TIMEOUT_SEC`(8) / `ATB_CHALLENGE_PICK_CONFIRM_MS`(60) / `ATB_CHALLENGE_PICK_SETTLE_MS`(2500) / `ATB_CHALLENGE_GRID_CLEANUP_DAYS`(2) | 截图开关 / 目录 / 倍率，读面板预算，点击确认与提交 settle，截图保留天数 |
+
+### 0.8.0：目标身份、环境快照与长任务可观测性（2026-11-13）
 
 | 能力 | 命令 / 字段 | 说明 |
 |---|---|---|
@@ -63,7 +76,7 @@
 | 诊断自动修复 | `atb doctor --fix [--force]` | 旧 daemon 占端口（netstat/lsof 找 PID；`--force` 才 taskkill，否则只打印命令）、API token 失配（删 `~/.atb/api-token`）、扩展过旧（打印带实际路径的重载指引）；每条输出 `{fix, executed, result}` |
 | 批量抓取 | `atb scrape` | `--urls` 文件/逗号列表（去重）→ 分批后台开页（`--batch`，默认 4）→ 并发执行 JS（`--concurrency`，默认 4）→ 结果写 `--out`（JSONL：`{url, tab_id, ok, data, error, elapsed_ms, attempts, outcome_unknown}`）→ 批完关页 → 失败退避重试（3s/5s/7s，`--retry` 默认 3 轮）→ 摘要；默认每个 URL 只写一条最终记录（诊断「第几次才成功」用 `--record-attempts` 逐次写）；`outcome_unknown` 的 URL 不重试、最终退出码 4；`--batch/--concurrency` 超出 1..=32 退出 2；`--js-file` 缺省取 `{title,url,text(前9000字)}`；全部 CLI 侧编排，复用 open/exec/close，不改 daemon |
 
-### v10 审阅修复后的能力（CLI 0.8.3 / 扩展 5.5.1）
+### v10 审阅修复后的能力（当前 CLI 0.9.0 / 扩展 5.6.0）
 
 | 能力 | 命令/字段 | 说明 |
 |---|---|---|
@@ -89,7 +102,7 @@
 | 能力 | 命令 | 说明 |
 |---|---|---|
 | 命令改名 | `atb` | Cargo `[[bin]]`、clap `name`/`bin_name` 均为 `atb`；npm `bin` 两个名字（`atb` 主、`atb2` 兼容）指向 `npm/bin/atb.js`；配置目录仍为 `~/.atb`（有意不改，避免新旧 daemon 各用一套目录与端口） |
-| 环境变量新前缀 | `ATB_AGENT` / `ATB_EXIT0` / `ATB_IDLE_TTL` / `ATB_NO_DEBUGGER` / `ATB_BIN` / `ATB_HOME` / `ATB_WS_TRUST_MODE` 等 | 新名优先，旧前缀 `AGENT_BROWSER_CLI_*` 继续生效；完整的 65 个 `ATB_*`（56 个用户可见 + 9 个测试/CI）按主题分组列在 README「环境变量」章节 |
+| 环境变量新前缀 | `ATB_AGENT` / `ATB_EXIT0` / `ATB_IDLE_TTL` / `ATB_NO_DEBUGGER` / `ATB_BIN` / `ATB_HOME` / `ATB_WS_TRUST_MODE` 等 | 新名优先，旧前缀 `AGENT_BROWSER_CLI_*` 继续生效；完整的 `ATB_*` 清单按主题分组列在 README「环境变量」章节（测试/CI 专用的单列在最后） |
 | 痕迹审计 | `stealth audit`（默认） | MAIN world 审计站点可读信号，输出 `score`(0-100) / `level`(clean/low/medium/high) / `headline` / `findings[]` / `env` / `self_fixable` / `extension_version` / `extension_ok` / `fixes` |
 | 审计项 scope | `findings[].scope` | `self`=本工具自身（own_globals / own_dom_badge / own_net_hook）；`browser`=启动方式与窗口状态（webdriver / Headless UA / plugins 空 / 窗口 0 / SwiftShader / 时区空 / Notification 权限不一致 / **tab_hidden 后台标签**）；`unknown`=框架残留与被他人改写的 fetch/XHR |
 | 自查清理 | `stealth scrub` | 只清本工具痕迹：先 `__abcNet({action:'reset'})` 还原 fetch/XHR，再删注入全局与角标节点，返回 `restored` / `removed` / `remaining`；不动 `scope:"browser"` |
@@ -99,7 +112,7 @@
 | 挑战页零全局污染 | 自动 | `challenge` 的页面脚本跑在 **MAIN world**（`PAGE_OP_WORLD.challenge = 'MAIN'`），因为判定必须读站点自己挂在页面 `window` 上的全局：`window.turnstile`、`window._cf_chl_opt`、hCaptcha 的 `__hcaptcha_cfg`。ISOLATED world 有独立 window，读这些全局恒为 `undefined`，会稳定误判「没有挑战」。代价是入口 `window.__abcChallenge` 对页面可见，因此必须**不可枚举 + 可配置**（`Object.defineProperty(..., {enumerable:false, configurable:true})`，PG-01）：`Object.keys(window)` 看不到，`delete` 也能成功，`stealth scrub` 不会永远报 `remaining`。旧实现用顶层 `function __abcChallenge(){}`，那是 classic script 的不可删除全局，且可枚举 |
 | 组件在 closed shadow root 里 | `challenge status` 的 `turnstile` | CF 把 Turnstile iframe 挂在页面的 **closed shadow root**：页面 JS 的 `querySelectorAll('iframe')` 恒为 0、`#challenge-stage` 也不存在，但组件其实已经渲染。判据只用 DOM：「CF 挑战页 + 隐藏的 `cf-turnstile-response` 字段 + 无可见 iframe/stage」→ `turnstile.shadow_widget:true`、`interactive:true`，不再误报 `stalled: turnstile_not_rendered` |
 | 硬拦截快速失败 | `challenge wait/solve/auto` | CF 的 `Sorry, you have been blocked`（error 1020/1015）点也点不了、等也不放行，识别到 `kind:"blocked"` 立刻返回 `error_code:"challenge_blocked"` 与处置建议，不再空耗 `--timeout`；`hard_block` 只在 CF 专属证据成立时为 true，普通 403 是 `blocked:true, hard_block:false`（另带 `plain_blocked` 诊断位），不再被误判成硬拦截 |
-| 等待超时按失败 | `challenge wait` | `ok` 跟 `cleared` 走：超时 / `need_human` 回 `ok:false`（`error:"timeout"` / `error_code:"challenge_wait_timeout"`），不再是「`ok:true` + `cleared:false`」；daemon 仍按 `cleared` 判定，并保留 `passed` 语义 |
+| 等待超时按失败 | `challenge wait` | `ok` 跟 `cleared` 走：超时 / `need_human` 回 `ok:false` + 顶层 `error_code:"challenge_timeout"`，不再是「`ok:true` + `cleared:false`」；daemon 仍按 `cleared` 判定，并保留 `passed` 语义 |
 | 卡住时兜底 reload | `challenge wait --reload-after <秒>` | 默认 0 = 不 reload；挑战 cookie 可能已下发、页面脚本没走完时整页 reload 一次再继续等 |
 | 标题误判收敛 | `challenge status` 的 `suspected` | 标题分两档：CF 专属文案（`Just a moment` / `Attention required` / `Verifying you are human` 等）直接判拦截；通用文案（`One more step` / `Access Denied`）只记 `suspected:true` + `signals:title-only-suspect`，必须等到 DOM/脚本实锤（`#challenge-stage` / orchestrate 脚本 / `#sec-if-cpt-container`）才升级，避免把 403 页当验证码页白等一轮 |
 
@@ -116,6 +129,8 @@
 | 挑战失败可诊断 | `reason` / `auto_solve.reason` / `env` / `turnstile` | 没放行时说明**为什么**：`no-widget-frame`（压根没出现组件）、`click-no-effect`（点了但页面毫无反应）、`verifying_not_completed`（点了、页面已进入「正在验证」但 CF 一直不给 token／不跳转）、`widget-removed-no-nav`（组件被摘掉但没跳转）、`turnstile_not_rendered` / `window_not_visible` / `timeout`。`auto_solve` 里带 `clicks` / `evidence` / `tried` / `diag` |
 | 卡死提前收口 | 自动 | 只有「确实没有组件」才报 `turnstile_not_rendered`；组件藏在 closed shadow root 里时不再误判（见上一条）。真的没下发时 10s 收口，不耗满 `--challenge-timeout` |
 | 智能体自己点（兜底） | `challenge widget` / `challenge click --at X,Y` | `widget` 返回组件的 `rect`/`url`/`click{x,y}`（含 local 坐标），`click --at` 按坐标发一次可信鼠标事件并立刻回 status。自动求解失效时不必转人工，三步自查自点：`widget` → `click --at` → `status` |
+| 图像点选：读面板 | `challenge grid [--restart]` | 读 `#rc-imageselect`：`prompt` / `keyword` / `rows` / `cols` / `tiles[]{index,row,col,selected,local,page}` / `selected` / `error_bar` / `expired` / `round`，并落盘面板截图（`shot.path`，默认 2×）。`--restart` 在面板不在时先点 anchor 复选框重开 |
+| 图像点选：点选与提交 | `challenge pick --tiles <LIST> [--verify]` | 按 1-based 格号发可信点击，回包自带新面板（`--no-grid` 关闭）；`--verify` 显式点 VERIFY 并轮询结论。`outcome`：`grid`（继续看新图）/ `passed` / `failed` / `expired` / `pending`。**命中格由调用方看图判读，atb 只负责几何与可信点击** |
 | 点一次就不再碰 | `challenge auto` | 组件出现即点（不预热）；iframe 消失 / src 换新 / 正文变「正在验证」= 点击被接收，立刻停手；3s 内毫无变化才算被吞、允许重点（上限 6 次）。旧实现固定偏移 (30,h/2) + 隔 5s 重点，把组件反复重置 |
 | 别的扩展挡住 CDP | 自动 | 页面里有别的扩展注入的 `chrome-extension://` iframe 时，Chrome 拒绝 `chrome.debugger` attach（"Cannot access a chrome-extension:// URL of different extension"），定位／点击／截图全废。求解器识别这个错误后先摘掉这类 iframe 再重试 attach，`diag` 里记 `step:attach / stripped:<n>` |
 | 窗口最小化修正 | 自动 | `--background` 或窗口被最小化时 `outerWidth=0` / `visibility=hidden`，CF 的 Turnstile 不会执行 → 等待期间发现环境不可见就先 `tabs switch`（不抢焦点）恢复窗口 |
@@ -189,7 +204,7 @@
 | 网络 hook | `net hook [--capture-bodies] [--persist] [--match <pattern>]` / `net log` / `net reset` | 包装 `fetch` 与 `XMLHttpRequest`，记录 URL/方法/状态/耗时；`--persist` 把「库 + 规则」注册成 document_start 注入，**刷新/跳转后自动重装** |
 | 网络 mock | `net mock <片段\|正则> [--status N] [--body JSON] [--method GET] [--abort]` / `net routes` / `net unroute` | 命中规则的 `fetch`/XHR 直接返回伪造响应（或网络错误），不真的发出去；规则按 **profile 共享**，同 profile 的新标签自动继承。默认按子串匹配、相对 URL 先解析成绝对 URL（`fetch('/api/x')` 也能命中 `match:"host/api/x"`），`regex:true` 才按正则；同 (match,method) 规则原位替换以保持优先级 |
 | 网络层拦截 | `net mock <pattern> --engine cdp [--response-status N] [--response-body B] [-H 'k: v']` | 走扩展 `chrome.debugger` 的 `Fetch` 域，能改 **blob / 二进制体**、也能拦 `<img>` / `<script>` / JSONP；不换 body 时用 `continueResponse` 原地放行；CDP 被占用时明确报错且不落库。干净 profile 真机 15 条断言通过（`tests/live_cdp_net.mjs`） |
-| 挑战页/验证码 | `challenge status` / `wait` / `solve` / `auto` / `widget` / `click` / `focus`；`open --challenge` 默认 auto | 识别 CF/Cloudflare Turnstile/reCAPTCHA/hCaptcha/PerimeterX/Akamai/DataDome/AWS WAF 与通用验证码，滑块/点选类（阿里云 noCaptcha、极验、腾讯防水墙、顶象、数美）单独标 `kind:"slider"`；`open --challenge auto` 命中后先主动求解（元素驱动、带轨迹点击）再等 token/跳转；`challenge solve` 手动跑同一路径，`auto` 只求解一次，`wait` 只等待。失败时 `widget` 拿坐标、`click --at` 由智能体自己点，`focus` 才是转人工；`--reload-after <秒>` 卡住时整页 reload 一次再等。`open` 命中挑战页时结果里带 `challenge` 字段 |
+| 挑战页/验证码 | `challenge status` / `wait` / `solve` / `auto` / `widget` / `click` / `focus` / `grid` / `pick`；`open --challenge` 默认 auto | 识别 CF/Cloudflare Turnstile/reCAPTCHA/hCaptcha/PerimeterX/Akamai/DataDome/AWS WAF 与通用验证码，滑块/点选类（阿里云 noCaptcha、极验、腾讯防水墙、顶象、数美）单独标 `kind:"slider"`；`open --challenge auto` 命中后先主动求解（元素驱动、带轨迹点击）再等 token/跳转；`challenge solve` 手动跑同一路径，`auto` 只求解一次，`wait` 只等待。失败时 `widget` 拿坐标、`click --at` 由智能体自己点，`focus` 才是转人工；`--reload-after <秒>` 卡住时整页 reload 一次再等。`open` 命中挑战页时结果里带 `challenge` 字段 |
 | 请求改写 | `net mock <pattern> --request-header 'x-a: 1' --request-body JSON` | 放行真实请求，但按规则改请求头 / 请求体（GET/HEAD 不写 body）；日志标记 `request_rewritten` |
 | 响应改写 | `net mock <pattern> --response-status 201 --response-body JSON [-H 'x-a: 1']` | 放行真实请求后替换状态码 / 响应体 / 响应头；**fetch 与 XHR 都可靠**（XHR 走访问器接管，与页面监听器注册顺序无关），支持 `text` / `json` / `arraybuffer` / `document` / `blob`（blob 需规则显式给 body） |
 | 结果限流 | `exec --max-bytes N` | 返回值超限时给截断预览（`truncated:true`），避免一条命令塞满上下文 |
@@ -256,8 +271,8 @@
 - `status`：`extension.stale` / `warning` 直说浏览器里跑的是不是最新扩展。
 - `stealth`：`extension_ok` 判定扩展是否 ≥ 5.0.0，false 时附 `fixes`（覆盖扩展目录 + 重新加载）。
 - `doctor`：`extension_fresh` 等检查项。
-- daemon 发现扩展版本落后会主动发 `management.reload`（同版本只发一次）。
-- 扩展每 60 秒比对 `background.js` 哈希，磁盘有改动且空闲时自我重载。
+- daemon 发现扩展版本落后会主动发 `selfReload`（同版本只发一次；5.6.0 起扩展自带该命令，旧扩展回 `Unknown cmd`，`management.reload` 通道已随 SEC-09 停用）。
+- 扩展每 60 秒比对部署指纹（`.atb-build.json` 的整包 digest：manifest + 全部 js/html/css；无指纹文件的老目录退回只哈希 `background.js`），磁盘有改动且空闲时自我重载。
 - `status` / `tabs` / `browsers` 的 `browser_label` 带品牌与完整版本（`Chrome 156.0.8078.79 · Windows · #cac3`），多浏览器并行时可直接区分。
 - popup 有「连接状态 / 数据 / 设置」三段，右上角进入管理页面（`options.html`）：端口、token、信任档位、主题、弹窗宽度、间距、角标开关、Cookie 与诊断；「运行版本」与「重新加载扩展」在设置段里。
 - 诊断命令：`injectProbe`（三种注入路径）、`selfCheck`（哈希基线/定时器状态）。
@@ -310,6 +325,19 @@
 - 扩展侧对同一标签的命令是并发的（`onmessage` 不串行 await），12 条并发仍 47 ms。
 - 隐藏标签页的 `setTimeout` 会被 Chrome 节流，所以等待都放进页面里由 MutationObserver 驱动；`wait --js` 的非 DOM 条件再由 `setInterval` 兜底（后台会被节流到 1s，DOM 类条件不受影响）。
 
+### 图像点选基线（0.9.0，Edge 159 / 扩展 5.6.0）
+
+真实环境（Google reCAPTCHA v2 demo，daemon warm）：
+
+| 动作 | 实测 |
+| --- | --- |
+| `challenge grid --restart`（点勾选框 + 等面板 + 截图） | 约 1.4s |
+| `challenge grid`（面板已在） | 0.4 ~ 0.5s |
+| `challenge pick --tiles 5,6`（2 格 + 回读 + 截图） | 约 0.8s |
+| `challenge pick --verify`（settle 轮询到 token 即返回） | 0.7 ~ 2.6s |
+
+通过证据：`token_ready:true`、页面 `g-recaptcha-response` 长度 2532。
+
 ---
 
 ## 3. 下一步（按投入产出排序）
@@ -346,6 +374,7 @@
 
 **设计边界**
 
+- **reCAPTCHA v2 图像点选只提供原语**：atb 负责面板几何、截图、可信点击与回读，命中哪些格由调用方（智能体）视觉判读；滑块（阿里 / 极验 / 腾讯）、hCaptcha、短信 / 邮箱验证仍未实现。
 - 一个浏览器 profile 一条 WebSocket：命令在扩展内并发处理，但共用一条连接，极端并发下会排队。
 - `@e` 引用会跨导航自动重定位（role+name 匹配，最多扫 600 个可操作元素）；如果新页面上同名元素有多个，可能命中第一个而非原来那个；带 `--tab` 的引用不能跨标签复用。
 - 无 eval 通道只覆盖固定操作；`exec` 任意 JS、读取页面变量在 CSP 页面仍然不可用。
@@ -355,7 +384,7 @@
 - 批量操作失败不重试。`run` 遇错后不再执行后续步骤；`batch` 遇错时只停尚未开始的步骤（已运行的收尾），被跳过的步骤标 `skipped:true`，默认不跑完整批——要全部跑完需在步骤文件写 `"stop_on_error": false`。
 - `wait --js` 的谓词在页面内反复求值：DOM 频繁变更的页面上约 60~80 次/秒（受事件循环批次限制），谓词要保持轻量（`querySelector` / 读全局变量），不要在里面做全量遍历或重计算；精确控制频率可以用 `--interval`。
 
-**0.8.3 与 0.8.3 新增边界**
+**0.9.0 新增边界**
 
 - **`wait --network-idle` 只统计等待开始后的 fetch/XHR**：不 hook WebSocket / EventSource（没有天然完成语义），也不统计图片 / 脚本 / 样式等资源；等待开始前已在途的请求不可见。`screenshot --network-idle` 同源。
 - **整页截图的 fixed/sticky 仍可能在底部重复**：CDP `captureBeyondViewport` 是浏览器侧合成，固定/吸底元素可能多出现一次；扩展无法消除（拼图通道则会在每屏重复）。回包用 `sticky_artifacts:"possible"` / `hint` 明示。

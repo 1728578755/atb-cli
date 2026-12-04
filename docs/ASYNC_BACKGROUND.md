@@ -59,7 +59,7 @@ atb open https://example.com --focus
 
 支持异步（提交后立刻返回 `job_id`）：
 
-`exec`、`read`、`find`、`scan`、`snapshot`、`cookies`、`frames`、`click`、`mouse-click`、`fill`、`send-keys`、`hover`、`select`、`check`、`scroll`、`upload`、`inject`、`wait`、`screenshot`、`save-pdf`。
+`exec`、`back`、`reload`、`read`、`find`、`scan`、`snapshot`、`cookies`、`frames`、`click`、`mouse-click`、`fill`、`send-keys`、`hover`、`select`、`check`、`scroll`、`upload`、`inject`、`wait`、`screenshot`、`save-pdf`。
 
 不支持异步，带 `--async` 一律 `unsupported_flag` + 退出码 2（清单与 `src/cli/mod.rs::reject_async_if_unsupported` 及各命令入口的 `reject_async_if_set` 一致）：
 
@@ -69,6 +69,7 @@ atb open https://example.com --focus
 | 管道 / 批处理 | `run`、`batch`、`scrape`、`broadcast` |
 | 网络 / 下载 | `net`、`network`、`console`、`downloads`、`download`、`download-wait` |
 | 挑战 / 痕迹 | `challenge`、`stealth` |
+| 其它 | `env`、`extensions`、`measure`、`userscript`、`use`、`focus` |
 | 任务 / 运维 | `job`、`status`、`doctor`、`capabilities`、`logs`、`launch`、`restart`、`stop`、`daemon`、`set-extension-port`、`schema` |
 | 配置 | `profile-label`、`install-skill`、`trust-extension` |
 
@@ -165,7 +166,7 @@ atb run steps.json
 }
 ```
 
-- 支持 `exec / scan / snapshot / click / mouse-click / fill / send-keys / upload / screenshot / save-pdf`。
+- 支持 `exec / hover / select / check / uncheck / scroll / focus / scan / read / find / inject / frames / downloads / net / action / wait / cookies / snapshot / click / fill / mouse-click / send-keys / upload / screenshot / save-pdf`。
 - 默认遇错即停（`stopped_at` 标记位置），`--continue-on-error` 可继续。
 - 返回逐步结果：`{ok, count, total, stopped_at, steps:[{index, op, ok, elapsed_ms, result|error}]}`。
 

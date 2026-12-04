@@ -34,4 +34,12 @@ npm/platform/
 
 # Local visual-regression screenshots (not shipped)
 .ui-shots/
+
+# npm 依赖
 node_modules/
+
+# 扩展部署元数据：deploy-extension.mjs 在**目标目录**生成，描述的是「这台机器上
+# 那次部署」，不是源码。提交它会让克隆下来的人以为扩展已经部署过。
+.atb-build.json
+.atb-deployed.json
+.atb-tmp-*

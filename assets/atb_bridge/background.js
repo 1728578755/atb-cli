@@ -1703,13 +1703,24 @@ async function handleExtMessage(msg, sender) {
   if (msg.cmd === 'cancel') {
     return await handleCancelCommand(msg);
   }
-  // SEC-09：management / contentSettings 的处理器已删除（对应权限也从 manifest 移除）。
+  // daemon 在「扩展版本落后于随包版本」时会请求重载（见 sessions.rs 的
+  // request_extension_reload）。SEC-09 移除的是**强制** management 权限与
+  // `management.reload` 重载通道（management 只作为 optional 权限保留，供 `atb extensions`
+  // 只读列举），旧的 `cmd:"management", method:"reload"` 因此恒返回 permission_removed，
+  // 于是「改完扩展文件自动生效」这条链路静默断了：升级后必须手动去 edge://extensions
+  // 点重载，否则新页面脚本永远不生效（2026-12-03 实测：challenge grid 一直报
+  // 「未知 action」，而文件早就部署好了）。这里给 daemon 一条自报通道。
+  if (msg.cmd === 'selfReload') {
+    return await handleSelfReload();
+  }
+  // SEC-09：management 的 reload 通道与 contentSettings 处理器已删除（强制 management
+  // 权限也从 manifest 移除；management 仍以 optional 权限存在，仅供 atb extensions 只读列举）。
   // 这里保留显式失败而不是落到「Unknown cmd」，避免旧脚本把它当成拼写错误。
   if (msg.cmd === 'management' || msg.cmd === 'contentSettings') {
     return {
       ok: false,
       error_code: 'permission_removed',
-      error: `${msg.cmd} 已停用：扩展不再声明 management / contentSettings 权限，既不枚举也不改扩展与站点设置`,
+      error: `${msg.cmd} 已停用：管理类通道不再提供（management 只保留可选权限供 atb extensions 只读列举；重载改用 selfReload）`,
       hint: '改用 atb open/click/exec 等受控能力；确实需要时可自行构建带额外权限的扩展'
     };
   }
@@ -1835,6 +1846,23 @@ async function handleSetProfileLabel(msg) {
       browserId,
       profileId,
       profileLabel
+    }
+  };
+}
+
+/// daemon 请求重载扩展：先回包再 reload。
+///
+/// `chrome.runtime.reload()` 会立刻切断消息通道，同步调用的话调用方只会看到
+/// "message port closed"。忙时（有在途命令）由 `reloadWhenIdle` 自己排期重试，
+/// 这里只回「排上了没有」，不假装已经重载完成。
+async function handleSelfReload() {
+  const scheduled = reloadWhenIdle('daemon-request');
+  return {
+    ok: true,
+    data: {
+      scheduled: scheduled,
+      pending_commands: commandInFlight,
+      note: scheduled ? '扩展将重载' : '有命令在途，已排期重试重载'
     }
   };
 }
@@ -4410,7 +4438,7 @@ async function handleCaptureFullPage(msg) {
 /// 用途：CDP 被拒时直接告诉用户「关掉哪个扩展」，而不是让他去猜。
 /// 这是诊断辅助，任何失败都返回空列表——不能让排查工具本身变成新的故障点。
 /// BG-15：失败必须显式降级（degraded + warnings），否则「查不到」会被误读成「没有阻塞扩展」。
-/// SEC-09：不再调用 chrome.management.get 反查名字（权限已移除），只回 id + src。
+/// SEC-09：不再调用 chrome.management.get 反查名字（management 仅可选、可能未授权），只回 id + src。
 const BLOCKING_EXTENSION_LIMIT = 10;
 async function handleBlockingExtensions(msg) {
   const warnings = [];

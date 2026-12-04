@@ -41,6 +41,27 @@ pub(crate) struct ChallengeRequest {
     pub(crate) profile: Option<String>,
     #[serde(alias = "frameId")]
     pub(crate) frame_id: Option<i64>,
+    /// action=grid / pick：是否落盘面板截图。None 表示按 `ATB_CHALLENGE_GRID_SHOT` 取默认。
+    #[serde(default)]
+    pub(crate) shot: Option<bool>,
+    /// 截图目录。空/None 时按 `ATB_CHALLENGE_GRID_SHOT_DIR` → `<配置目录>/grid` 依次回退。
+    #[serde(default, alias = "shotDir")]
+    pub(crate) shot_dir: Option<String>,
+    /// 截图放大倍数。None 表示按 `ATB_CHALLENGE_GRID_SHOT_SCALE`（默认 2）。
+    #[serde(default, alias = "shotScale")]
+    pub(crate) shot_scale: Option<f64>,
+    /// action=grid：面板不在时先点一次勾选框再读（面板过期后的复位路径）。
+    #[serde(default)]
+    pub(crate) restart: Option<bool>,
+    /// action=pick：要点的格号（1 基），顺序即点击顺序。
+    #[serde(default)]
+    pub(crate) tiles: Option<Vec<u32>>,
+    /// action=pick：点完是否立刻提交。
+    #[serde(default)]
+    pub(crate) verify: Option<bool>,
+    /// action=pick：是否回读新面板。None 表示 true（省一次往返的关键）。
+    #[serde(default, alias = "withGrid")]
+    pub(crate) with_grid: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -873,6 +894,13 @@ pub(crate) async fn challenge_auto_solve(
         diag.append(&mut frame_attempts);
     }
 
+    // 失败归因要按 vendor 分开写（见下面 hint）：先把厂商名取出来，
+    // `last_status` 随后会被移进回包，之后再取就借不到了。
+    let vendor = last_status
+        .get("vendor")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
     json!({
         "solved": false,
         "attempted": clicks > 0,
@@ -896,7 +924,13 @@ pub(crate) async fn challenge_auto_solve(
         "hint": if frame_scoped {
             "该挑战在 iframe 内（--frame）：当前实现只在主框架做几何定位与点击，无法保证点到的是同一个元素，因此没有自动点击。请人工处理，或去掉 --frame 后用 `challenge widget` 取主文档坐标"
         } else if accepted.is_some() {
-            "点击已被 Turnstile 接收（组件被摘掉/替换，或页面进入「正在验证」），但 CF 一直没给出 token 或跳转：这是服务端判定，客户端点多少次都一样。可先换出口 IP / 稍后重试，或用 `challenge widget` 看组件当前状态"
+            // 归因必须按 vendor 说人话。旧文案一律当成 Cloudflare/Turnstile，
+            // 在 reCAPTCHA 上会把人引去查一个根本不存在的 CF token（实测误导过一轮排查）。
+            match vendor.as_str() {
+                "recaptcha" => "勾选框点击已被接收，但 Google 没下发 token：reCAPTCHA 判定这次交互不可信（出口 IP / 环境 / 行为），点多少次都一样。图像面板可用 `atb challenge grid` 读格 → `atb challenge pick --tiles` 逐轮点选；勾选框这条路可以换出口 IP 后重试",
+                "hcaptcha" => "勾选框点击已被接收，但 hCaptcha 没下发 token：这是服务端判定，客户端重复点无效。换出口 IP 或稍后重试，也可以先 `challenge widget` 看一下组件当前状态",
+                _ => "点击已被 Turnstile 接收（组件被摘掉/替换，或页面进入「正在验证」），但 CF 一直没给出 token 或跳转：这是服务端判定，客户端点多少次都一样。可先换出口 IP / 稍后重试，或用 `challenge widget` 看组件当前状态",
+            }
         } else if saw_widget {
             "组件在、也点过，但页面完全没有反应：确认窗口是否真的可见（--challenge focus），或组件已被站点改成需要滑块等交互"
         } else {
@@ -928,10 +962,19 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
         .to_lowercase();
     if !matches!(
         action.as_str(),
-        "status" | "detect" | "wait" | "solve" | "focus" | "auto" | "click" | "widget"
+        "status"
+            | "detect"
+            | "wait"
+            | "solve"
+            | "focus"
+            | "auto"
+            | "click"
+            | "widget"
+            | "grid"
+            | "pick"
     ) {
         return Err(anyhow!(
-            "challenge: 未知 action {action}（可选 status / wait / solve / auto / click / widget / focus）"
+            "challenge: 未知 action {action}（可选 status / wait / solve / auto / click / widget / focus / grid / pick）"
         ));
     }
     let session_key = select_tab(
@@ -943,6 +986,12 @@ pub(crate) async fn challenge_value(state: &AppState, req: ChallengeRequest) -> 
         ),
     )
     .await?;
+
+    // 图像点选（reCAPTCHA v2 九宫格）走独立链路，见 `challenge_grid.rs`。
+    // 放在 focus 之前：`grid` 不需要切前台，也不该被下面的等待状态机接管。
+    if matches!(action.as_str(), "grid" | "pick") {
+        return Ok(challenge_grid_dispatch(state, &session_key, &req, &action).await);
+    }
 
     if action == "focus" {
         // CHL-18：`focus` 在旧的单一字段里同时承担「允许抢系统焦点」与
@@ -1703,6 +1752,20 @@ fn is_extension_channel_unavailable(message: &str) -> bool {
     MARKERS.iter().any(|marker| message.contains(marker))
 }
 
+/// 判断「扩展里跑的还是旧版页面脚本」。
+///
+/// 症状很具体：通道正常、pageOp 也执行了，但页面脚本不认识新 action
+/// （`challenge: 未知 action grid`）。此时唯一可用的通道是 daemon 内嵌的那份脚本 ——
+/// 它随 CLI 一起编译，天然是最新的。
+///
+/// 不认这个症状的代价实测过：改完 `assets/page_challenge.js` 并部署到扩展目录后，
+/// 浏览器里跑的还是加载那一刻的旧副本，新命令永远报「未知 action」，而扩展自更新
+/// 又要等它自己的自检闹钟（且忙时会一直顺延）。把「脚本过旧」当成可回落条件，
+/// 升级 CLI 就能立刻用上新能力，不必先手动去 edge://extensions 点重载。
+fn is_stale_page_script(message: &str) -> bool {
+    message.contains("未知 action") || message.contains("unknown action")
+}
+
 pub(crate) async fn challenge_page_call(
     state: &AppState,
     session_key: &str,
@@ -1727,13 +1790,20 @@ pub(crate) async fn challenge_page_call(
     .await
     {
         Ok(payload) => return Ok(payload),
-        // 只有「扩展根本不支持这个 op / 连不上」才退回 eval。以前是**任何** Err 都退，
-        // 于是 exec_timeout（挑战页导航期间是常态）、执行上下文被销毁、扩展抖动
-        // 全都会把整轮等待变成 MAIN world 注入 —— 而注入痕迹站点读得到，实测会让
-        // CF 卡在「正在验证」再也放行不了（B-04）。超时应当重试扩展通道，
-        // 不该换一条更危险的通道。
-        Err(err) if is_extension_channel_unavailable(&err.to_string()) => {
-            eprintln!("challenge: 扩展通道不可用（{err}），退回 eval 读取挑战状态");
+        // 只有「扩展根本不支持这个 op / 连不上 / 页面脚本还是旧版」才退回 eval。
+        // 以前是**任何** Err 都退，于是 exec_timeout（挑战页导航期间是常态）、
+        // 执行上下文被销毁、扩展抖动全都会把整轮等待变成 MAIN world 注入 ——
+        // 而注入痕迹站点读得到，实测会让 CF 卡在「正在验证」再也放行不了（B-04）。
+        // 超时应当重试扩展通道，不该换一条更危险的通道。
+        //
+        // 「页面脚本过旧」是 2026-12-03 新增的第三类：扩展文件更新后浏览器里跑的
+        // 仍是加载那一刻的副本，新 action 会回「未知 action」。这条必须回落，
+        // 否则升级 CLI 后必须先手动重载扩展，`challenge grid` 之类的新命令一律不可用。
+        Err(err)
+            if is_extension_channel_unavailable(&err.to_string())
+                || is_stale_page_script(&err.to_string()) =>
+        {
+            eprintln!("challenge: 扩展通道不可用或页面脚本过旧（{err}），退回 eval 读取挑战状态");
         }
         Err(err) => return Err(err),
     }

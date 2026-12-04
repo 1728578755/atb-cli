@@ -10,7 +10,7 @@
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.3-orange" alt="release v0.8.3"></a>
+  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.9.0-orange" alt="release v0.9.0"></a>
   <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
@@ -77,7 +77,7 @@ atb status
 | 页面操作 | `atb snapshot` / `atb measure` | 生成 `@e1` 引用；量测元素 rect、computed style 与 shadow 路径 |
 | 脚本与批处理 | `atb exec` / `atb inject` / `atb userscript` / `atb scrape` | 执行 JS、多文件拼接、GM 兼容注入、油猴安装页、跨标签批量抓取 |
 | 网络与调试 | `atb net` / `atb console` / `atb downloads` | 抓请求、mock 响应、console 历史与跟随、下载监听 |
-| 挑战与痕迹 | `atb challenge` / `atb stealth` | 挑战页识别与主动求解；痕迹审计与清理 |
+| 挑战与痕迹 | `atb challenge` / `atb stealth` | 挑战页识别与主动求解、reCAPTCHA 图像点选（grid / pick）；痕迹审计与清理 |
 | 多浏览器与运维 | `atb browsers` / `atb extensions` / `atb doctor` / `atb logs` | 多浏览器 / Profile 选择、已安装扩展、诊断与日志 |
 
 ## 安装
@@ -105,7 +105,7 @@ cargo build --release
 1. 从 [最新 Release](https://github.com/1728578755/atb-cli/releases/latest) 下载 `chrome-extensions.zip`，解压到一个固定目录（zip 根目录就是扩展文件，`manifest.json` 直接在该目录里），或直接用仓库里的 `assets/atb_bridge`。
 2. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启开发者模式，点「加载已解压的扩展程序」，选中直接含 `manifest.json` 的那一层目录。
 3. 浏览器里至少留一个正常网页标签页，不要只停在 `about:blank` 或 `chrome://`。
-4. **本版本需要扩展 5.5.1**。覆盖扩展目录后，daemon 在下次握手时会让扩展自动重载；daemon 未运行就到扩展管理页手动点「重新加载」——只覆盖文件不重载，页面里跑的还是旧代码。
+4. **本版本需要扩展 5.6.0**。覆盖扩展目录后，daemon 在下次握手时会让扩展自动重载；daemon 未运行就到扩展管理页手动点「重新加载」——只覆盖文件不重载，页面里跑的还是旧代码。
 5. 点工具栏的 ATB 图标打开弹窗：顶部是连接状态，下面分「状态 / 数据 / 设置」。右上角齿轮进入**管理页面**（也可从 `chrome://extensions` → 详情 → 扩展程序选项 打开），可改端口、token、信任档位、主题、弹窗宽度与间距，并查看 Cookie、心跳与自检结果。要用 `atb extensions` 时，到管理页「关于 → 高级权限」点击授权 `management`；这是可选权限，未授权时命令返回 `permission_required`。授权成功后扩展会自动重载一次（MV3 Service Worker 需要重载才能拿到 `management` API），页面刷新后即可运行。
 
 ### 验证
@@ -157,23 +157,24 @@ WSL 需 `WSL 2.0.0+`，建议 Windows 11 22H2+ 并在 `.wslconfig` 开 `networki
 
 ### 协议
 
-三个版本必须配套：CLI ↔ daemon 的 API 协议（当前 **5**）、扩展消息协议（当前 **4**）、扩展文件版本（当前 **5.5.1**）。`atb status` 的 `compatibility` 字段会同时给出期望值与实际值，不配套时带 `fixes[]`。
+三个版本必须配套：CLI ↔ daemon 的 API 协议（当前 **5**）、扩展消息协议（当前 **4**）、扩展文件版本（当前 **5.6.0**）。`atb status` 的 `compatibility` 字段会同时给出期望值与实际值，不配套时带 `fixes[]`。
 
-### 0.8.3 / 扩展 5.5.1 的新增能力
+### 0.9.0 / 扩展 5.6.0 的新增能力
 
-0.8.2 的主包未发布，0.8.3 把 0.8.2 的全部能力与一处「挑战超时归因」修复一起发布（没有新增命令，也没有协议变更）。
+0.9.0 新增 reCAPTCHA v2 图像点选（`challenge grid` / `challenge pick`）；0.8.2 的主包未发布，其全部能力与「挑战超时归因」修复已在上一补丁版一起发布（没有新增命令，也没有协议变更）。
 
+- **`challenge grid` / `challenge pick`**：reCAPTCHA v2 图像点选。`grid` 读面板（`prompt` / `keyword` / `rows` / `cols` / `tiles[]` / `selected` / `error_bar` / `expired`）并落盘截图（`shot.path`）；`pick` 按 1-based 格号发可信点击，回包会重新读一次面板（这时可能仍是原图 + 已选对勾，换图未必立刻发生），`--verify` 显式提交并轮询 `outcome`。命中格由智能体看截图判读。
 - **`wait --until` / `--poll`**：`--until 'js:<表达式>' | 'selector:<CSS>' | 'text:<文本>'` 合并三种条件（裸串按 JS），`--poll` 用毫秒写轮询间隔（`250` = `--interval 0.25`）；与专用开关互斥，冲突报 `unsupported_combination`。
 - **`mouse-click --at X,Y`**：按页面视口坐标（CSS px）发真实鼠标事件，与 `<target>` 二选一；`--at` 不支持 `--frame`。
 - **`tabs` 空列表带 `warning_code`**：`no_matching_tabs` / `no_target_tabs` / `extension_disconnected`（桥未连接时 `retryable:true`）。
 - **`read` 多目标默认短预算**：不写 `--timeout` 时每目标按 `ATB_MULTI_READ_TIMEOUT_SEC`（默认 10 秒）独立计时。
 - **`@eN` 引用持久化**：快照引用元数据默认落 `~/.atb/snapshot-refs.json`，daemon 重启后可按 role+name 恢复；只存 URL 摘要，不存输入值与凭证。
 - **`exec --force-run`**：后台标签页改走 CDP `Runtime.evaluate`，不依赖页面定时器、不自动切前台。
-- **`fill` 回读校验**：写入后默认回读，不一致返回 `fill_mismatch`（exit 1），不再假成功；扩展 5.5.1 新增只读 `readValue` 供二次校验。
+- **`fill` 回读校验**：写入后默认回读，不一致返回 `fill_mismatch`（exit 1），不再假成功；扩展提供只读 `readValue` 供二次校验。
 - **`atb batch` 修复**：此前每条命令都被 HTTP 422 拒绝（daemon 的 `BatchRequest` 缺 `stop_on_error` 又 `deny_unknown_fields`），现在按「遇错即停、已运行步骤正常收尾」执行。
 - **请求耗时 `timing`**：`exec` / `read` / 多目标回包带 `http_ms`，冷启动时另带 `daemon_boot_ms`。
 
-#### 0.8.0 起累积的能力（含扩展 5.5.1）
+#### 0.8.0 起累积的能力（含扩展 5.6.0）
 
 顶层命令从 55 个增加到 **61** 个：新增 `focus`、`use`、`env`、`extensions`、`measure`、`userscript`。
 
@@ -198,7 +199,7 @@ WSL 需 `WSL 2.0.0+`，建议 Windows 11 22H2+ 并在 `.wslconfig` 开 `networki
 | `tabs --limit 0` | 表示不截断；`tabs_count` 仍是原始总数 |
 | `logs` | 输出 JSON：`{ok, lines[], path, truncated}` |
 | WS 信任档位 | `ATB_WS_TRUST_MODE=compat\|whitelist\|token\|both`，默认 `compat`；共用机器建议 `both` |
-| 扩展界面 | popup 分「状态 / 数据 / 设置」，右上角进入管理页面：主题（跟随系统 / 浅色 / 深色）、弹窗宽度（340 / 420 / 560）、间距、角标开关、token 与信任档位、Cookie 与诊断；设置存在 `storage.local`，两个入口实时同步 |
+| 扩展界面 | popup 分「状态 / 数据 / 设置」，右上角进入管理页面：主题（跟随系统 / 浅色 / 深色）、弹窗宽度（340 / 420 / 560）、间距、角标开关、token 与信任档位、Cookie 与诊断；设置存在 `storage.local`，两个入口实时同步；在标签页打开 `popup.html?page=1`（管理页的预览入口）时按 900px 列布局渲染 |
 
 ## 常用工作流
 
@@ -347,10 +348,13 @@ atb challenge status                         # 看是否仍在挑战页、组件
 atb challenge solve --timeout 120            # 手动再跑一次主动求解
 atb challenge widget                         # 求解失败：拿组件坐标
 atb challenge click --at 320,410             # 智能体自己点，不需要人工
-atb challenge focus                          # 只有图片/短信等必须人做的验证才转人工
+atb challenge grid --restart                 # reCAPTCHA 图像点选：读面板 + 截图（回包给 prompt / tiles / shot.path）
+atb challenge pick --tiles 5,6               # 按格号点选；回包会重读一次面板（不一定已换图）
+atb challenge pick --verify                  # 当前面板没有命中格后提交验证
+atb challenge focus                          # 只有滑块/短信等必须人做的验证才转人工
 ```
 
-`open` 与 `challenge solve` 不是干等：它们会定位挑战组件、用带轨迹的可信鼠标事件点击，再等 token 或跳转。求解失败时，智能体可以用 `widget` + `click --at` 自己兜底；`challenge wait` 才是纯等待，`focus` 是最后的人工通道。细节见 [docs/ANTI_DETECTION_AND_CHALLENGE.md](./docs/ANTI_DETECTION_AND_CHALLENGE.md)。
+`open` 与 `challenge solve` 不是干等：它们会定位挑战组件、用带轨迹的可信鼠标事件点击，再等 token 或跳转。求解失败时，智能体可以用 `widget` + `click --at` 自己兜底；`challenge wait` 才是纯等待，`focus` 是最后的人工通道。reCAPTCHA v2 图像点选走 `grid` → `pick` 循环：atb 负责几何、截图与可信点击，**命中哪些格由智能体看 `shot.path` 判读**。细节见 [docs/ANTI_DETECTION_AND_CHALLENGE.md](./docs/ANTI_DETECTION_AND_CHALLENGE.md)。
 
 ## 命令速查
 
@@ -404,6 +408,9 @@ atb downloads --limit 10
 
 # 挑战与痕迹
 atb challenge status
+atb challenge grid --restart
+atb challenge pick --tiles 5,6
+atb challenge pick --verify
 atb stealth audit
 atb stealth scrub
 
@@ -432,7 +439,7 @@ atb logs --tail 100
 | `4` | 结果未知 | 动作可能已执行；带同一个 `--idempotency-key` 重发 |
 | `130` | 任务被取消 | `job wait` 等到 `cancelled` |
 
-0.8.3 新增错误码（都带 `hint`）：
+自 0.8.0 起新增的错误码（都带 `hint`）：
 
 | error_code | 含义 | 怎么处理 |
 | --- | --- | --- |
@@ -454,14 +461,14 @@ atb logs --tail 100
 
 | 项 | 值 |
 | --- | --- |
-| CLI / daemon | `0.8.3` |
+| CLI / daemon | `0.9.0` |
 | CLI ↔ daemon API 协议 | `5` |
 | 扩展消息协议 | `4` |
-| 扩展文件版本 | `5.5.1` |
+| 扩展文件版本 | `5.6.0` |
 | 最低 Chrome | `120` |
 
-- 当前版本：`0.8.3`
-- 配套扩展：`5.5.1`（显示名 `ATB`）
+- 当前版本：`0.9.0`
+- 配套扩展：`5.6.0`（显示名 `ATB`）
 
 ```bash
 atb status
@@ -500,7 +507,7 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 
 ## 环境变量
 
-所有阈值、档位与开关都能用 `ATB_*` 显式调参；旧前缀 `AGENT_BROWSER_CLI_*` 仍兼容，新名优先。下表是用户可见的 70 个，测试/CI 专用的 9 个单列在最后。
+所有阈值、档位与开关都能用 `ATB_*` 显式调参；旧前缀 `AGENT_BROWSER_CLI_*` 仍兼容，新名优先。下表是用户可见的 80 个，测试/CI 专用的 9 个单列在最后。
 
 ### 身份与运行位置
 
@@ -526,6 +533,13 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 | `ATB_HTTP_SLACK_SEC` | 10 | CLI HTTP 超时在业务超时上追加的余量 |
 | `ATB_CHALLENGE_MAX_IFRAMES` | 8 | 单次挑战探测处理的 iframe 数（1–64） |
 | `ATB_CHALLENGE_CLICK_TIMEOUT_SEC` | 8 | 挑战坐标点击整条链的硬上限 |
+| `ATB_CHALLENGE_GRID_SHOT` | `1` | `challenge grid` / `pick` 是否把面板截图落盘（0 关闭） |
+| `ATB_CHALLENGE_GRID_SHOT_DIR` | `<配置目录>/grid` | 面板截图目录（空串表示用默认目录） |
+| `ATB_CHALLENGE_GRID_SHOT_SCALE` | `2` | 面板截图放大倍数（1.0–4.0） |
+| `ATB_CHALLENGE_GRID_TIMEOUT_SEC` | `8` | `challenge grid` 的默认总预算（1–60 秒） |
+| `ATB_CHALLENGE_PICK_CONFIRM_MS` | `60` | 点完一格 / 提交后等页面反应的时间（0–2000 毫秒） |
+| `ATB_CHALLENGE_PICK_SETTLE_MS` | `2500` | 提交后等结论的轮询窗口（0–15000 毫秒） |
+| `ATB_CHALLENGE_GRID_CLEANUP_DAYS` | `2` | 面板截图保留天数（0 = 不清理，0–30） |
 | `ATB_DIAG_DEPTH` | 3 | 诊断里保留的底层错误条数（0–20） |
 
 ### 文件与产物
@@ -665,10 +679,11 @@ atb install-skill                # 主目录 ~/.agents/skills/atb；五个 Agent
 
 明确的事：
 
+- 没有 Windows ARM64（`win32-arm64`）与 Alpine / musl 的预编译包，需按「源码构建」自编译。
 - 调试横幅是 Chrome 自己的 UI，运行时去不掉；唯一开关是启动参数，只能通过 `atb launch --restart` 重开浏览器生效。
 - 不接管 Firefox / Safari，只支持 Chromium 系浏览器加扩展。
 - 指纹伪装（改 UA / canvas / WebGL / 硬件值）尚未实现，列入未来工作；stealth 当前只清除本工具写入页面的内容。
-- 能自动处理的是 JS 挑战和可点击的 Turnstile；图片点选、滑块、短信/邮箱验证尚未实现，列入未来工作。
+- 能自动处理的是 JS 挑战和可点击的 Turnstile；reCAPTCHA v2 图像点选已实现（`challenge grid` + `pick`，由智能体看图判读，atb 负责几何与可信点击）。滑块（阿里 / 极验 / 腾讯）、hCaptcha、短信/邮箱验证尚未实现，列入未来工作。
 - 后台标签页会暂停 `requestAnimationFrame` / `IntersectionObserver` 并节流定时器；懒加载、动画、可见性判断需要先 `atb focus`，命令响应里的 `tab_hidden` / `timers_throttled` 就是提示。
 - 整页截图使用 CDP `captureBeyondViewport` 时，`position:fixed/sticky` 元素仍可能在底部重复；逐屏拼接则会在每屏重复。这是浏览器渲染限制，不是裁剪错误。
 - 扩展桥断开时无法操作任何标签页。

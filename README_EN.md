@@ -10,7 +10,7 @@ Tab scanning · Page reading · JS execution · Click and fill · User scripts �
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/CLI-atb-2ea44f" alt="CLI atb"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License MIT"></a>
   <a href="https://github.com/1728578755/atb-cli"><img src="https://img.shields.io/badge/sys-win%2Fmac%2Flinux-0078D6?labelColor=0078D6&color=C0C0C0" alt="sys win/mac/linux"></a>
-  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.8.3-orange" alt="release v0.8.3"></a>
+  <a href="https://github.com/1728578755/atb-cli/releases"><img src="https://img.shields.io/badge/release-v0.9.0-orange" alt="release v0.9.0"></a>
   <a href="https://github.com/1728578755/atb-cli/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
 </p>
 
@@ -77,7 +77,7 @@ It does not replace a test framework: for isolated environments and hundreds of 
 | Page actions | `atb snapshot` / `atb measure` | Emits `@e1` handles; measures element rect, computed style and shadow path |
 | Scripts and batches | `atb exec` / `atb inject` / `atb userscript` / `atb scrape` | Run JS, concatenate files, GM-compatible injection, userscript install page, cross-tab scraping |
 | Network and debugging | `atb net` / `atb console` / `atb downloads` | Capture requests, mock responses, console history and tailing, download watching |
-| Challenges and traces | `atb challenge` / `atb stealth` | Challenge detection and active solving; trace audit and scrubbing |
+| Challenges and traces | `atb challenge` / `atb stealth` | Challenge detection and active solving, reCAPTCHA image grids (grid / pick); trace audit and scrubbing |
 | Multi-browser and ops | `atb browsers` / `atb extensions` / `atb doctor` / `atb logs` | Multi-browser / Profile selection, installed extensions, diagnostics, logs |
 
 ## Install
@@ -105,8 +105,8 @@ Point `ATB_BIN` at the built binary to avoid mixing it with a global install.
 1. Download `chrome-extensions.zip` from the [latest Release](https://github.com/1728578755/atb-cli/releases/latest) and extract it into a fixed directory (the zip root is the extension itself, with `manifest.json` directly inside), or use `assets/atb_bridge` from the repo.
 2. Open `chrome://extensions` (Edge: `edge://extensions`), enable developer mode, click "Load unpacked", and select the directory that directly contains `manifest.json`.
 3. Keep at least one normal web page tab open — not only `about:blank` or `chrome://` pages.
-4. **This release requires extension 5.5.1.** After you replace the extension directory the daemon asks the extension to reload on the next handshake; if the daemon is not running, click "Reload" on the extension page yourself — copying files without reloading keeps the old code running in pages.
-5. Click the ATB toolbar icon to open the popup: connection status on top, then three tabs — Status / Data / Settings. The gear at the top right opens the **management page** (also reachable from `chrome://extensions` → Details → Extension options) where you can change the port, token, trust mode, theme, popup width and density, and inspect cookies, heartbeat and self-check results. To use `atb extensions`, click "About → Advanced permissions" on the management page and grant `management`; it is an optional permission, and the command returns `permission_required` until it is granted.
+4. **This release requires extension 5.6.0.** After you replace the extension directory the daemon asks the extension to reload on the next handshake; if the daemon is not running, click "Reload" on the extension page yourself — copying files without reloading keeps the old code running in pages.
+5. Click the ATB toolbar icon to open the popup: connection status on top, then three tabs — Status / Data / Settings. The gear at the top right opens the **management page** (also reachable from `chrome://extensions` → Details → Extension options) where you can change the port, token, trust mode, theme, popup width and density, and inspect cookies, heartbeat and self-check results. To use `atb extensions`, click "About → Advanced permissions" on the management page and grant `management`; it is an optional permission, and the command returns `permission_required` until it is granted. Once granted, the extension reloads itself (the MV3 service worker must reload to gain the `management` API); refresh the page and the command works.
 
 ### Verify
 
@@ -155,23 +155,24 @@ Resolution order: `--agent` → `ATB_AGENT` → terminal session id (`WT_SESSION
 
 ### Protocols
 
-Three versions must line up: the CLI ↔ daemon API protocol (currently **5**), the extension message protocol (currently **4**), and the extension file version (currently **5.5.1**). The `compatibility` field of `atb status` reports expected and actual values, with `fixes[]` when they disagree.
+Three versions must line up: the CLI ↔ daemon API protocol (currently **5**), the extension message protocol (currently **4**), and the extension file version (currently **5.6.0**). The `compatibility` field of `atb status` reports expected and actual values, with `fixes[]` when they disagree.
 
-### New in 0.8.3 / extension 5.5.1
+### New in 0.9.0 / extension 5.6.0
 
-0.8.2 never shipped its main package, so 0.8.3 releases everything in 0.8.2 together with one challenge-timeout attribution fix (no new commands, no protocol change).
+0.9.0 adds reCAPTCHA v2 image grids (`challenge grid` / `challenge pick`); 0.8.2 never shipped its main package, so its capabilities and the challenge-timeout fix shipped together in the previous patch release (no new commands, no protocol change).
 
+- **`challenge grid` / `challenge pick`**: reCAPTCHA v2 image grids. `grid` reads the panel (`prompt` / `keyword` / `rows` / `cols` / `tiles[]` / `selected` / `error_bar` / `expired`) and saves a screenshot (`shot.path`); `pick` clicks 1-based tile indices and re-reads the panel (it may still show the same image plus the blue check marks — the swap does not always happen right away); `--verify` submits and polls `outcome`. The agent reads the screenshot to decide which tiles match.
 - **`wait --until` / `--poll`**: `--until 'js:<expr>' | 'selector:<css>' | 'text:<text>'` merges the three conditions (a bare string is JS); `--poll` takes a millisecond interval (`250` = `--interval 0.25`). Mutually exclusive with the dedicated flags and reports `unsupported_combination` on conflict.
 - **`mouse-click --at X,Y`**: dispatches real mouse events at viewport coordinates (CSS px); mutually exclusive with `<target>` and unsupported together with `--frame`.
 - **`tabs` empty lists carry `warning_code`**: `no_matching_tabs` / `no_target_tabs` / `extension_disconnected` (with `retryable:true` when the bridge is down).
 - **Multi-target `read` short budget**: without an explicit `--timeout`, each target gets its own `ATB_MULTI_READ_TIMEOUT_SEC` budget (10s by default).
 - **`@eN` reference persistence**: snapshot reference metadata is written to `~/.atb/snapshot-refs.json` by default and can be restored after a daemon restart by role + name; only a URL digest is stored, never input values or credentials.
 - **`exec --force-run`**: background tabs evaluate through CDP `Runtime.evaluate`, without page timers and without bringing the tab forward.
-- **`fill` read-back verification**: values are read back after writing, and a mismatch returns `fill_mismatch` (exit 1) instead of a false success; extension 5.5.1 adds the read-only `readValue` op used for that recheck.
+- **`fill` read-back verification**: values are read back after writing, and a mismatch returns `fill_mismatch` (exit 1) instead of a false success; the extension provides the read-only `readValue` op for that recheck.
 - **`atb batch` fix**: every command used to be rejected with HTTP 422 (the daemon's `BatchRequest` lacked `stop_on_error` while using `deny_unknown_fields`); it now stops on the first error and lets running steps finish.
 - **`timing` on responses**: `exec` / `read` / multi-target responses carry `http_ms`, plus `daemon_boot_ms` when the command cold-started the daemon.
 
-#### Capabilities accumulated since 0.8.0 (including extension 5.5.1)
+#### Capabilities accumulated since 0.8.0 (including extension 5.6.0)
 
 Top-level commands grew from 55 to **61**: `focus`, `use`, `env`, `extensions`, `measure` and `userscript` are new.
 
@@ -196,7 +197,7 @@ Top-level commands grew from 55 to **61**: `focus`, `use`, `env`, `extensions`, 
 | `tabs --limit 0` | Means "no truncation"; `tabs_count` stays the original total |
 | `logs` | Returns JSON: `{ok, lines[], path, truncated}` |
 | WS trust tiers | `ATB_WS_TRUST_MODE=compat\|whitelist\|token\|both`, default `compat`; use `both` on shared machines |
-| Extension UI | Popup with Status / Data / Settings tabs plus a management page (theme, popup width 340 / 420 / 560, density, badge toggle, token and trust tier, cookies, diagnostics); settings live in `storage.local` and stay in sync between both entries; opening `popup.html` in a tab switches to a 780px page layout |
+| Extension UI | Popup with Status / Data / Settings tabs plus a management page (theme, popup width 340 / 420 / 560, density, badge toggle, token and trust tier, cookies, diagnostics); settings live in `storage.local` and stay in sync between both entries; opening `popup.html?page=1` (the management page's preview link) renders a 900px column layout |
 
 ## Common workflows
 
@@ -344,10 +345,13 @@ atb challenge status                         # challenge state, widget position,
 atb challenge solve --timeout 120            # run the active solver again manually
 atb challenge widget                         # solver failed: get widget coordinates
 atb challenge click --at 320,410             # the agent clicks it itself, no human needed
-atb challenge focus                          # only for image/SMS checks that need a human
+atb challenge grid --restart                 # reCAPTCHA image grid: read panel + screenshot (prompt / tiles / shot.path)
+atb challenge pick --tiles 5,6               # click tiles by 1-based index; the reply re-reads the panel (may not be swapped yet)
+atb challenge pick --verify                  # submit once the current panel has no matching tiles left
+atb challenge focus                          # only for sliders/SMS checks that need a human
 ```
 
-`open` and `challenge solve` do not just wait: they locate the widget, click it with trusted mouse events that include a movement path, then wait for the token or navigation. If the solver fails, the agent can fall back to `widget` + `click --at`; `challenge wait` is the passive path and `focus` is the last resort for a human. Details in [docs/ANTI_DETECTION_AND_CHALLENGE.md](./docs/ANTI_DETECTION_AND_CHALLENGE.md).
+`open` and `challenge solve` do not just wait: they locate the widget, click it with trusted mouse events that include a movement path, then wait for the token or navigation. If the solver fails, the agent can fall back to `widget` + `click --at`; `challenge wait` is the passive path and `focus` is the last resort for a human. reCAPTCHA v2 image grids use the `grid` → `pick` loop: atb owns geometry, screenshots and trusted clicks, while **the agent reads `shot.path` to decide which tiles match**. Details in [docs/ANTI_DETECTION_AND_CHALLENGE.md](./docs/ANTI_DETECTION_AND_CHALLENGE.md).
 
 ## Command reference
 
@@ -401,6 +405,9 @@ atb downloads --limit 10
 
 # Challenges and traces
 atb challenge status
+atb challenge grid --restart
+atb challenge pick --tiles 5,6
+atb challenge pick --verify
 atb stealth audit
 atb stealth scrub
 
@@ -429,7 +436,7 @@ Responses from `exec` / `read` / multi-target (`/multi`) also carry `timing`: `h
 | `4` | Outcome unknown | The action may have run; resend with the same `--idempotency-key` |
 | `130` | Job cancelled | `job wait` observed `cancelled` |
 
-Error codes added in 0.8.3 (all carry a `hint`):
+Error codes added since 0.8.0 (all carry a `hint`):
 
 | error_code | Meaning | What to do |
 | --- | --- | --- |
@@ -451,14 +458,14 @@ Error codes added in 0.8.3 (all carry a `hint`):
 
 | Item | Value |
 | --- | --- |
-| CLI / daemon | `0.8.3` |
+| CLI / daemon | `0.9.0` |
 | CLI ↔ daemon API protocol | `5` |
 | Extension message protocol | `4` |
-| Extension file version | `5.5.1` |
+| Extension file version | `5.6.0` |
 | Minimum Chrome | `120` |
 
-- Current version: `0.8.3`
-- Companion extension: `5.5.1` (display name `ATB`)
+- Current version: `0.9.0`
+- Companion extension: `5.6.0` (display name `ATB`)
 
 ```bash
 atb status
@@ -497,7 +504,7 @@ Upgrading the CLI: `npm i -g @g1728578755/atb@latest`, then update the extension
 
 ## Environment variables
 
-Every threshold, tier and switch can be tuned with `ATB_*`; the legacy `AGENT_BROWSER_CLI_*` prefix still works and the new name wins. The 70 user-facing variables are grouped below; the 9 test/CI-only ones are listed separately at the end.
+Every threshold, tier and switch can be tuned with `ATB_*`; the legacy `AGENT_BROWSER_CLI_*` prefix still works and the new name wins. The 80 user-facing variables are grouped below; the 9 test/CI-only ones are listed separately at the end.
 
 ### Identity and location
 
@@ -523,6 +530,13 @@ Every threshold, tier and switch can be tuned with `ATB_*`; the legacy `AGENT_BR
 | `ATB_HTTP_SLACK_SEC` | 10 | Extra HTTP timeout margin added on top of the business timeout |
 | `ATB_CHALLENGE_MAX_IFRAMES` | 8 | Iframes processed per challenge probe (1–64) |
 | `ATB_CHALLENGE_CLICK_TIMEOUT_SEC` | 8 | Hard cap for the whole coordinate-click chain |
+| `ATB_CHALLENGE_GRID_SHOT` | `1` | Whether `challenge grid` / `pick` writes the panel screenshot (0 = off) |
+| `ATB_CHALLENGE_GRID_SHOT_DIR` | `<config>/grid` | Panel screenshot directory (empty = default) |
+| `ATB_CHALLENGE_GRID_SHOT_SCALE` | `2` | Panel screenshot scale (1.0–4.0) |
+| `ATB_CHALLENGE_GRID_TIMEOUT_SEC` | `8` | Default budget for `challenge grid` in seconds (1–60) |
+| `ATB_CHALLENGE_PICK_CONFIRM_MS` | `60` | Delay after a tile click / submit before reading the page (0–2000 ms) |
+| `ATB_CHALLENGE_PICK_SETTLE_MS` | `2500` | Settle window when polling the verdict after submit (0–15000 ms) |
+| `ATB_CHALLENGE_GRID_CLEANUP_DAYS` | `2` | Days to keep panel screenshots (0 = never clean up, 0–30) |
 | `ATB_DIAG_DEPTH` | 3 | Root-cause entries kept in diagnostics (0–20) |
 
 ### Files and artifacts
@@ -647,10 +661,10 @@ Every threshold, tier and switch can be tuned with `ATB_*`; the legacy `AGENT_BR
 ## Security and privacy
 
 - Traffic between the CLI, daemon and extension stays on `127.0.0.1`; no telemetry, no remote code, no ad SDK. The pages you drive still talk to their own sites.
-- `trust-extension` is one-way: it constrains who may connect to the daemon, but the extension never verifies that the daemon it talks to is genuine.
+- `trust-extension` is two-way once a token is configured: right after the WS upgrade the daemon sends `ws_hello` (nonce + HMAC proof), and the extension only sends `ext_ready` after verifying it; with no token (the default `compat` mode) the extension cannot verify the peer's identity.
 - The daemon exits after 300 idle seconds only when no extension is connected; `atb stop` alone frees 18765 while the extension keeps reconnecting, so disable the extension or close the browser to truly close the window.
 - The extension requests `cookies`, `tabs`, `tabGroups`, `activeTab`, `debugger`, `scripting`, `alarms`, `storage`, `declarativeNetRequest`, `webNavigation` and `downloads` (the manifest is authoritative). `management` is an **optional permission**: it is enabled only after the user clicks "About → Advanced permissions" in extension settings, and powers `atb extensions`; without it the command returns `permission_required` instead of quietly listing only this extension. Page data is read only when you or the CLI issue a command; `blockingExtensions` now reports only the blocking extension's id / origin, not its name.
-- WS trust defaults to `compat`: any local process can connect to 18765. On shared machines set a whitelist plus token and switch `ATB_WS_TRUST_MODE` to `both`, then `atb restart` — configuring without switching has no effect. `security.warning` in `atb status` reports the current tier.
+- WS trust defaults to `compat`: with no token configured, any local process can connect to 18765. Once a token is set in `ws-trust.json`, the handshake authenticates both sides (`ws_hello` + HMAC proof) regardless of the tier; `ATB_WS_TRUST_MODE` (`whitelist` / `token` / `both`) separately controls who may connect and only takes effect when switched explicitly. On shared machines configure a whitelist plus token, switch to `both` as needed, then `atb restart`. `security.warning` in `atb status` reports the current tier.
 - Idempotency defaults to `ATB_IDEMPOTENCY_PERSIST=redacted` (key / scope / time / status, no response body); `daemon.log` is 0600 in a 0700 directory, and `ws-trust.json` gets the same treatment as `api-token`.
 - `challenge` interacts with the page's verification widget (click and wait).
 
@@ -666,7 +680,7 @@ What it explicitly cannot do:
 - The debug banner is Chrome's own UI and cannot be removed at runtime; the only switch is a launch flag, and applying it requires restarting the browser via `atb launch --restart`.
 - Firefox / Safari are not supported; it needs a Chromium-based browser plus the extension.
 - Fingerprint spoofing (UA / canvas / WebGL / hardware values) is not yet implemented and is listed as future work; `stealth` currently only removes what this tool wrote into the page.
-- JS challenges and clickable Turnstile are handled automatically; image selection, sliders, and SMS/email checks are not yet implemented (future work).
+- JS challenges and clickable Turnstile are handled automatically; reCAPTCHA v2 image grids are supported via `challenge grid` + `pick` (the agent reads the screenshot; atb owns geometry and trusted clicks). Sliders (Alibaba / Geetest / Tencent), hCaptcha, and SMS/email checks are not yet implemented (future work).
 - Background tabs pause `requestAnimationFrame` / `IntersectionObserver` and throttle timers; lazy loading, animation and visibility checks need `atb focus` first, and the `tab_hidden` / `timers_throttled` warnings point at it.
 - Full-page screenshots using CDP `captureBeyondViewport` can still repeat `position:fixed/sticky` elements at the bottom; the stitched channel repeats them on every slice. This is a browser rendering limit, not a clipping bug.
 - When the extension bridge is down, no tab can be driven.

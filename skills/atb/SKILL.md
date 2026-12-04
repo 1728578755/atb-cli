@@ -71,6 +71,23 @@ atb screenshot --selector '#fix-host' --out fix-host.png
 - `--persist` 默认 2 小时过期，永久驻留必须 `--persist-forever --i-know-this-is-long-lived`；`inject --list` 看 `expires_in_sec`，`inject --remove <name>` 清理。
 - 页面已有安装版脚本时会重复宿主，先 `--cleanup-selector` 清旧节点，或让用户停用安装版。
 
+## reCAPTCHA v2 图像点选（grid → pick）
+
+适用于九宫格 `Select all images with …` 面板。atb 只给几何、截图和可信点击；**看图判断哪几格命中的是你**。
+
+**一轮 = 一次 `challenge grid` 或一次 `challenge pick`**，两者的回包都带当前面板（`pick` 的 `grid` 字段），不要额外再调一次 `grid`。
+
+1. `atb challenge grid --restart` → 记下 `prompt` / `keyword` / `rows` / `cols` 与 `shot.path`。
+2. 打开 `shot.path` 那张图，按 `tiles[].row` / `col` 对照 `prompt`，找出命中的格号（1 基；3×3 是 1–9，4×4 是 1–16；已在 `selected` 里的格不要再点）。
+3. `atb challenge pick --tiles 5,6`（`1,6` / `1 6` / `[1,6]` / `1，6` 都接受）→ 看 `clicked[]`、`outcome:"grid"`、`grid`（新面板）与 `selected`。
+4. 重复 2–3，直到**当前面板没有命中格**。选中的格会被 reCAPTCHA 自己换图 / 清空（不是 atb 改的），必须继续看新图判断。
+5. `atb challenge pick --verify` → 看 `outcome`：`passed` 收工；`failed` 从第 1 步重来；`pending` 是已提交但 token 未到（等 1–2 秒再 `grid` 复查或重跑 `pick --verify`）；`expired` 说明面板过期（约 2 分钟），`atb challenge grid --restart` 重开。
+6. 状态不清时再跑一次 `grid`（不带 `--restart`，只读当前面板），看 `selected` / `error_bar` / `expired`；提交前 `verify_disabled:true` 表示 VERIFY 当前不可点。
+
+常用开关：`--no-shot` 不落图；`--shot-dir` / `--shot-scale`（默认 2，1.0–4.0）控制路径与倍率；`--no-grid` 让 `pick` 不回读（省一次往返，但下一轮要自己补 `grid`）；`--timeout` 默认 8 秒（1–60）。参数按 action 严格区分：`--restart` 只对 `grid`，`--tiles` / `--verify` / `--no-grid` 只对 `pick`，给错 action 报 `unsupported_combination`（exit 2）。
+
+错误码：`challenge_no_panel`（没面板 / 已过期 / 被隐藏）、`challenge_grid_unavailable`（面板在但读不到格，先重试一次）、`challenge_frame_not_found`（bframe 没定位到）、`challenge_pick_bad_tiles`（格号 0 / 重复 / 超过 16 个，exit 2）、`challenge_pick_out_of_range`（超出当前 `rows×cols`，exit 2）、`challenge_pick_nothing`（既没 `--tiles` 也没 `--verify`，exit 2）、`challenge_pick_click_failed`（点击失败，面板通常已换图）。
+
 ## 选目标
 
 `--tab` 是所有页面命令通用的目标选择器：
@@ -129,7 +146,7 @@ atb screenshot --selector '#fix-host' --out fix-host.png
 | 多标签 | `--tab 111,222` | 一条命令并发，不要循环 |
 | 后台任务 | `--async <cmd>` → `job tail <id>` | `job tail` 看 `elapsed_ms` / `stalled`；`job result <exec_id>` 取回超时结果 |
 | 多智能体 | `--agent <name>` / `ATB_AGENT` | 收尾用 `cleanup` |
-| 挑战页 | `challenge solve` | `open` 默认已自动尝试；失败用 `widget` + `click --at` 自己点，最后才 `focus` |
+| 挑战页 / 图像点选 | `challenge solve` / `challenge grid` → `pick` | `open` 默认已自动尝试；失败用 `widget` + `click --at` 自己点；reCAPTCHA 九宫格走 grid → pick，滑块 / hCaptcha / 短信邮箱才 `focus` |
 | 多浏览器 | `browsers` / `broadcast` | 先看有多少实例；`broadcast` 的 `--args` 里写路径会按工作目录绝对化 |
 | 调试横幅 | `launch --dry-run` → `launch --restart` | 只在启动时生效 |
 | 版本与能力门禁 | `capabilities` | 一次核对 daemon/扩展版本与 `core` / `open_session` / `group` / `window` / `current` / `challenge` 门禁 |
@@ -176,7 +193,7 @@ atb screenshot --selector '#fix-host' --out fix-host.png
 | `download_id_required` | `ATB_DOWNLOAD_AUTO_CLAIM=false` 且 `download-wait` 没给 `--id` | 先 `downloads` 取 id，再 `download-wait --id <id>` |
 | `outcome_unknown` | 请求已发出但响应丢失（超时/断连），动作可能已执行 | 退出码 4；带同一个 `--idempotency-key` 重发，不要换 key |
 | `host_not_allowed` | HTTP `Host` 不是回环名 | 用 `127.0.0.1` / `localhost` 访问 daemon，不要用局域网 IP 或自定义域名 |
-| `ws_backpressure` | 下行队列满（v10 只把 pong 控制通道改成有界，命令通道仍无界，因此该码目前是**预留**） | 偶发卡顿等几秒重试；持续出现重载扩展或 `atb restart`，高并发改用 `batch` 控并发 |
+| `ws_backpressure` | 扩展下行队列在 10 秒内一直满（`ATB_WS_OUTBOUND_MAX` 默认 512，命令与 pong 共用上限），命令未下发 | 对端在读大响应 / 卡住的页面：减小并发、分批或用 `batch` 控并发；带同一个 `--idempotency-key` 稍后重试（`retry_after_ms`≈1000） |
 | `capture_too_large` | 截图/PDF 超出 `ATB_IO_MAX_OUTPUT_MB` 或 `ATB_CAPTURE_MAX_PIXELS` | 降 `--max-height` / 改 `--format jpeg`，或调高 `ATB_IO_MAX_OUTPUT_MB` |
 | `pdf_too_tall` | 页面超出 PDF 单页/分页上限 | 用 `--max-height` 限高，或改 `screenshot --full-page` 留证 |
 | `challenge_probe_failed` | 挑战探测拿不到可用载荷（扩展断连/注入失败） | 重试一次；持续失败看 `doctor`，不要当作「没有挑战」 |
@@ -185,6 +202,15 @@ atb screenshot --selector '#fix-host' --out fix-host.png
 | `file_not_found` | 本地文件 / `--urls` 列表不存在 | 核对路径；`--urls` 的「像路径但不存在」不再被当成 URL 列表 |
 | `output_exists` | `ATB_IO_OVERWRITE=ask` 且目标已存在 | 换输出名，或设 `ATB_IO_OVERWRITE=force` / `backup` |
 | `challenge_timeout` | 挑战页没在时限内放行 | 见 [recipes.md](./references/recipes.md) 的挑战页配方 |
+| `challenge_no_panel` | 图像点选面板未弹出 / 已过期 / 被隐藏 | 先 `challenge grid --restart` 重开；面板有效期约 2 分钟 |
+| `challenge_grid_unavailable` | 面板在但读不到九宫格（几何通道不可用 / 正在换图） | 重试一次 `challenge grid`；持续失败附 `challenge grid --no-shot` 的完整回包 |
+| `challenge_frame_not_found` | 页面上找不到 bframe（没定位到图像面板） | `challenge status` / `atb frames` 确认组件是否存在；没有就 `challenge auto` 或 `focus` 转人工 |
+| `challenge_pick_bad_tiles` | `--tiles` 写了 0 / 重复 / 超过 16 个（本地解析，exit 2） | 3×3 用 1–9、4×4 用 1–16；先 `grid` 拿 `tiles[].index` |
+| `challenge_pick_out_of_range` | 格号超出当前面板 `rows×cols`（exit 2） | 面板可能刚换过一批图，重新 `grid` 拿最新格号 |
+| `challenge_pick_nothing` | `pick` 既没给 `--tiles` 也没 `--verify`（exit 2） | 点格子用 `pick --tiles 1,6`；只提交用 `pick --verify` |
+| `challenge_pick_click_failed` | 逐格点击中途失败 | 面板通常已换图：重新 `grid` 后按最新格号再点，不要照旧格号重试 |
+
+表中除 `atb schema` 声明的命令 error_code 外，也含 CLI 本地预检码（如 `invalid_selector` / `invalid_js` / `invalid_target_spec`）、`tabs` 的 warning_code（`no_target_tabs` / `extension_disconnected`）和 `target_lost` 的 reason（`agent_no_default`）；这些名字都在源码里真实产生，只是不在 schema 的 67 个命令码清单内。
 
 完整错误码与排查见 [troubleshooting.md](./references/troubleshooting.md)。
 
@@ -224,14 +250,14 @@ atb job cancel <jobId>
 - `--async` 返回 `job.id`；`job wait` 默认等 300s，超时返回 `job_wait_timeout`，任务不丢。
 - `job tail` 每个状态变化输出一行 JSONL，`stalled:true` 表示心跳超过 `ATB_JOB_STALL_SEC` 没更新；终态退出码 `0` / `1` / `130`，跟踪超时是 `3`。
 - exec 超时错误会带 `exec_id`；用 `job result <exec_id> --wait 60` 取回，迟到结果默认保留 3600 秒（`ATB_EXEC_RESULT_TTL_SEC`）。
-- 支持异步：页面读取（`read` / `scan` / `find` / `snapshot` / `cookies` / `frames`）、动作（`click` / `mouse-click` / `fill` / `send-keys` / `hover` / `select` / `check` / `scroll` / `upload`）、产物（`screenshot` / `save-pdf`）、脚本（`exec` / `inject`），以及 `wait`。
-- 不支持：`open` / `close` / `cleanup` / `tabs` / `focus` / `use` / `tabtree` / `browsers` / `lookup` / `run` / `batch` / `scrape` / `broadcast` / `net` / `network` / `console` / `downloads` / `download` / `download-wait` / `challenge` / `stealth` / `job` / `status` / `env` / `extensions` / `doctor` / `capabilities` / `logs` / `launch` / `restart` / `stop` / `daemon` / `set-extension-port` / `schema` / `profile-label` / `install-skill` / `trust-extension`，会报 `unsupported_flag`（退出码 2）。
+- 支持异步：页面读取（`read` / `scan` / `find` / `snapshot` / `cookies` / `frames`）、动作（`click` / `mouse-click` / `fill` / `send-keys` / `hover` / `select` / `check` / `scroll` / `upload`）、产物（`screenshot` / `save-pdf`）、脚本（`exec` / `inject`）、导航（`back` / `reload`），以及 `wait`。
+- 不支持：`open` / `close` / `cleanup` / `tabs` / `focus` / `use` / `tabtree` / `browsers` / `lookup` / `run` / `batch` / `scrape` / `broadcast` / `net` / `network` / `console` / `downloads` / `download` / `download-wait` / `challenge` / `stealth` / `measure` / `userscript` / `job` / `status` / `env` / `extensions` / `doctor` / `capabilities` / `logs` / `launch` / `restart` / `stop` / `daemon` / `set-extension-port` / `schema` / `profile-label` / `install-skill` / `trust-extension`，会报 `unsupported_flag`（退出码 2）。
 - 结果只在 daemon 内存里，重启即失；要留产物就写文件（`--out`）。
 - 大量 URL 用 `scrape`，不要用 `--async` 手工编排。
 
 ## 版本与扩展
 
-三方版本：CLI/daemon API 协议 `5`、扩展消息协议 `4`、扩展文件版本（当前 **5.5.1**）。
+三方版本：CLI/daemon API 协议 `5`、扩展消息协议 `4`、扩展文件版本（当前 **5.6.0**）。
 
 ```bash
 atb status        # 只在排障时看 compatibility：ok / 期望协议 / 已连接协议 / fixes
@@ -248,7 +274,7 @@ atb restart --force   # daemon 占着 18767 且不认当前 token
 
 ## 边界
 
-- `challenge` 默认会主动求解（定位组件、带轨迹点击、等 token/跳转），不是干等；失败时智能体用 `widget` + `click --at` 兜底，图片/短信验证才 `focus` 转人工。
+- `challenge` 默认会主动求解（定位组件、带轨迹点击、等 token/跳转），不是干等；失败时智能体用 `widget` + `click --at` 兜底。reCAPTCHA v2 图像点选用 `grid` + `pick` 自己判读并点选（见上节）；滑块 / hCaptcha / 短信邮箱验证才 `focus` 转人工。
 - 不 attach 的常用路径：`open`（未命中挑战页）、`read` / `scan` / `find` / `exec` / `wait` / `hover` / `select` / `check` / `scroll` / `inject` / `cookies`，以及带 CSS selector 的 `@e` 引用或 `--frame` 触发的 `click` / `fill`。
 - 会 attach：`snapshot` 默认（要避开用 `snapshot --js`）、纯 CSS 选择器的 `click` / `fill`、`mouse-click`、`send-keys`、`upload`、`network` / `console`、整页/元素截图、`save-pdf`、`net mock --engine cdp`、挑战求解/点击、显式 CDP。设 `ATB_NO_DEBUGGER=1` 可彻底禁止 attach。
 - attach 被拒（页面内嵌别的扩展 iframe，`error_code:"page_protected"`）时不要直接放弃：截图/PDF/鼠标点击会自动回落，结果里看 `via` / `synthetic` 判断走的是哪条通道（`captureVisibleTab` / `captureFullPageStitched` / `stitched-image-pdf` / `synthetic:true`）。只有 `network`、`console`、`upload`、`send-keys`、元素截图仍需调试器。需要确定性 CDP 时加 `--require-cdp`，失败会报 `cdp_required`。
@@ -263,5 +289,5 @@ atb restart --force   # daemon 占着 18767 且不认当前 token
 | 文件 | 内容 |
 | --- | --- |
 | [commands.md](./references/commands.md) | 按域分组的命令、关键参数、返回要点 |
-| [recipes.md](./references/recipes.md) | 15 个可直接照抄的场景配方 |
+| [recipes.md](./references/recipes.md) | 17 个可直接照抄的场景配方 |
 | [troubleshooting.md](./references/troubleshooting.md) | 症状 → 判断 → 处理 |

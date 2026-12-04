@@ -562,6 +562,10 @@ fn schema_entries() -> Vec<CmdSchema> {
             "target_not_found",
             "target_out_of_range",
             "extension_outdated",
+            // `--at` 与位置参数同时给出（或都没给）时 CLI 本地判用法错误（exit 2）。
+            // 上面 args 的注释已经这么写了，清单漏登记会让按 schema 分支的调用方
+            // 把这条当真·未知错误处理。
+            "unsupported_combination",
         ],
     );
     push(
@@ -733,6 +737,9 @@ fn schema_entries() -> Vec<CmdSchema> {
             "wait_js_failed",
             // 只有「CSP 禁 eval 且没有可定位会话可回退 CDP」时才可见（契约 §3.2）。
             "wait_js_eval_blocked",
+            // `--until` 与 `--selector`/`--text`/`--js` 同时给出时由 merge_wait_condition
+            // 判用法错误（exit 2）。
+            "unsupported_combination",
         ],
     );
     push(
@@ -740,7 +747,7 @@ fn schema_entries() -> Vec<CmdSchema> {
         "挑战页/验证码：识别、等待自动放行、需要人时转人工",
         merge_args(
             json!({
-                "<action>": with_enum("string", "status", &["status", "wait", "solve", "auto", "click", "widget", "focus"]),
+                "<action>": with_enum("string", "status", &["status", "wait", "solve", "auto", "click", "widget", "focus", "grid", "pick"]),
                 "--timeout": opt("number"),
                 "--interval": with_default("number", json!(0.25)),
                 "--focus-after": with_default("number", json!(8.0)),
@@ -749,6 +756,14 @@ fn schema_entries() -> Vec<CmdSchema> {
                 "--at": opt("string"),
                 // 挑战页识别后的确认等待（毫秒，0 = 不等待），对应服务端 confirm_ms。
                 "--confirm-ms": opt("number"),
+                // 图像点选（grid/pick）：格号列表 + 提交/回读/截图开关。
+                "--tiles": opt("string"),
+                "--verify": flag(),
+                "--no-grid": flag(),
+                "--no-shot": flag(),
+                "--shot-dir": opt("string"),
+                "--shot-scale": with_default("number", json!(2.0)),
+                "--restart": flag(),
                 "--frame": opt("int"),
             }),
             // CLIC-09：`challenge` 的 `--timeout` 在 clap 里是 `Option<f64>`（不传时由
@@ -771,6 +786,22 @@ fn schema_entries() -> Vec<CmdSchema> {
             "challenge_click_timeout",
             // CLI 侧把「超时未达成」改写成这个码（wait/solve 的终态判据）。
             "challenge_timeout",
+            // 图像点选（grid/pick）：面板不可用、面板刚刷新读不到、连 bframe 都没定位到。
+            "challenge_no_panel",
+            "challenge_grid_unavailable",
+            "challenge_frame_not_found",
+            // CLI 本地预检（exit 2）：格号为空/解析失败/越界。
+            "challenge_pick_nothing",
+            "challenge_pick_bad_tiles",
+            "challenge_pick_out_of_range",
+            // daemon 侧：点击动作本身失败（面板刚换图 / CDP 拒绝），可重试。
+            "challenge_pick_click_failed",
+            // CLI 侧用法错误（exit 2）：未知 action；或把只对某个 action 生效的参数
+            // 用在别的 action 上（--at 只给 click、--restart 只给 grid、
+            // --tiles/--verify/--no-grid 只给 pick）。这两条以前没登记，按 schema
+            // 分支的调用方会把它们当成「未知错误」。
+            "invalid_action",
+            "unsupported_combination",
         ],
     );
     push(

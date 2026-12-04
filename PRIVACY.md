@@ -1,6 +1,6 @@
 # 隐私说明
 
-适用于 `atb` 命令行工具（npm 包 `@g1728578755/atb`）与配套 Chrome 扩展 **ATB**（扩展文件版本 5.5.1）。
+适用于 `atb` 命令行工具（npm 包 `@g1728578755/atb`）与配套 Chrome 扩展 **ATB**（扩展文件版本 5.6.0）。
 
 安全边界与威胁模型见 [SECURITY.md](./SECURITY.md)；外部来源与依赖许可见 [SOURCES.md](./SOURCES.md)。
 
@@ -31,7 +31,7 @@ atb CLI（每次命令一个进程）
 | --- | --- | --- | --- |
 | `~/.atb/config.json` | `{"extension_port":18765}` | 扩展连接端口 | 删除后回默认 18765 |
 | `~/.atb/api-token` | 随机 token（Unix 权限 0600；Windows 上由 ACL 收紧，效果等同 Unix 0600） | CLI 调 daemon 的鉴权 | 删除后新 daemon 重新生成 |
-| `~/.atb/ws-trust.json` | 扩展白名单与握手 token（权限 0600 / Windows ACL，与 `api-token` 同等） | `trust-extension` 的可选加固 | 删除后回到兼容模式 |
+| `~/.atb/ws-trust.json` | 扩展白名单与握手 token（权限 0600 / Windows ACL，与 `api-token` 同等） | `trust-extension` 的可选加固 | 默认 `compat` 档下删除即回到兼容模式；`whitelist` / `token` / `both` 档会 fail-closed 拒绝连接 |
 | `~/.atb/idempotency.jsonl` | 幂等记录：默认只存 `key` / `scope` / 时间 / HTTP 状态，**不存响应体** | 60 秒内重发同一 `--idempotency-key` 时回放首次结果 | 删除即清空；不影响后续命令 |
 | `~/.atb/net-hooks.json` | 按 `browser:profile` 存的网络规则 | daemon 重启后恢复 `net` 规则 | 删除即清空规则 |
 | `~/.atb/snapshot-refs.json` | `@eN` 快照引用元数据：会话标识、URL 的 SHA-256 摘要（非原文）、拍摄时间，以及每个引用的 role / name / index（权限 0600 / Windows ACL） | daemon 重启后恢复「重启前快照」，让 `snapshot → click @eN` 不因空闲回收而断掉；恢复要求同一浏览器 / Profile / 标签 / URL 且 role+name 唯一命中 | `ATB_SNAPSHOT_REF_PERSIST=off` 关闭；默认 1800 秒（`ATB_SNAPSHOT_REF_TTL_SEC`）过期；删除文件即清空 |

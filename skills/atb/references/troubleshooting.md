@@ -12,6 +12,7 @@
 | `csp_blocked` / `page_protected` | 页面 CSP 与来源 | 6 |
 | `element_not_found` / `invalid_selector` | 选择器与 iframe | 7 |
 | `challenge_timeout` | `challenge status` 的 reason | 8 |
+| `challenge_no_panel` / `challenge_grid_unavailable` / `challenge_pick_*` | 面板是否还在、格号是否最新 | 8 |
 | 下载停在 `interrupted` | 磁盘与浏览器下载设置 | 9 |
 | 两个智能体互相看到对方页面 | 身份与 `--tab` | 10 |
 | 其它 | 日志 | 11 |
@@ -46,7 +47,7 @@
 
 ## 4. 协议或版本不配套
 
-**症状**：`CLI 与 daemon 版本不配套`、`extension_outdated`、`upgrade_recommended:true`、`stealth` 返回 `extension_ok:false`。**判断**：三方须配套：API 协议 `5`、扩展消息协议 `4`、扩展文件版本 `5.5.1`。不配套时命令明确报错，不会静默跑错。
+**症状**：`CLI 与 daemon 版本不配套`、`extension_outdated`、`upgrade_recommended:true`、`stealth` 返回 `extension_ok:false`。**判断**：三方须配套：API 协议 `5`、扩展消息协议 `4`、扩展文件版本 `5.6.0`。不配套时命令明确报错，不会静默跑错。
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
@@ -124,7 +125,23 @@ atb challenge click --at 320,410
 atb challenge focus
 ```
 
-仍不通过就按「`widget` 取坐标 → `click --at` 自己点 → `status` 复查」兜底；只有图片点选、短信/邮箱验证这类需要人判读时再 `focus` 交给人，并明确说明需要人工完成验证；不要循环狂点。
+仍不通过就按「`widget` 取坐标 → `click --at` 自己点 → `status` 复查」兜底；reCAPTCHA 九宫格改用 `grid` → `pick`（见 8.1）；只有滑块 / hCaptcha / 短信邮箱验证这类必须人做的才 `focus` 交给人，并明确说明需要人工完成验证；不要循环狂点。
+
+### 8.1 图像点选（grid / pick）失败
+
+`challenge grid` / `challenge pick` 失败都带稳定 `error_code`，按码处置：
+
+| 错误码 | 含义 | 处理 |
+| --- | --- | --- |
+| `challenge_no_panel` | 面板没弹出 / 已过期 / 被隐藏（`expired:true` 也归到这里） | `challenge grid --restart` 重开（先点一次 anchor 勾选框）；面板有效期约 2 分钟，过期只能重开 |
+| `challenge_grid_unavailable` | 面板可见但读不到格 / 读面板超时 / 几何探测通道不可用 | 重试一次 `challenge grid`；持续失败加大 `--timeout`，并用 `challenge grid --no-shot` 取完整回包，再 `atb frames` 确认 bframe 还在 |
+| `challenge_frame_not_found` | 页面上找不到 bframe | `challenge status` 确认是不是图像点选；不是就走 `challenge auto` 或 `focus` 转人工，重开面板前也必须先有 anchor |
+| `challenge_pick_bad_tiles` | `--tiles` 非数字 / 写了 0 / 重复 / 超过 16 个（本地解析，exit 2） | 用 1 基格号（3×3 是 1–9，4×4 是 1–16）；先 `grid` 看 `tiles[].index` |
+| `challenge_pick_out_of_range` | 格号超过当前面板 `rows×cols`（exit 2） | 面板刚换过一批图，重新 `grid` 拿最新格号 |
+| `challenge_pick_nothing` | `pick` 既没 `--tiles` 也没 `--verify`（exit 2） | 点格用 `--tiles 1,6`；只提交用 `--verify` |
+| `challenge_pick_click_failed` | 逐格点击中途失败（`ok:false`，`outcome` 可能仍是 `grid`） | 不要照旧格号重试：重新 `grid` 后按最新 `tiles[].index` 再点 |
+
+`outcome` 不是错误码，但决定下一步：`grid` 继续下一轮；`passed` 结束；`failed` 从 `grid --restart` 重来；`pending` 已提交但 token 未到，等 1–2 秒再 `grid` 复查或重跑 `pick --verify`；`expired` 重开面板。判读截图与流程见 [recipes.md](./recipes.md) 配方 17。
 
 ## 9. 下载不完成
 
@@ -201,14 +218,19 @@ cp -r skills/atb/. ~/.workbuddy/skills/atb/
 atb schema --json
 ```
 
-## 12. 新增错误码（0.8.3）
+## 12. 新增错误码（0.9.0）
 
 | 错误码 | 症状 | 判断 | 处理 |
 | --- | --- | --- | --- |
 | `wait_js_failed` | `exec --wait-js` 返回 `ok:false`，但脚本已经执行 | 等待条件没满足；`js_return` 里可能已有结果，`wait.ok=false` / `matched=false` | 按失败处理，不要当成功继续；加 `--wait-timeout`、改谓词（保持轻量），或先 `wait` 再取结果 |
 | `challenge_probe_failed` | `challenge status` 返回 `probed:false`、`status_usable:false` | 挑战探测拿不到可用载荷：扩展断连、注入被拒、或页面已导航 | 重试一次；持续失败看 `atb doctor`，**不要**当成「没有挑战」继续操作 |
+| `challenge_no_panel` | `challenge grid` / `pick` 返回 `ok:false`，hint 提到面板过期或未弹出 | 面板没弹出 / 已过期 / 被隐藏（`expired:true` 也归到这里） | `challenge grid --restart` 重开；面板有效期约 2 分钟，过期只能重开 |
+| `challenge_grid_unavailable` | 面板在但读不到格 / 读面板超时 | 面板正在换图、几何探测通道不可用，或 `--timeout` 预算耗尽 | 重试一次；加大 `--timeout`；持续失败附 `challenge grid --no-shot` 的完整回包 |
+| `challenge_frame_not_found` | 找不到 bframe | 页面没有可见图像面板，或组件未渲染 | `challenge status` 确认；先 `challenge auto` 拉起组件再 `grid`；不是图像点选就 `focus` 转人工 |
+| `challenge_pick_bad_tiles` / `challenge_pick_out_of_range` / `challenge_pick_nothing` | `pick` 参数错误，exit 2 | 格号 0 / 重复 / 超过 16 个；格号超出 `rows×cols`；既没 `--tiles` 也没 `--verify` | 按 1 基格号重写 `--tiles`；先 `grid` 看 `tiles[].index`；只提交用 `--verify`。详见第 8.1 节 |
+| `challenge_pick_click_failed` | `pick` 返回 `ok:false`，`error` 指向第 N 格 | 点击中途面板换图或消失 | 重新 `grid` 拿最新格号再点，不要照旧格号重试 |
 | `host_not_allowed` | CLI 连 daemon 返回 403 | 请求的 `Host` 不是 `127.0.0.1` / `localhost` / `[::1]` | 用回环地址访问；不要用局域网 IP、自定义域名或反代主机名 |
-| `ws_backpressure` | 命令偶发失败，扩展侧卡顿 | v10 只把 pong 控制通道改成有界（`ATB_WS_OUTBOUND_MAX`），命令通道仍是 `unbounded`，所以该错误码目前是**预留**，正常不会出现 | 偶发卡顿等几秒重试；持续出现重载扩展或 `atb restart`；大量并发改用 `batch` 控制并发 |
+| `ws_backpressure` | 命令偶发失败，扩展侧卡顿 | 扩展下行队列在 `ATB_WS_OUTBOUND_MAX`（默认 512）内 10 秒腾不出空位，命令未下发；命令与 pong 共用该上限，`retryable:true`、`retry_after_ms≈1000` | 减小并发 / 分批或用 `batch` 控并发；带同一个 `--idempotency-key` 稍后重试；持续出现重载扩展或 `atb restart` |
 | `outcome_unknown` | 退出码 4，`outcome_unknown:true` | 请求已发出但响应丢失（超时/断连），动作**可能已执行** | 带同一个 `--idempotency-key` 重发；不要换 key 重试副作用命令；先 `status` 看会话是否还活着 |
 | `agent_no_default` | `target_lost`，`reason:"agent_no_default"` | `ATB_SESSION_ISOLATION=strict`，具名 agent 没有自己的默认目标 | 先 `atb open <url>` 建默认；或临时改回 `legacy`（`ATB_SESSION_ISOLATION=legacy`） |
 | `focus_failed` | `atb focus` 返回失败 | 标签可能已关闭、扩展过旧，或窗口/标签切换被浏览器拒绝 | `tabs --ids` 确认标签仍在；重载扩展；只想切标签不抢系统焦点时加 `--no-window` |
@@ -227,6 +249,8 @@ atb schema --json
 | `fill_mismatch` | `fill` 返回 `ok:false`（退出码 1） | 写入后回读的 `value` 与期望不一致：受控组件把值弹回、元素被重新渲染、或只读 | `error` 里有 expected/actual（口令字段只比长度），`operation` 等字段保留；确认组件异步回填时可加 `--verify-timeout`；确实无法校验时再考虑 `--no-verify` |
 
 `fill_mismatch` 不属于「命令写错」，不要改成重试同一目标；先看 actual 与 expected 的差异定位组件行为。
+
+本节同时收录 daemon 命令码与 CLI 本地预检/校验码（如 `invalid_selector` / `invalid_js` / `unsupported_selector_syntax` / `output_exists` / `script_file_too_large` / `invalid_port`），它们都是真实返回值；`atb schema` 的 `error_codes` 只覆盖 daemon 命令面，不等于这张表的全集。
 
 daemon 没能脱离调用方 Job Object 时，普通 JSON 回包的 `warnings` 会追加机器码 `daemon_not_persistent` 并附 hint（`status` 走自己的 `daemon` 块，不重复叠加；`tabs --format jsonl|tsv` 的提示走 stderr）。看到它意味着每条命令都可能冷启动，需要常驻时单独在终端运行 `atb daemon`。
 

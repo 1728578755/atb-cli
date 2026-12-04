@@ -150,6 +150,8 @@ atb click --tab all '#load-more' --dry-run
 - `batch`：`stop_on_error`（默认 `true`）只阻止**尚未开始**的步骤；已经在跑的（最多 `--concurrency` 个）会正常收尾——它们可能已经产生页面副作用，半路中断只会让结果更难解释。被跳过的步骤返回 `{ok:false, skipped:true, status:"skipped", reason:"stop_on_error"}`，计入 `skipped` 而不计入 `failed`；整批 `ok` 只要求「没有失败、没有 panic」。`batch` 没有 `--continue-on-error`，要跑完整批就在步骤文件里写 `"stop_on_error": false`。
 - 两种管道的最终生效值都回显在 `result_meta.stop_on_error`；`--dry-run` 输出计划体，不解析目标、不碰浏览器。
 
+步骤 `op` 的可用集合（与 daemon 后台任务的分派一致）：`exec` / `read` / `scan` / `find` / `snapshot` / `wait` / `click` / `fill` / `mouse-click` / `send-keys` / `hover` / `select` / `check` / `uncheck` / `scroll` / `focus` / `upload` / `screenshot` / `save-pdf` / `inject` / `frames` / `cookies` / `downloads` / `net` / `action`。`open` / `close` / `challenge`（含 `challenge grid` / `pick`）等不在其中：`--dry-run` 会在本地报 `unsupported_op`（exit 2）；真跑时该步 `ok:false`，`error` 为 `unsupported async op: <op>`。`run` / `batch` 命令本身也不支持 `--async`。
+
 `exec` / `click` / `fill` / `mouse-click` / `send-keys` 还支持 `--monitor`（等待页面变化）以及 `--wait-js` / `--wait-timeout` / `--wait-interval`。`monitor` 返回 `change = {changed, added, removed, attributes, text, samples}`；旧的 `change.top_change` 已移除。
 
 ## 网络与调试
@@ -194,17 +196,28 @@ atb net reset
 
 | 命令 | 关键参数 | 返回要点 |
 | --- | --- | --- |
-| `challenge status` | `--tab` | 是否在挑战页、组件位置、`auto_solve.reason` |
-| `challenge wait` | `--timeout`（默认 30） / `--focus-after` / `--no-focus` / `--reload-after` | 等站点自行放行；超时返回 `challenge_timeout` |
+| `challenge status` | `--tab` | 是否在挑战页、组件位置、`auto_solve.reason`（`detect` 是同义别名） |
+| `challenge wait` | `--timeout`（默认 30） / `--interval`（默认 0.25） / `--focus-after`（默认 8） / `--no-focus` / `--reload-after` | 等站点自行放行；超时返回 `challenge_timeout` |
 | `challenge solve` | `--timeout`（默认 120） / `--confirm-ms` | 主动求解并等结果；`--confirm-ms` 是点击后等页面确认的毫秒数（默认 250） |
 | `challenge auto` | `--timeout` | 只求解一次并立即返回，不持续等待 |
+| `challenge grid` | `--restart` / `--frame` / `--shot-dir`（默认 `<配置目录>/grid`，通常 `~/.atb/grid`） / `--shot-scale`（默认 2，1.0–4.0） / `--no-shot` / `--timeout`（默认 8，1–60） | 读图像点选面板：`kind` / `prompt` / `prompt_lines` / `keyword` / `rows` / `cols` / `tiles[]`（`index`、`row`、`col`、`selected`、`local`、`page` 两套坐标） / `selected` / `verify` / `reload` / `error_bar` / `expired` / `round` / `frame` / `shot`（`path` / `scale` / `width` / `height` / `bytes`） / `elapsed_ms`；`--restart` 在面板不在时先点 anchor 复选框重开，重开成功带 `restarted:true` |
+| `challenge pick` | `--tiles 1,6`（1 基，`1,6` / `1 6` / `[1,6]` / `1，6`） / `--verify` / `--no-grid` / `--confirm-ms`（默认 60ms，`ATB_CHALLENGE_PICK_CONFIRM_MS`） / `--shot-dir` / `--shot-scale` / `--no-shot` / `--timeout`（默认 8） | 按格号点选：`clicked[]`（`index` / `page` / `trusted` / `ms`） / `verify_clicked` / `outcome`（`grid` / `passed` / `failed` / `pending` / `expired`） / `status` / `grid`（新面板，默认回读） / `elapsed_ms` |
 | `challenge widget` | `--tab` | 组件位置与可点坐标 |
 | `challenge click` | `--at x,y` | 智能体按坐标点一次（自动求解失败后的兜底） |
 | `challenge focus` | `--tab` | 把标签页带到前台，交给人工（最后通道） |
-| `stealth audit` | `--timeout`（默认 15） | `score` / `level` / `findings[].scope` |
-| `stealth scrub` | `--tab` | 清除本工具自身痕迹；会连带停掉 `net hook` |
+| `stealth audit` | `--tab` / `--timeout`（默认 15） | `score` / `level` / `findings[].scope`（`status` 是同义别名） |
+| `stealth scrub` | `--tab` | 清除本工具自身痕迹；会连带停掉 `net hook`（`clean` 是同义别名） |
 
 `open --challenge auto`（默认）在命中挑战页时已经包含一次主动求解 + 等待；`challenge solve` 手动触发同一路径，`challenge auto` 只求解一次，`challenge wait` 是纯等待。自动求解失败时用 `challenge widget` 取坐标、`challenge click --at` 由智能体自己点，`challenge focus` 才是转人工。
+
+reCAPTCHA v2 的九宫格（`Select all images with …`）走 `grid` → `pick` 自己做判读与点选：
+
+- **一轮 = 一次 `challenge grid` 或一次 `challenge pick`**。`grid` 直接返回面板字段；`pick` 把新面板放在 `grid` 字段里（默认回读，`--no-grid` 关闭），不需要每轮再补一次 `grid`。
+- 格号 `tiles[].index` 是 1 基、按 DOM 行优先；`row` / `col` 从 1 起，3×3 是 1–9，4×4 是 1–16。`--tiles` 接受 `1,6` / `1 6` / `[1,6]` / `1，6`，0、重复、超过 16 个直接 exit 2（`challenge_pick_bad_tiles`），超出当前 `rows×cols` 也是 exit 2（`challenge_pick_out_of_range`）。
+- 参数按 action 严格区分：`--restart` 只对 `grid` 有效，`--tiles` / `--verify` / `--no-grid` 只对 `pick` 有效；给错 action 报 `unsupported_combination`（exit 2）。`pick` 既不给 `--tiles` 也不给 `--verify` 报 `challenge_pick_nothing`（exit 2）。
+- 面板截图默认落盘：`shot.path` / `shot.scale` / `shot.width` / `shot.height`；`--no-shot` 只回坐标，`ATB_CHALLENGE_GRID_SHOT=0` 等价全局关闭。默认目录是 `<配置目录>/grid`（通常 `~/.atb/grid`），文件名 `grid_<tab>_r<轮次>_<时间戳>.png`，超过 `ATB_CHALLENGE_GRID_CLEANUP_DAYS`（默认 2 天）的旧图会被清理。
+- 相关默认值都在 `ATB_CHALLENGE_*`：`ATB_CHALLENGE_GRID_SHOT`（开）/ `ATB_CHALLENGE_GRID_SHOT_DIR`（空 = 配置目录下 `grid`）/ `ATB_CHALLENGE_GRID_SHOT_SCALE`（2）/ `ATB_CHALLENGE_GRID_TIMEOUT_SEC`（8）/ `ATB_CHALLENGE_PICK_CONFIRM_MS`（60）/ `ATB_CHALLENGE_PICK_SETTLE_MS`（2500，提交后等结论）。
+- `challenge` 不支持 `--async`，传了报 `unsupported_flag`（exit 2）。
 
 ## 多浏览器与广播
 
@@ -269,7 +282,7 @@ attach（CDP / `chrome.debugger`）：
 
 ## 环境变量逃生口
 
-部分 v10 新增行为以 `ATB_*` 环境变量暴露，命令行没有同名 flag（`atb schema` 的 description 里会注明）：
+部分行为以 `ATB_*` 环境变量暴露，命令行没有同名 flag（`atb schema` 的 description 里会注明）：
 
 | 变量 | 默认 | 影响 |
 | --- | --- | --- |
