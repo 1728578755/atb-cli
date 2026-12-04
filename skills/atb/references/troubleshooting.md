@@ -133,7 +133,7 @@ atb challenge focus
 
 | 错误码 | 含义 | 处理 |
 | --- | --- | --- |
-| `challenge_no_panel` | 面板没弹出 / 已过期 / 被隐藏（`expired:true` 也归到这里） | `challenge grid --restart` 重开（先点一次 anchor 勾选框）；面板有效期约 2 分钟，过期只能重开 |
+| `challenge_no_panel` | 面板没弹出 / 已过期 / 被隐藏（`expired:true` 也归到这里） | 先 `challenge grid --restart` 重开；它内部那次点击有**硬上限 600ms**，慢机器/后台标签上仍会回这个码 —— 此时按 `focus --tab` → `widget` 取 anchor 坐标 → `click --at` → `grid` 走一遍；面板有效期约 2 分钟，过期只能重开 |
 | `challenge_grid_unavailable` | 面板可见但读不到格 / 读面板超时 / 几何探测通道不可用 | 重试一次 `challenge grid`；持续失败加大 `--timeout`，并用 `challenge grid --no-shot` 取完整回包，再 `atb frames` 确认 bframe 还在 |
 | `challenge_frame_not_found` | 页面上找不到 bframe | `challenge status` 确认是不是图像点选；不是就走 `challenge auto` 或 `focus` 转人工，重开面板前也必须先有 anchor |
 | `challenge_pick_bad_tiles` | `--tiles` 非数字 / 写了 0 / 重复 / 超过 16 个（本地解析，exit 2） | 用 1 基格号（3×3 是 1–9，4×4 是 1–16）；先 `grid` 看 `tiles[].index` |

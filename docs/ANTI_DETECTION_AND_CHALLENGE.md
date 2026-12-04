@@ -445,6 +445,15 @@ atb challenge pick --verify
 5. `atb challenge pick --verify`，看 `outcome`：`passed` 收工；`pending` 是提交后出现了新一轮面板但 settle 窗口内没有最终结论，按新面板继续选；`failed` / `expired` 从第 1 步重来。
 6. 兜底：`outcome:"expired"` 表示面板过期（有效期约 2 分钟），`atb challenge grid --restart` 重开。
 
+**`grid --restart` 点不出面板时**：它内部那次勾选框点击有**硬上限 600ms**（`challenge_grid.rs` 里 `left.min(Duration::from_millis(600))`，`--timeout` 放不大），慢机器或后台标签上会只回 `challenge_no_panel`（本机实测 762ms 就返回）。兜底顺序：
+
+```bash
+atb focus --tab <id>                      # 后台标签的定时器被节流，先激活
+atb challenge widget --tab <id>           # 取第二个 widget 的 click 坐标（第一个是隐藏的 bframe，rect.y=-9999）
+atb challenge click --tab <id> --at x,y   # 默认 25s 预算，比 --restart 宽松
+atb challenge grid --tab <id>             # 面板已弹出，直接读数
+```
+
 **读懂 `error_bar` / `error_kind`（只在上一轮被判错/没选够时出现）**：
 
 | `error_kind` | 页面文案 | 含义与处置 |
